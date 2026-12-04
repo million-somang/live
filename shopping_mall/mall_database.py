@@ -1146,6 +1146,7 @@ def upsert_product_from_obs(prod_data):
                         if "detail_images" in prod_data
                         else (existing["detail_images"] if "detail_images" in ext_keys and existing["detail_images"] else "[]")
                     )
+                    resolved_text["detail_content"] = mall_security.sanitize_detail_html(resolved_text.get("detail_content") or "")
                     cur.execute("""
                         UPDATE mall_products
                         SET obs_product_id = ?, name = ?, category = ?, price = ?, live_price = ?, consumer_price = ?,
@@ -1172,7 +1173,7 @@ def upsert_product_from_obs(prod_data):
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                     """, (
                         obs_id, num, name, category, price, live_price, consumer_price, image_url, specs,
-                        str(prod_data.get("detail_content") or "").strip(),
+                        mall_security.sanitize_detail_html(prod_data.get("detail_content") or ""),
                         _serialize_detail_images(prod_data.get("detail_images")),
                         str(prod_data.get("shipping_info") or "").strip(),
                         str(prod_data.get("exchange_return_info") or "").strip(),
@@ -2011,7 +2012,7 @@ def create_mall_product(prod_data: Any) -> dict:
             """, (
                 num, name, category, sell_price, live_price, consumer_price, cost_price, supplier_id,
                 image_url, specs,
-                str(prod_data.get("detail_content") or "").strip(),
+                mall_security.sanitize_detail_html(prod_data.get("detail_content") or ""),
                 _serialize_detail_images(prod_data.get("detail_images")),
                 str(prod_data.get("shipping_info") or "").strip(),
                 str(prod_data.get("exchange_return_info") or "").strip(),
@@ -2147,6 +2148,7 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
                 )
                 for col in MALL_DETAIL_TEXT_FIELDS
             }
+            resolved_texts["detail_content"] = mall_security.sanitize_detail_html(resolved_texts.get("detail_content") or "")
 
             cur.execute("""
                 UPDATE mall_products
@@ -2739,6 +2741,7 @@ def sanitize_public_product_detail(product: Optional[dict]) -> Optional[dict]:
             dict(opt) if isinstance(opt, dict) else opt
             for opt in sanitized["options"]
         ]
+    sanitized["detail_content_html"] = mall_security.sanitize_detail_html(sanitized.get("detail_content") or "")
     return sanitized
 
 

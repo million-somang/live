@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 from typing import Optional
 from xml.sax.saxutils import escape as _xml_escape
 from flask import Flask, Response, request, jsonify, render_template, send_from_directory, redirect, url_for, session, has_request_context
+from markupsafe import Markup
 from flask.sessions import session_json_serializer
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from flask_cors import CORS
@@ -419,6 +420,16 @@ def create_live_order_token() -> str:
 app.config["MALL_GET_CURRENT_USER"] = get_current_mall_user
 
 
+@app.template_filter("safe_detail_html")
+def _jinja_safe_detail_html(val):
+    return Markup(mall_security.sanitize_detail_html(val))
+
+
+@app.template_filter("plain_text")
+def _jinja_plain_text(val):
+    return mall_security.strip_html_to_plain_text(val)
+
+
 @app.context_processor
 def _inject_mall_globals():
     u = get_current_mall_user()
@@ -685,6 +696,7 @@ def _sanitize_store_product_for_view(product: Optional[dict]) -> Optional[dict]:
             dict(opt) if isinstance(opt, dict) else opt
             for opt in sanitized["options"]
         ]
+    sanitized["detail_content_html"] = mall_security.sanitize_detail_html(sanitized.get("detail_content") or "")
     return sanitized
 
 
@@ -698,6 +710,7 @@ def _sanitize_public_product_detail(product: Optional[dict]) -> Optional[dict]:
             dict(opt) if isinstance(opt, dict) else opt
             for opt in sanitized["options"]
         ]
+    sanitized["detail_content_html"] = mall_security.sanitize_detail_html(sanitized.get("detail_content") or "")
     return sanitized
 
 

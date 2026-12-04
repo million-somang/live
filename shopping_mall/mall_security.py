@@ -9,6 +9,8 @@ import re
 import json
 import time
 import hmac
+import html as _html
+from html.parser import HTMLParser
 import base64
 import hashlib
 import secrets
@@ -315,3 +317,294 @@ def apply_security_headers(response, allow_framing: bool = False):
     if not allow_framing:
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     return response
+
+
+# ---------------------------------------------------------------------------
+# Product Detail HTML Sanitizer & Plain-Text Stripper (Allowlist-based)
+# ---------------------------------------------------------------------------
+
+_DETAIL_BLOCKED_SUBTREE_TAGS = frozenset({
+    "script", "style", "iframe", "object", "embed", "applet", "svg", "math",
+    "template", "noscript", "form", "textarea", "select", "option", "button",
+})
+
+_DETAIL_BLOCKED_VOID_TAGS = frozenset({"input", "meta", "link", "base"})
+
+_DETAIL_VOID_TAGS = frozenset({"br", "hr", "img", "col"})
+
+_DETAIL_ALLOWED_TAGS = frozenset({
+    "p", "br", "div", "span", "hr", "blockquote",
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "strong", "b", "em", "i", "u", "s", "del", "ins", "sub", "sup", "small", "mark", "code",
+    "ul", "ol", "li", "figure", "figcaption",
+    "a", "img",
+    "table", "thead", "tbody", "tfoot", "tr", "th", "td", "colgroup", "col", "caption",
+})
+
+_DETAIL_ALLOWED_STYLE_PROPS = frozenset({
+    "color", "background-color", "font-size", "font-weight", "font-style",
+    "text-decoration", "text-align", "line-height", "letter-spacing",
+    "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+    "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
+    "border", "border-top", "border-right", "border-bottom", "border-left",
+    "border-color", "border-width", "border-style", "border-radius", "border-collapse",
+    "width", "max-width", "min-width", "height", "max-height", "vertical-align", "display",
+})
+
+_DETAIL_ALLOWED_DISPLAY_VALUES = frozenset({
+    "block", "inline", "inline-block", "flex", "table", "table-cell", "table-row",
+})
+
+_DANGEROUS_CSS_RE = re.compile(
+    r"(url\s*\(|expression\s*\(|@import|behavior\s*:|-moz-binding|javascript:|vbscript:|data:|/\*|<|>)",
+    re.IGNORECASE,
+)
+
+_DIM_ATTR_RE = re.compile(r"^\d{1,4}(?:px|%)?$", re.IGNORECASE)
+_PLAIN_BLOCK_BREAK_TAGS = frozenset({
+    "p", "br", "div", "li", "tr", "th", "td", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "hr",
+})
+
+
+def _is_safe_detail_url(raw_url: Any, *, allow_mailto: bool = False, allow_hash: bool = False) -> str:
+    val = re.sub(r"[\x00-\x1f\x7f]", "", str(raw_url or "")).strip()
+    if not val:
+        return ""
+    if allow_hash and val.startswith("#"):
+        return val
+    if val.startswith("/"):
+        if val.startswith("//") or val.startswith("/\\"):
+            return ""
+        return val
+    lower = val.lower()
+    if lower.startswith("http://") or lower.startswith("https://"):
+        return val
+    if allow_mailto and lower.startswith("mailto:"):
+        return val
+    return ""
+
+
+def _sanitize_inline_style(raw_style: Any) -> str:
+    text = str(raw_style or "").strip()
+    if not text:
+        return ""
+    cleaned_parts: list[str] = []
+    for decl in text.split(";"):
+        decl = decl.strip()
+        if not decl or ":" not in decl:
+            continue
+        prop, val = decl.split(":", 1)
+        prop_clean = prop.strip().lower()
+        val_clean = re.sub(r"[\x00-\x1f\x7f]", "", val).strip()
+        if not prop_clean or not val_clean:
+            continue
+        if prop_clean not in _DETAIL_ALLOWED_STYLE_PROPS:
+            continue
+        if _DANGEROUS_CSS_RE.search(val_clean):
+            continue
+        if prop_clean == "display" and val_clean.lower() not in _DETAIL_ALLOWED_DISPLAY_VALUES:
+            continue
+        cleaned_parts.append(f"{prop_clean}: {val_clean}")
+    return "; ".join(cleaned_parts)
+
+
+class _DetailHTMLSanitizer(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.open_stack: list[str] = []
+        self.blocked_stack: list[str] = []
+
+    def _sanitize_attrs(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> list[tuple[str, str]]:
+        out: list[tuple[str, str]] = []
+        has_target_blank = False
+        has_img_loading = False
+        for raw_name, raw_val in attrs:
+            if not raw_name:
+                continue
+            name = raw_name.strip().lower()
+            if name.startswith("on"):
+                continue
+            val = "" if raw_val is None else str(raw_val)
+            if name == "style":
+                clean_style = _sanitize_inline_style(val)
+                if clean_style:
+                    out.append(("style", clean_style))
+                continue
+            if tag == "a":
+                if name == "href":
+                    safe_href = _is_safe_detail_url(val, allow_mailto=True, allow_hash=True)
+                    if safe_href:
+                        out.append(("href", safe_href))
+                elif name == "title":
+                    out.append(("title", val[:200]))
+                elif name == "target" and val.strip().lower() == "_blank":
+                    has_target_blank = True
+                    out.append(("target", "_blank"))
+            elif tag == "img":
+                if name == "src":
+                    safe_src = _is_safe_detail_url(val, allow_mailto=False, allow_hash=False)
+                    if safe_src:
+                        out.append(("src", safe_src))
+                elif name in ("alt", "title"):
+                    out.append((name, val[:200]))
+                elif name in ("width", "height"):
+                    v_dim = val.strip()
+                    if _DIM_ATTR_RE.match(v_dim):
+                        out.append((name, v_dim))
+                elif name == "loading" and val.strip().lower() in ("lazy", "eager"):
+                    has_img_loading = True
+                    out.append(("loading", val.strip().lower()))
+            elif tag in ("th", "td"):
+                if name in ("colspan", "rowspan"):
+                    try:
+                        n = int(val.strip())
+                        if 1 <= n <= 20:
+                            out.append((name, str(n)))
+                    except Exception:
+                        pass
+                elif name == "align" and val.strip().lower() in ("left", "center", "right"):
+                    out.append(("align", val.strip().lower()))
+            elif tag == "col" and name == "span":
+                try:
+                    n = int(val.strip())
+                    if 1 <= n <= 20:
+                        out.append(("span", str(n)))
+                except Exception:
+                    pass
+        if tag == "a" and has_target_blank:
+            out.append(("rel", "noopener noreferrer"))
+        if tag == "img" and not has_img_loading:
+            out.append(("loading", "lazy"))
+        return out
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]):
+        t = str(tag or "").strip().lower()
+        if not t:
+            return
+        if t in _DETAIL_BLOCKED_VOID_TAGS:
+            return
+        if t in _DETAIL_BLOCKED_SUBTREE_TAGS:
+            self.blocked_stack.append(t)
+            return
+        if self.blocked_stack or t not in _DETAIL_ALLOWED_TAGS:
+            return
+        clean_attrs = self._sanitize_attrs(t, attrs)
+        if t == "img" and not any(k == "src" for k, _ in clean_attrs):
+            return
+        attr_str = "".join(f' {k}="{_html.escape(v, quote=True)}"' for k, v in clean_attrs)
+        self.parts.append(f"<{t}{attr_str}>")
+        if t not in _DETAIL_VOID_TAGS:
+            self.open_stack.append(t)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, Optional[str]]]):
+        t = str(tag or "").strip().lower()
+        if not t or t in _DETAIL_BLOCKED_VOID_TAGS or t in _DETAIL_BLOCKED_SUBTREE_TAGS:
+            return
+        if self.blocked_stack or t not in _DETAIL_ALLOWED_TAGS:
+            return
+        clean_attrs = self._sanitize_attrs(t, attrs)
+        if t == "img" and not any(k == "src" for k, _ in clean_attrs):
+            return
+        attr_str = "".join(f' {k}="{_html.escape(v, quote=True)}"' for k, v in clean_attrs)
+        if t in _DETAIL_VOID_TAGS:
+            self.parts.append(f"<{t}{attr_str}>")
+        else:
+            self.parts.append(f"<{t}{attr_str}></{t}>")
+
+    def handle_endtag(self, tag: str):
+        t = str(tag or "").strip().lower()
+        if not t:
+            return
+        if self.blocked_stack:
+            if t in _DETAIL_BLOCKED_SUBTREE_TAGS and t in self.blocked_stack:
+                while self.blocked_stack:
+                    popped = self.blocked_stack.pop()
+                    if popped == t:
+                        break
+            return
+        if t in _DETAIL_VOID_TAGS or t not in _DETAIL_ALLOWED_TAGS:
+            return
+        if t in self.open_stack:
+            while self.open_stack:
+                popped = self.open_stack.pop()
+                self.parts.append(f"</{popped}>")
+                if popped == t:
+                    break
+
+    def handle_data(self, data: str):
+        if self.blocked_stack or not data:
+            return
+        self.parts.append(_html.escape(data, quote=False))
+
+    def handle_comment(self, data: str):
+        return
+
+    def get_sanitized_html(self) -> str:
+        while self.open_stack:
+            popped = self.open_stack.pop()
+            self.parts.append(f"</{popped}>")
+        return "".join(self.parts).strip()
+
+
+def sanitize_detail_html(raw_html: Any, max_len: int = 100000) -> str:
+    """상품 상세 본문 HTML을 허용 목록 기반으로 정제하고 기존 평문 줄바꿈을 보존합니다."""
+    text = str(raw_html or "")[:max_len].strip()
+    if not text:
+        return ""
+    if not re.search(r"<[a-zA-Z!/]", text):
+        escaped = _html.escape(text, quote=False)
+        return escaped.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
+    parser = _DetailHTMLSanitizer()
+    parser.feed(text)
+    parser.close()
+    return parser.get_sanitized_html()
+
+
+class _PlainTextHTMLStripper(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.chunks: list[str] = []
+        self.blocked_stack: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]):
+        t = str(tag or "").strip().lower()
+        if t in _DETAIL_BLOCKED_VOID_TAGS:
+            return
+        if t in _DETAIL_BLOCKED_SUBTREE_TAGS:
+            self.blocked_stack.append(t)
+            return
+        if not self.blocked_stack and t in _PLAIN_BLOCK_BREAK_TAGS:
+            self.chunks.append(" ")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, Optional[str]]]):
+        t = str(tag or "").strip().lower()
+        if not self.blocked_stack and t in _PLAIN_BLOCK_BREAK_TAGS:
+            self.chunks.append(" ")
+
+    def handle_endtag(self, tag: str):
+        t = str(tag or "").strip().lower()
+        if self.blocked_stack:
+            if t in _DETAIL_BLOCKED_SUBTREE_TAGS and t in self.blocked_stack:
+                while self.blocked_stack:
+                    if self.blocked_stack.pop() == t:
+                        break
+            return
+        if t in _PLAIN_BLOCK_BREAK_TAGS:
+            self.chunks.append(" ")
+
+    def handle_data(self, data: str):
+        if not self.blocked_stack and data:
+            self.chunks.append(data)
+
+
+def strip_html_to_plain_text(raw_html: Any, max_len: int = 300) -> str:
+    """OG 메타 태그 등 평문 전용 컨텍스트를 위해 HTML 태그와 스크립트를 제거합니다."""
+    text = str(raw_html or "").strip()
+    if not text:
+        return ""
+    parser = _PlainTextHTMLStripper()
+    parser.feed(text)
+    parser.close()
+    plain = re.sub(r"\s+", " ", "".join(parser.chunks)).strip()
+    return plain[:max_len]

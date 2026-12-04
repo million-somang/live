@@ -2,7 +2,7 @@
 {% block title %}{{ product.name }} — 골라방 LIVE{% endblock %}
 {% block og_meta %}
 {% set og_title = product.name ~ ' — ' ~ (store_info.brand_name or '골라방 LIVE') %}
-{% set og_desc = (product.specs or product.detail_content or (product.name ~ ' 상품 상세 정보 및 구매 안내'))[:180] %}
+{% set og_desc = (product.specs or (product.detail_content | plain_text) or (product.name ~ ' 상품 상세 정보 및 구매 안내'))[:180] %}
 <meta property="og:type" content="product">
 <meta property="og:site_name" content="{{ store_info.brand_name or '골라방 LIVE' }}">
 <meta property="og:title" content="{{ og_title }}">
@@ -152,7 +152,7 @@
     </div>
 
     {% if product.detail_content %}
-    <div class="ax-detail-content-body">{{ product.detail_content }}</div>
+    <div class="ax-detail-content-body ax-rich-content">{{ product.detail_content | safe_detail_html }}</div>
     {% endif %}
 
     {% if product.detail_images and product.detail_images|length > 0 %}
