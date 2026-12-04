@@ -234,9 +234,10 @@ def test_descendant_filtering_related_priority_and_home_badge_removed(isolated_m
 
     c1 = mall_database.create_mall_category("의류", code="CLOTH", sort_order=60)
     c2 = mall_database.create_mall_category("상의", code="CLOTH_TOP", parent_id=c1["id"], sort_order=10)
+    c2_leaf = mall_database.create_mall_category("하의", code="CLOTH_BOTTOM", parent_id=c1["id"], sort_order=20)
     c3 = mall_database.create_mall_category("셔츠", code="CLOTH_SHIRT", parent_id=c2["id"], sort_order=10)
     c3_b = mall_database.create_mall_category("티셔츠", code="CLOTH_TEE", parent_id=c2["id"], sort_order=20)
-    assert all(r["ok"] for r in (c1, c2, c3, c3_b))
+    assert all(r["ok"] for r in (c1, c2, c2_leaf, c3, c3_b))
 
     p1 = _seed_product(101, "의류 직속 상품", "CLOTH")
     p2 = _seed_product(102, "상의 직속 상품", "CLOTH_TOP")
@@ -244,6 +245,50 @@ def test_descendant_filtering_related_priority_and_home_badge_removed(isolated_m
     p4 = _seed_product(104, "코튼 티셔츠", "CLOTH_TEE")
     p5 = _seed_product(105, "가죽 벨트", "ACC")
     assert p1 and p2 and p3 and p4 and p5
+
+    # 단일 행 드릴다운 상태 계산 (7가지 케이스)
+    st_all = mall_database.get_mall_category_drilldown_state("ALL")
+    assert st_all["display_depth"] == 1
+    assert st_all["trail"] == []
+    assert st_all["all_chip_code"] == "ALL"
+    assert st_all["all_chip_label"] == "전체"
+    assert st_all["active_chip_code"] == "ALL"
+
+    st_l1_leaf = mall_database.get_mall_category_drilldown_state("ACC")
+    assert st_l1_leaf["display_depth"] == 1
+    assert st_l1_leaf["trail"] == []
+    assert st_l1_leaf["active_chip_code"] == "ACC"
+
+    st_etc = mall_database.get_mall_category_drilldown_state("ETC")
+    assert st_etc["display_depth"] == 1
+    assert st_etc["trail"] == []
+    assert st_etc["active_chip_code"] == "ETC"
+
+    st_l1_parent = mall_database.get_mall_category_drilldown_state("CLOTH")
+    assert st_l1_parent["display_depth"] == 2
+    assert [t["code"] for t in st_l1_parent["trail"]] == ["CLOTH"]
+    assert st_l1_parent["all_chip_code"] == "CLOTH"
+    assert st_l1_parent["all_chip_aria_label"] == "의류 전체"
+    assert st_l1_parent["active_chip_code"] == "CLOTH"
+    assert [c["code"] for c in st_l1_parent["chip_items"]] == ["CLOTH_TOP", "CLOTH_BOTTOM"]
+
+    st_l2_leaf = mall_database.get_mall_category_drilldown_state("CLOTH_BOTTOM")
+    assert st_l2_leaf["display_depth"] == 2
+    assert [t["code"] for t in st_l2_leaf["trail"]] == ["CLOTH"]
+    assert st_l2_leaf["active_chip_code"] == "CLOTH_BOTTOM"
+
+    st_l2_parent = mall_database.get_mall_category_drilldown_state("CLOTH_TOP")
+    assert st_l2_parent["display_depth"] == 3
+    assert [t["code"] for t in st_l2_parent["trail"]] == ["CLOTH", "CLOTH_TOP"]
+    assert st_l2_parent["all_chip_code"] == "CLOTH_TOP"
+    assert st_l2_parent["all_chip_aria_label"] == "상의 전체"
+    assert st_l2_parent["active_chip_code"] == "CLOTH_TOP"
+    assert [c["code"] for c in st_l2_parent["chip_items"]] == ["CLOTH_SHIRT", "CLOTH_TEE"]
+
+    st_l3_leaf = mall_database.get_mall_category_drilldown_state("CLOTH_SHIRT")
+    assert st_l3_leaf["display_depth"] == 3
+    assert [t["code"] for t in st_l3_leaf["trail"]] == ["CLOTH", "CLOTH_TOP"]
+    assert st_l3_leaf["active_chip_code"] == "CLOTH_SHIRT"
 
     # 1차 조회: 101, 102, 103, 104 포함
     l1_nums = [p["num"] for p in mall_database.get_all_mall_products(category="CLOTH")]
@@ -276,12 +321,27 @@ def test_descendant_filtering_related_priority_and_home_badge_removed(isolated_m
     assert "의류 &gt; 상의 &gt; 셔츠" in home_all or "의류 > 상의 > 셔츠" in home_all
 
     home_l2 = client.get("/?category=CLOTH_TOP").get_data(as_text=True)
-    assert 'id="homeCategoryBarL2"' in home_l2
-    assert 'id="homeCategoryBarL3"' in home_l2
-    assert "상의 전체" in home_l2
+    assert 'id="homeCategoryRow"' in home_l2
+    assert 'id="homeCategoryTrail"' in home_l2
+    assert 'id="homeCategoryBar"' in home_l2
+    assert 'data-depth="3"' in home_l2
+    assert 'aria-label="상의 전체"' in home_l2
+    assert 'id="homeCategoryBarL2Wrap"' not in home_l2
+    assert 'id="homeCategoryBarL3Wrap"' not in home_l2
     assert "셔츠" in home_l2
     assert "린넨 셔츠" in home_l2
     assert "가죽 벨트" not in home_l2
+
+    home_l3 = client.get("/?category=CLOTH_SHIRT").get_data(as_text=True)
+    assert 'id="homeCategoryRow"' in home_l3
+    assert 'id="homeCategoryTrail"' in home_l3
+    assert 'id="homeCategoryBar"' in home_l3
+    assert 'data-depth="3"' in home_l3
+    assert 'aria-label="상의 전체"' in home_l3
+    assert 'id="homeCategoryBarL2Wrap"' not in home_l3
+    assert 'id="homeCategoryBarL3Wrap"' not in home_l3
+    assert "린넨 셔츠" in home_l3
+    assert "코튼 티셔츠" not in home_l3
 
     # 상세 페이지 브레드크럼 확인
     detail_html = client.get("/product/103").get_data(as_text=True)

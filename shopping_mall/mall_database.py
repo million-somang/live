@@ -1524,6 +1524,33 @@ def get_mall_category_drilldown_state(current_category: str = "ALL") -> dict:
     level2_cats = list(selected_l1.get("children") or []) if selected_l1 else []
     level3_cats = list(selected_l2.get("children") or []) if selected_l2 else []
 
+    if level3_cats and selected_l1 and selected_l2:
+        display_depth = 3
+        trail = [selected_l1, selected_l2]
+        all_chip_code = str(selected_l2["code"])
+        all_chip_aria_label = f'{selected_l2["name"]} 전체'
+        chip_items = level3_cats
+        active_chip_code = str(selected_l3["code"]) if selected_l3 else str(selected_l2["code"])
+    elif level2_cats and selected_l1:
+        display_depth = 2
+        trail = [selected_l1]
+        all_chip_code = str(selected_l1["code"])
+        all_chip_aria_label = f'{selected_l1["name"]} 전체'
+        chip_items = level2_cats
+        active_chip_code = str(selected_l2["code"]) if selected_l2 else str(selected_l1["code"])
+    else:
+        display_depth = 1
+        trail = []
+        all_chip_code = "ALL"
+        all_chip_aria_label = "전체 상품"
+        chip_items = tree_list
+        if selected_l1:
+            active_chip_code = str(selected_l1["code"])
+        elif clean == "ETC":
+            active_chip_code = "ETC"
+        else:
+            active_chip_code = "ALL"
+
     return {
         "level1_cats": tree_list,
         "level2_cats": level2_cats,
@@ -1532,6 +1559,13 @@ def get_mall_category_drilldown_state(current_category: str = "ALL") -> dict:
         "selected_l2": selected_l2,
         "selected_l3": selected_l3,
         "active_path": active_path,
+        "display_depth": display_depth,
+        "trail": trail,
+        "all_chip_code": all_chip_code,
+        "all_chip_label": "전체",
+        "all_chip_aria_label": all_chip_aria_label,
+        "chip_items": chip_items,
+        "active_chip_code": active_chip_code,
     }
 
 

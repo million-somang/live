@@ -117,28 +117,65 @@ def test_e2e_3_level_categories_admin_storefront_detail_and_mobile(
     assert_no_horizontal_overflow(page)
     assert_no_main_internal_vertical_scroll(page)
 
-    # 3. Storefront (/): 등록 상품 갯수 배지 제거 + 1->2->3단 드릴다운 + 상품 카드 경로
+    # 3. Storefront (/): 등록 상품 갯수 배지 제거 + 1줄 드릴다운 바 + 경로 복귀 + 상품 카드 경로
     page.goto(f"{srv.base_url}/", wait_until="domcontentloaded")
     expect(page.locator("#homeProductCountBadge")).to_have_count(0)
     assert "등록 상품 " not in page.locator(".ax-toolbar").inner_text()
+    expect(page.locator("#homeCategoryBar")).to_have_attribute("data-depth", "1")
+    expect(page.locator("#homeCategoryTrail")).to_have_count(0)
 
-    # 1차 '의류' 클릭 -> 2차 바 오픈 + 하위 상품 포함 노출
-    page.locator("#homeCategoryBarL1").get_by_role("link", name="의류", exact=True).click()
-    expect(page.locator("#homeCategoryBarL2")).to_be_visible()
-    expect(page.locator("#homeCategoryBarL2")).to_contain_text("의류 전체")
+    # 1차 '의류' 클릭 -> 1줄 내 2차 칩으로 교체 + 경로 표시 + 하위 상품 포함 노출
+    page.locator("#homeCategoryBar").get_by_role("link", name="의류", exact=True).click()
+    expect(page.locator("#homeCategoryBar")).to_have_attribute("data-depth", "2")
+    expect(page.locator("#homeCategoryTrail")).to_be_visible()
+    expect(page.locator("#homeCategoryTrail")).to_contain_text("전체")
+    expect(page.locator("#homeCategoryTrail")).to_contain_text("의류")
+    expect(page.locator("#homeCategoryBar")).to_contain_text("상의")
+    expect(page.locator("#homeCategoryBar").get_by_role("link", name="의류 전체", exact=True)).to_be_visible()
+    expect(page.locator("#homeCategoryBarL2Wrap")).to_have_count(0)
     expect(page.locator(".ax-product-grid")).to_contain_text("옥스포드 포플린 셔츠")
     expect(page.locator(".ax-product-grid")).to_contain_text("의류 > 상의 > 셔츠")
 
-    # 2차 '상의' 클릭 -> 3차 바 오픈
-    page.locator("#homeCategoryBarL2").get_by_role("link", name="상의", exact=True).click()
-    expect(page.locator("#homeCategoryBarL3")).to_be_visible()
-    expect(page.locator("#homeCategoryBarL3")).to_contain_text("상의 전체")
+    # 2차 '상의' 클릭 -> 1줄 내 3차 칩으로 교체
+    page.locator("#homeCategoryBar").get_by_role("link", name="상의", exact=True).click()
+    expect(page.locator("#homeCategoryBar")).to_have_attribute("data-depth", "3")
+    expect(page.locator("#homeCategoryTrail")).to_contain_text("전체")
+    expect(page.locator("#homeCategoryTrail")).to_contain_text("의류")
+    expect(page.locator("#homeCategoryTrail")).to_contain_text("상의")
+    expect(page.locator("#homeCategoryBar").get_by_role("link", name="상의 전체", exact=True)).to_be_visible()
+    expect(page.locator("#homeCategoryBarL3Wrap")).to_have_count(0)
 
-    # 3차 '셔츠' 클릭 -> 해당 상품 유지
-    page.locator("#homeCategoryBarL3").get_by_role("link", name="셔츠", exact=True).click()
+    # 3차 '셔츠' 클릭 -> 3차 유지 + 해당 상품 유지 + 데스크톱 1줄 기하 검증
+    page.locator("#homeCategoryBar").get_by_role("link", name="셔츠", exact=True).click()
+    expect(page.locator("#homeCategoryBar")).to_have_attribute("data-depth", "3")
     expect(page.locator(".ax-product-grid")).to_contain_text("옥스포드 포플린 셔츠")
+
+    cat_row_box = page.locator("#homeCategoryRow").bounding_box()
+    trail_box = page.locator("#homeCategoryTrail").bounding_box()
+    bar_box = page.locator("#homeCategoryBar").bounding_box()
+    assert cat_row_box and trail_box and bar_box
+    assert cat_row_box["height"] <= 56, f"Category row wrapped: {cat_row_box}"
+    trail_cy = trail_box["y"] + trail_box["height"] / 2.0
+    bar_cy = bar_box["y"] + bar_box["height"] / 2.0
+    assert abs(trail_cy - bar_cy) <= 8, f"Trail and bar not aligned on single row: trail={trail_box}, bar={bar_box}"
+
+    min_price_box = page.locator("#filterMinPrice").bounding_box()
+    sort_box = page.locator("#homeSortSelect").bounding_box()
+    assert min_price_box and sort_box
+    min_cy = min_price_box["y"] + min_price_box["height"] / 2.0
+    sort_cy = sort_box["y"] + sort_box["height"] / 2.0
+    assert abs(min_cy - sort_cy) <= 12, f"Filter row not single line on desktop: min={min_price_box}, sort={sort_box}"
+
     assert_no_horizontal_overflow(page)
     assert_no_main_internal_vertical_scroll(page)
+
+    # 경로 클릭으로 상위 복귀: '의류' 클릭 -> 2차 복귀, '전체' 클릭 -> 1차 복귀
+    page.locator("#homeCategoryTrail").get_by_role("link", name="의류", exact=True).click()
+    expect(page).to_have_url(f"{srv.base_url}/?category=APPAREL")
+    expect(page.locator("#homeCategoryBar")).to_have_attribute("data-depth", "2")
+    page.locator("#homeCategoryTrail").get_by_role("link", name="전체", exact=True).click()
+    expect(page).to_have_url(f"{srv.base_url}/?category=ALL")
+    expect(page.locator("#homeCategoryBar")).to_have_attribute("data-depth", "1")
 
     # 4. Product detail (/product/910): 전체 경로 배지 + 클릭 가능 브레드크럼
     page.goto(f"{srv.base_url}/product/910", wait_until="domcontentloaded")
@@ -155,13 +192,17 @@ def test_e2e_3_level_categories_admin_storefront_detail_and_mobile(
     expect(page).to_have_url(f"{srv.base_url}/?category=APPAREL_TOP")
     diag.assert_clean("desktop_category_hierarchy")
 
-    # 5. Mobile (390x844) 레이아웃 오버플로우 및 콘솔 에러 0건 확인
+    # 5. Mobile (390x844) 경로·칩 상하 분리 및 레이아웃 오버플로우 0건 확인
     mob_ctx = mobile_context_factory()
     mob_page = mob_ctx.new_page()
     mob_diag = attach_page_diagnostics(mob_page)
     mob_page.goto(f"{srv.base_url}/?category=APPAREL_SHIRT", wait_until="domcontentloaded")
-    expect(mob_page.locator("#homeCategoryBarL2")).to_be_visible()
-    expect(mob_page.locator("#homeCategoryBarL3")).to_be_visible()
+    expect(mob_page.locator("#homeCategoryTrail")).to_be_visible()
+    expect(mob_page.locator("#homeCategoryBar")).to_be_visible()
+    mob_trail_box = mob_page.locator("#homeCategoryTrail").bounding_box()
+    mob_bar_box = mob_page.locator("#homeCategoryBar").bounding_box()
+    assert mob_trail_box and mob_bar_box
+    assert mob_bar_box["y"] >= mob_trail_box["y"] + mob_trail_box["height"] - 2
     assert_no_horizontal_overflow(mob_page)
     assert_no_main_internal_vertical_scroll(mob_page)
 
