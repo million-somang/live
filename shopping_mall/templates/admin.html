@@ -171,8 +171,8 @@
             <input type="text" id="catNewName" class="ax-input ax-input-compact" placeholder="예: 의류, 상의, 셔츠" maxlength="40" required>
         </div>
         <div>
-            <label class="ax-label" for="catNewCode">코드 (영문, 선택)</label>
-            <input type="text" id="catNewCode" class="ax-input ax-input-compact" placeholder="미입력 시 자동 생성" maxlength="24">
+            <label class="ax-label" for="catNewCode">내부 코드 (선택·자동생성)</label>
+            <input type="text" id="catNewCode" class="ax-input ax-input-compact" placeholder="비워두면 자동 생성 (영문/숫자)" maxlength="24">
         </div>
         <div>
             <label class="ax-label" for="catNewOrder">정렬순서</label>
@@ -1344,6 +1344,7 @@
         <div class="ax-dialog-header">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                 <h3 id="adminProductModalTitle" style="font-size:1.08rem; font-weight:800; color:var(--ax-text-primary);">새 상품 등록</h3>
+                <span id="apDraftStatusBadge" class="ax-badge ax-badge-warning ax-is-hidden">임시저장</span>
                 <span class="ax-badge ax-badge-indigo">OBS 재고 동시 연동</span>
             </div>
             <button type="button" class="ax-icon-btn" onclick="closeAdminProductModal()" aria-label="상품 모달 닫기">
@@ -1544,8 +1545,9 @@
                         <div id="apDetailEditorVisual"
                              class="ax-html-editor-visual ax-rich-content"
                              contenteditable="true"
-                             data-placeholder="소재 특징, 실측/사이즈 표, 본문 이미지 등 상세페이지 내용을 자유롭게 작성하세요."
+                             data-placeholder="소재 특징, 실측/사이즈 표, 본문 이미지 등 상세페이지 내용을 자유롭게 작성하거나 HTML 코드를 붙여넣으세요."
                              oninput="syncAdminDetailEditorToTextarea()"
+                             onpaste="handleAdminEditorPaste(event)"
                              onkeyup="saveAdminEditorSelection()"
                              onmouseup="saveAdminEditorSelection()"></div>
                         <textarea id="apDetailContent"
@@ -1594,8 +1596,9 @@
                 </div>
             </div>
 
-            <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:16px;">
+            <div style="display:flex; gap:10px; justify-content:flex-end; flex-wrap:wrap; margin-top:16px;">
                 <button type="button" onclick="closeAdminProductModal()" class="ax-btn ax-btn-secondary">취소</button>
+                <button type="button" id="btnApSaveDraft" onclick="saveAdminProduct(event, true)" class="ax-btn ax-btn-outline-charcoal">임시저장</button>
                 <button type="submit" id="btnApSaveSubmit" class="ax-btn ax-btn-primary">상품 저장하기</button>
             </div>
         </form>
@@ -1685,13 +1688,41 @@
         return doc.body.innerHTML;
     }
 
+    const AP_EDITOR_HTML_PASTE_RE = /<(?:div|p|h[1-6]|table|img|section|article|ul|ol|blockquote|span|strong|hr|br)\b[^>]*>|<!--/i;
+    const AP_EDITOR_ESCAPED_HTML_RE = /&lt;(?:div|p|h[1-6]|table|img|section|article|ul|ol|blockquote|span|strong)\b[^&]*&gt;|&lt;!--/i;
+    const AP_EDITOR_RICH_TAG_RE = /<(?:h[1-6]|table|img|strong|em|ul|ol|blockquote|span|a|section|article)\b|<p\s+style=|<div\s+style=/i;
+
+    function maybeUnescapeAdminEditorHtml(text) {
+        if (!text || !AP_EDITOR_ESCAPED_HTML_RE.test(text) || AP_EDITOR_RICH_TAG_RE.test(text)) {
+            return text;
+        }
+        const unwrapped = text.replace(/<\/?(?:div|p)\b[^>]*>|<br\s*\/?>/gi, '\n');
+        const dec = document.createElement('textarea');
+        dec.innerHTML = unwrapped;
+        const decoded = dec.value;
+        return AP_EDITOR_HTML_PASTE_RE.test(decoded) ? decoded : text;
+    }
+
     function normalizeDetailHtmlForVisual(raw) {
-        const text = String(raw || '').trim();
+        const text = maybeUnescapeAdminEditorHtml(String(raw || '').trim());
         if (!text) return '';
         if (!/<[a-zA-Z!/]/.test(text)) {
             return window.mallEscapeHtml(text).replace(/\r\n|\r|\n/g, '<br>');
         }
         return sanitizeAdminEditorPreviewHtml(text);
+    }
+
+    function handleAdminEditorPaste(event) {
+        if (apEditorMode !== 'visual') return;
+        const clip = event && (event.clipboardData || window.clipboardData);
+        if (!clip) return;
+        const plain = String(clip.getData('text/plain') || '');
+        if (!plain || !AP_EDITOR_HTML_PASTE_RE.test(plain)) return;
+        event.preventDefault();
+        const safeHtml = sanitizeAdminEditorPreviewHtml(plain);
+        if (safeHtml) {
+            insertAdminEditorHtmlSnippet(safeHtml);
+        }
     }
 
     function saveAdminEditorSelection() {
@@ -2150,6 +2181,7 @@
                         <div style="flex:1; min-width:0;">
                             <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px; flex-wrap:wrap;">
                                 <span class="ax-code-chip" style="padding:1px 6px; font-size:0.6875rem;">#${Number(p.num)}</span>
+                                ${p.is_draft ? '<span class="ax-badge ax-badge-warning" style="padding:1px 6px; font-size:0.6875rem;">임시저장</span>' : ''}
                                 <span class="ax-badge ax-badge-neutral" style="padding:1px 6px; font-size:0.6875rem;">${window.mallEscapeHtml(catName)}</span>
                                 ${supChip}
                                 ${hasDetail ? `<span class="ax-badge ax-badge-indigo" style="padding:1px 6px; font-size:0.6875rem;">상세이미지 ${dImgs}장</span>` : ''}
@@ -2572,6 +2604,7 @@
         const modal = document.getElementById('adminProductModal');
         const titleEl = document.getElementById('adminProductModalTitle');
         const submitBtn = document.getElementById('btnApSaveSubmit');
+        const draftBadge = document.getElementById('apDraftStatusBadge');
         populateCategorySelects();
         populateSupplierSelects();
 
@@ -2587,9 +2620,11 @@
                 alert('상품 정보를 찾을 수 없습니다.');
                 return;
             }
+            const isDraftProd = Boolean(prod.is_draft);
             document.getElementById('apEditId').value = String(prod.id);
             if (titleEl) titleEl.innerText = `#${prod.num}번 상품 수정`;
-            if (submitBtn) submitBtn.innerText = '수정 내용 저장';
+            if (draftBadge) draftBadge.classList.toggle('ax-is-hidden', !isDraftProd);
+            if (submitBtn) submitBtn.innerText = isDraftProd ? '판매 등록하기' : '수정 내용 저장';
             document.getElementById('apNum').value = prod.num;
             setAdminProductCategoryCascade(prod.category || 'ETC');
 
@@ -2617,6 +2652,7 @@
         } else {
             document.getElementById('apEditId').value = '';
             if (titleEl) titleEl.innerText = '새 상품 등록';
+            if (draftBadge) draftBadge.classList.add('ax-is-hidden');
             if (submitBtn) submitBtn.innerText = '상품 등록 완료';
             const maxNum = adminProducts.reduce((m, p) => Math.max(m, Number(p.num) || 0), 0);
             document.getElementById('apNum').value = String(maxNum + 1);
@@ -2648,8 +2684,8 @@
         if (modal) modal.classList.remove('is-open');
     }
 
-    async function saveAdminProduct(e) {
-        e.preventDefault();
+    async function saveAdminProduct(e, isDraft = false) {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault();
         syncAdminDetailEditorToTextarea();
         if (apPendingUploads > 0) {
             alert('이미지 업로드가 완료될 때까지 잠시 기다려 주세요.');
@@ -2669,8 +2705,16 @@
             const stk = Math.max(0, Number(tr.querySelector('.ap-opt-stock')?.value || 0));
             if (c && s) options.push({ color: c, size: s, stock: stk });
         });
-        if (options.length === 0) {
+        if (!isDraft && options.length === 0) {
             alert('최소 1개 이상의 옵션(색상/사이즈)을 입력해 주세요.');
+            return;
+        }
+
+        const nameInput = document.getElementById('apName');
+        const nameVal = nameInput?.value.trim() || '';
+        if (!isDraft && !nameVal) {
+            alert('상품명을 입력해 주세요.');
+            if (nameInput) nameInput.focus();
             return;
         }
 
@@ -2684,7 +2728,7 @@
         const payload = {
             num: Number(document.getElementById('apNum')?.value || 0),
             category: document.getElementById('apCategory')?.value || 'ETC',
-            name: document.getElementById('apName')?.value.trim() || '',
+            name: nameVal,
             price: price,
             consumer_price: consPrice,
             live_price: livePrice,
@@ -2698,13 +2742,19 @@
             exchange_return_info: document.getElementById('apExchangeInfo')?.value.trim() || '',
             non_returnable_info: document.getElementById('apNonReturnableInfo')?.value.trim() || '',
             as_info: document.getElementById('apAsInfo')?.value.trim() || '',
-            options: options
+            options: options.length > 0 ? options : [{ color: '기본', size: 'FREE', stock: 0 }],
+            is_draft: Boolean(isDraft)
         };
         if (editId) payload.id = Number(editId);
 
         const btn = document.getElementById('btnApSaveSubmit');
-        if (btn) {
-            btn.disabled = true;
+        const draftBtn = document.getElementById('btnApSaveDraft');
+        const prevBtnText = btn ? btn.innerText : '';
+        if (btn) btn.disabled = true;
+        if (draftBtn) draftBtn.disabled = true;
+        if (isDraft) {
+            if (draftBtn) draftBtn.innerText = '임시저장 중...';
+        } else if (btn) {
             btn.innerText = '저장 중...';
         }
         try {
@@ -2736,14 +2786,35 @@
                 renderAdminCategoriesTable();
             }
             renderAdminProductsList();
-            closeAdminProductModal();
-            showMallToast(editId ? '상품 정보가 수정되었습니다.' : '새 상품이 등록되었습니다.');
+            if (isDraft && savedProd) {
+                const editInput = document.getElementById('apEditId');
+                if (editInput) editInput.value = String(savedProd.id);
+                if (nameInput && savedProd.name) nameInput.value = savedProd.name;
+                const draftBadge = document.getElementById('apDraftStatusBadge');
+                if (draftBadge) draftBadge.classList.remove('ax-is-hidden');
+                const titleEl = document.getElementById('adminProductModalTitle');
+                if (titleEl) titleEl.innerText = `#${savedProd.num}번 상품 수정`;
+                if (btn) btn.innerText = '판매 등록하기';
+                showMallToast('상품이 임시저장되었습니다. (스토어 비노출)');
+            } else {
+                closeAdminProductModal();
+                showMallToast(editId ? '상품 정보가 저장되었습니다.' : '새 상품이 등록되었습니다.');
+            }
         } catch (err) {
             alert('상품 저장 오류: ' + err.message);
         } finally {
+            if (draftBtn) {
+                draftBtn.disabled = false;
+                draftBtn.innerText = '임시저장';
+            }
             if (btn) {
                 btn.disabled = false;
-                btn.innerText = editId ? '수정 내용 저장' : '상품 등록 완료';
+                if (isDraft) {
+                    const hasEdit = Boolean(document.getElementById('apEditId')?.value);
+                    btn.innerText = hasEdit ? '판매 등록하기' : prevBtnText;
+                } else {
+                    btn.innerText = editId ? '수정 내용 저장' : '상품 등록 완료';
+                }
             }
         }
     }

@@ -821,10 +821,11 @@ def mall_live_commerce():
 def mall_product_detail(num):
     """일반 쇼핑몰 개별 상품 상세 페이지"""
     pull_sync_from_obs_server(force=False, force_catalog=True)
-    raw_product = mall_database.get_mall_product_by_num(num)
+    viewer = get_current_mall_user()
+    is_admin = bool(viewer and str(viewer.get("role") or "").upper() == "ADMIN")
+    raw_product = mall_database.get_mall_product_by_num(num, include_drafts=is_admin)
     if not raw_product:
         return redirect(url_for("mall_home"))
-    viewer = get_current_mall_user()
     reviews = mall_database.get_mall_reviews(num, viewer=viewer)
     review_summary = mall_database.get_mall_review_summary(num)
     raw_related = mall_database.get_related_mall_products(raw_product, limit=4)
@@ -1258,7 +1259,7 @@ def mall_policy_page(doc_type):
 def mall_admin_view():
     """쇼핑몰 관리자 페이지 (상품 관리 · 카테고리 관리 · 주문 관리)"""
     pull_sync_from_obs_server(force=False)
-    products = mall_database.get_all_mall_products()
+    products = mall_database.get_all_mall_products(include_drafts=True)
     orders = mall_database.get_mall_orders(limit=100)
     live_state = mall_database.get_full_live_state()
     all_categories = mall_database.get_mall_categories(active_only=False)
@@ -2798,8 +2799,9 @@ def api_mall_admin_products_add():
     if not res.get("ok"):
         return jsonify({"status": "error", "message": res.get("message", "상품 등록 실패")}), 400
     prod = res.get("product")
-    _sync_mall_product_to_obs_db("upsert", product=prod)
-    refreshed = mall_database.get_mall_product_by_num(prod["num"]) if prod else None
+    if prod and not prod.get("is_draft"):
+        _sync_mall_product_to_obs_db("upsert", product=prod)
+    refreshed = mall_database.get_mall_product_by_num(prod["num"], include_drafts=True) if prod else None
     cats = mall_database.get_mall_categories(active_only=False)
     final_prod = refreshed or prod or {}
     mall_ops.log_current_admin_action(
@@ -2832,8 +2834,9 @@ def api_mall_admin_products_update():
     if not res.get("ok"):
         return jsonify({"status": "error", "message": res.get("message", "상품 수정 실패")}), 400
     prod = res.get("product")
-    _sync_mall_product_to_obs_db("upsert", product=prod)
-    refreshed = mall_database.get_mall_product_by_num(prod["num"]) if prod else None
+    if prod and not prod.get("is_draft"):
+        _sync_mall_product_to_obs_db("upsert", product=prod)
+    refreshed = mall_database.get_mall_product_by_num(prod["num"], include_drafts=True) if prod else None
     cats = mall_database.get_mall_categories(active_only=False)
     final_prod = refreshed or prod or {}
     mall_ops.log_current_admin_action(

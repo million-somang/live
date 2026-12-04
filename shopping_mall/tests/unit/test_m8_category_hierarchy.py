@@ -146,6 +146,11 @@ def test_create_3_levels_blocks_4th_and_allows_same_name_across_parents(isolated
     assert m_top["ok"] and w_top["ok"]
     assert m_top["code"] != w_top["code"]
 
+    # 선택 코드 필드에 한글/특수문자만 입력해도 에러 없이 자동 코드 생성으로 등록됨
+    korean_code_cat = mall_database.create_mall_category("아우터", code="바람막이", parent_id=r1["id"], sort_order=61)
+    assert korean_code_cat["ok"], korean_code_cat
+    assert korean_code_cat["code"].startswith("CAT_")
+
     labels = mall_database.get_mall_category_label_map()
     assert labels["APPAREL"] == "의류"
     assert labels["APPAREL_TOP"] == "의류 > 상의"

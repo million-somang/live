@@ -312,6 +312,7 @@ def init_mall_db():
                     non_returnable_info TEXT DEFAULT '',
                     as_info TEXT DEFAULT '',
                     is_featured INTEGER NOT NULL DEFAULT 1,
+                    is_draft INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 )
@@ -444,6 +445,7 @@ def init_mall_db():
                 ("mall_products", "exchange_return_info", "TEXT DEFAULT ''"),
                 ("mall_products", "non_returnable_info", "TEXT DEFAULT ''"),
                 ("mall_products", "as_info", "TEXT DEFAULT ''"),
+                ("mall_products", "is_draft", "INTEGER NOT NULL DEFAULT 0"),
                 ("mall_reviews", "user_id", "INTEGER DEFAULT NULL"),
                 ("mall_reviews", "images", "TEXT NOT NULL DEFAULT '[]'"),
                 ("mall_reviews", "image_url", "TEXT NOT NULL DEFAULT ''"),
@@ -988,6 +990,7 @@ def _format_product_row(prow, opt_rows, supplier_map: dict[int, str] | None = No
         "non_returnable_info": str(prow["non_returnable_info"] or "") if "non_returnable_info" in keys and prow["non_returnable_info"] is not None else "",
         "as_info": str(prow["as_info"] or "") if "as_info" in keys and prow["as_info"] is not None else "",
         "is_featured": bool(prow["is_featured"]),
+        "is_draft": bool(int(prow["is_draft"] or 0)) if "is_draft" in keys else False,
         "total_stock": total_stock,
         "is_sold_out": total_stock <= 0,
         "options": options,
@@ -1628,11 +1631,14 @@ def create_mall_category(name: str, code: str = "", sort_order=None, is_active: 
             return {"ok": False, "message": "유효하지 않은 상위 카테고리 ID입니다."}
 
     raw_code = str(code or "").strip().upper()
-    explicit_code = bool(raw_code)
-    if explicit_code:
+    explicit_code = False
+    if raw_code:
         sanitized = re.sub(r"[^A-Z0-9_]", "_", raw_code).strip("_")[:24]
-        if not sanitized:
-            return {"ok": False, "message": "카테고리 코드는 영문 대문자, 숫자, 밑줄(_)만 사용할 수 있습니다."}
+        if sanitized:
+            explicit_code = True
+        else:
+            ascii_slug = re.sub(r"[^A-Z0-9]+", "_", nm.upper()).strip("_")[:16]
+            sanitized = ascii_slug or f"CAT_{_secrets.token_hex(3).upper()}"
     else:
         ascii_slug = re.sub(r"[^A-Z0-9]+", "_", nm.upper()).strip("_")[:16]
         sanitized = ascii_slug or f"CAT_{_secrets.token_hex(3).upper()}"
@@ -1904,12 +1910,13 @@ def set_mall_store_info(info_data: Any) -> dict:
 
 
 def create_mall_product(prod_data: Any) -> dict:
-    """쇼핑몰 관리자에서 신규 상품을 직접 등록합니다."""
+    """쇼핑몰 관리자에서 신규 상품을 직접 등록(또는 임시저장)합니다."""
     if not isinstance(prod_data, dict):
         return {"ok": False, "message": "잘못된 상품 데이터입니다."}
 
+    is_draft = bool(prod_data.get("is_draft", False))
     name = str(prod_data.get("name") or "").strip()
-    if not name:
+    if not name and not is_draft:
         return {"ok": False, "message": "상품명을 입력해 주세요."}
 
     raw_sell = prod_data.get("price")
@@ -1974,7 +1981,7 @@ def create_mall_product(prod_data: Any) -> dict:
                     return {"ok": False, "message": "옵션 재고는 0 이상의 올바른 정수로 입력해 주세요."}
             clean_opts.append({"color": c, "size": s, "stock": stk})
     if not clean_opts:
-        clean_opts = [{"color": "기본", "size": "FREE", "stock": 10}]
+        clean_opts = [{"color": "기본", "size": "FREE", "stock": 0 if is_draft else 10}]
 
     image_url = str(prod_data.get("image_url") or "").strip()
     specs = str(prod_data.get("specs") or "").strip()
@@ -2002,13 +2009,16 @@ def create_mall_product(prod_data: Any) -> dict:
                 if cur.fetchone():
                     return {"ok": False, "message": f"이미 #{num}번 상품이 등록되어 있습니다."}
 
+            if not name and is_draft:
+                name = f"임시저장 상품 #{num}"
+
             cur.execute("""
                 INSERT INTO mall_products
                 (obs_product_id, num, name, category, price, live_price, consumer_price, cost_price, supplier_id,
                  image_url, specs, detail_content, detail_images,
                  shipping_info, exchange_return_info, non_returnable_info, as_info,
-                 is_featured, updated_at, created_at)
-                VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                 is_featured, is_draft, updated_at, created_at)
+                VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
             """, (
                 num, name, category, sell_price, live_price, consumer_price, cost_price, supplier_id,
                 image_url, specs,
@@ -2018,6 +2028,7 @@ def create_mall_product(prod_data: Any) -> dict:
                 str(prod_data.get("exchange_return_info") or "").strip(),
                 str(prod_data.get("non_returnable_info") or "").strip(),
                 str(prod_data.get("as_info") or "").strip(),
+                1 if is_draft else 0,
                 now_str, now_str
             ))
             mall_pid = int(cur.lastrowid or 0)
@@ -2029,7 +2040,7 @@ def create_mall_product(prod_data: Any) -> dict:
 
             conn.commit()
             bump_state_version(bump_catalog=True)
-            return {"ok": True, "product": get_mall_product_by_num(num)}
+            return {"ok": True, "product": get_mall_product_by_num(num, include_drafts=True)}
         finally:
             conn.close()
 
@@ -2065,9 +2076,16 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
                 if cur.fetchone():
                     return {"ok": False, "message": f"이미 #{target_num}번 상품이 등록되어 있습니다."}
 
+            ext_keys = set(existing.keys())
+            existing_is_draft = bool(int(existing["is_draft"] or 0)) if "is_draft" in ext_keys else False
+            is_draft = bool(prod_data.get("is_draft")) if "is_draft" in prod_data else existing_is_draft
+
             name = str(prod_data.get("name") if "name" in prod_data else existing["name"]).strip()
             if not name:
-                return {"ok": False, "message": "상품명을 입력해 주세요."}
+                if is_draft:
+                    name = f"임시저장 상품 #{target_num}"
+                else:
+                    return {"ok": False, "message": "상품명을 입력해 주세요."}
 
             if "price" in prod_data:
                 sell_price = parse_strict_int64(prod_data.get("price"), min_val=0)
@@ -2103,7 +2121,6 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
             else:
                 consumer_price = max(sell_price, int(existing["consumer_price"] or sell_price))
 
-            ext_keys = set(existing.keys())
             existing_cost = int(existing["cost_price"] or 0) if "cost_price" in ext_keys and existing["cost_price"] is not None else 0
             if "cost_price" in prod_data:
                 raw_cost = prod_data.get("cost_price")
@@ -2157,7 +2174,7 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
                     image_url = ?, specs = ?,
                     detail_content = ?, detail_images = ?,
                     shipping_info = ?, exchange_return_info = ?, non_returnable_info = ?, as_info = ?,
-                    updated_at = ?
+                    is_draft = ?, updated_at = ?
                 WHERE id = ?
             """, (
                 target_num, name, category, sell_price, live_price, consumer_price,
@@ -2166,7 +2183,7 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
                 resolved_texts["detail_content"], detail_imgs,
                 resolved_texts["shipping_info"], resolved_texts["exchange_return_info"],
                 resolved_texts["non_returnable_info"], resolved_texts["as_info"],
-                now_str, parsed_pid
+                1 if is_draft else 0, now_str, parsed_pid
             ))
 
             if "options" in prod_data and isinstance(prod_data["options"], list):
@@ -2186,8 +2203,11 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
                             return {"ok": False, "message": "옵션 재고는 0 이상의 올바른 정수로 입력해 주세요."}
                     clean_opts.append({"color": c, "size": s, "stock": stk})
                 if not clean_opts:
-                    conn.rollback()
-                    return {"ok": False, "message": "최소 1개 이상의 옵션을 입력해 주세요."}
+                    if is_draft:
+                        clean_opts = [{"color": "기본", "size": "FREE", "stock": 0}]
+                    else:
+                        conn.rollback()
+                        return {"ok": False, "message": "최소 1개 이상의 옵션을 입력해 주세요."}
                 prev_stocks, prev_total = _snapshot_product_option_stocks(cur, parsed_pid)
                 cur.execute("DELETE FROM mall_product_options WHERE product_id = ?", (parsed_pid,))
                 for opt in clean_opts:
@@ -2201,7 +2221,7 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
 
             conn.commit()
             bump_state_version(bump_catalog=True)
-            res_payload = {"ok": True, "product": get_mall_product_by_num(target_num)}
+            res_payload = {"ok": True, "product": get_mall_product_by_num(target_num, include_drafts=True)}
         finally:
             conn.close()
     _dispatch_restock_notifications(restock_events)
@@ -2245,7 +2265,7 @@ def set_mall_product_obs_id(mall_pid: int, obs_id: int):
             conn.close()
 
 
-def get_all_mall_products(category=None, search=None, sort="num_asc"):
+def get_all_mall_products(category=None, search=None, sort="num_asc", include_drafts: bool = False):
     """쇼핑몰 상품 목록을 조건별로 조회합니다."""
     with mall_db_lock:
         conn = get_connection()
@@ -2253,6 +2273,9 @@ def get_all_mall_products(category=None, search=None, sort="num_asc"):
             cur = conn.cursor()
             where_clauses = []
             params = []
+
+            if not include_drafts:
+                where_clauses.append("COALESCE(is_draft, 0) = 0")
 
             if category and str(category).upper() not in ("ALL", ""):
                 target_codes = _resolve_descendant_codes_conn(conn, str(category))
@@ -2364,6 +2387,7 @@ def query_mall_products_paginated(
     max_price: Any = None,
     page: Any = 1,
     per_page: Any = 12,
+    include_drafts: bool = False,
 ) -> dict[str, Any]:
     """쇼핑몰 상품 목록을 필터(카테고리·검색·품절제외·가격대)·정렬·페이지네이션으로 조회합니다."""
     clean_cat = str(category or "").strip().upper()
@@ -2383,6 +2407,9 @@ def query_mall_products_paginated(
             cur = conn.cursor()
             where_clauses: list[str] = []
             params: list[Any] = []
+
+            if not include_drafts:
+                where_clauses.append("COALESCE(p.is_draft, 0) = 0")
 
             if clean_cat and clean_cat != "ALL":
                 target_codes = _resolve_descendant_codes_conn(conn, clean_cat)
@@ -2490,7 +2517,7 @@ def query_mall_products_paginated(
             conn.close()
 
 
-def get_mall_product_by_num(num):
+def get_mall_product_by_num(num, include_drafts: bool = False):
     """상품 번호(num)로 쇼핑몰 상품 상세 정보를 조회합니다."""
     p_num = parse_strict_int64(num)
     if p_num is None:
@@ -2499,7 +2526,8 @@ def get_mall_product_by_num(num):
         conn = get_connection()
         try:
             cur = conn.cursor()
-            cur.execute("SELECT * FROM mall_products WHERE num = ?", (p_num,))
+            draft_sql = "" if include_drafts else " AND COALESCE(is_draft, 0) = 0"
+            cur.execute(f"SELECT * FROM mall_products WHERE num = ?{draft_sql}", (p_num,))
             r = cur.fetchone()
             if not r:
                 return None

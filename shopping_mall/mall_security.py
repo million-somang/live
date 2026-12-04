@@ -333,7 +333,7 @@ _DETAIL_BLOCKED_VOID_TAGS = frozenset({"input", "meta", "link", "base"})
 _DETAIL_VOID_TAGS = frozenset({"br", "hr", "img", "col"})
 
 _DETAIL_ALLOWED_TAGS = frozenset({
-    "p", "br", "div", "span", "hr", "blockquote",
+    "p", "br", "div", "span", "hr", "blockquote", "section", "article",
     "h1", "h2", "h3", "h4", "h5", "h6",
     "strong", "b", "em", "i", "u", "s", "del", "ins", "sub", "sup", "small", "mark", "code",
     "ul", "ol", "li", "figure", "figcaption",
@@ -342,17 +342,19 @@ _DETAIL_ALLOWED_TAGS = frozenset({
 })
 
 _DETAIL_ALLOWED_STYLE_PROPS = frozenset({
-    "color", "background-color", "font-size", "font-weight", "font-style",
-    "text-decoration", "text-align", "line-height", "letter-spacing",
+    "color", "background", "background-color", "font-size", "font-weight", "font-style",
+    "text-decoration", "text-align", "text-transform", "line-height", "letter-spacing", "word-break",
+    "box-sizing", "opacity", "list-style",
     "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
     "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
     "border", "border-top", "border-right", "border-bottom", "border-left",
     "border-color", "border-width", "border-style", "border-radius", "border-collapse",
     "width", "max-width", "min-width", "height", "max-height", "vertical-align", "display",
+    "gap", "flex", "flex-direction", "flex-wrap", "justify-content", "align-items", "grid-template-columns",
 })
 
 _DETAIL_ALLOWED_DISPLAY_VALUES = frozenset({
-    "block", "inline", "inline-block", "flex", "table", "table-cell", "table-row",
+    "block", "inline", "inline-block", "flex", "grid", "table", "table-cell", "table-row",
 })
 
 _DANGEROUS_CSS_RE = re.compile(
@@ -547,11 +549,37 @@ class _DetailHTMLSanitizer(HTMLParser):
         return "".join(self.parts).strip()
 
 
+_ESCAPED_HTML_HINT_RE = re.compile(
+    r"&lt;(?:div|p|h[1-6]|table|img|section|article|ul|ol|blockquote|span|strong)\b[^&]*&gt;|&lt;!--",
+    re.IGNORECASE,
+)
+_REAL_RICH_HTML_RE = re.compile(
+    r"<(?:h[1-6]|table|img|strong|em|ul|ol|blockquote|span|a|section|article)\b|<p\s+style=|<div\s+style=",
+    re.IGNORECASE,
+)
+_RECOVERED_HTML_TAG_RE = re.compile(
+    r"<(?:div|p|h[1-6]|table|img|section|article|ul|ol|blockquote|span|strong)\b[^>]*>",
+    re.IGNORECASE,
+)
+
+
+def _maybe_unescape_pasted_html(text: str) -> str:
+    """contenteditable 에디터에 HTML 소스가 일반 텍스트로 붙여넣어져 이스케이프 저장된 경우 실제 HTML로 복원합니다."""
+    if not text or not _ESCAPED_HTML_HINT_RE.search(text) or _REAL_RICH_HTML_RE.search(text):
+        return text
+    unwrapped = re.sub(r"</?(?:div|p)\b[^>]*>|<br\s*/?>", "\n", text, flags=re.IGNORECASE)
+    unescaped = _html.unescape(unwrapped)
+    if _RECOVERED_HTML_TAG_RE.search(unescaped):
+        return unescaped
+    return text
+
+
 def sanitize_detail_html(raw_html: Any, max_len: int = 100000) -> str:
     """상품 상세 본문 HTML을 허용 목록 기반으로 정제하고 기존 평문 줄바꿈을 보존합니다."""
     text = str(raw_html or "")[:max_len].strip()
     if not text:
         return ""
+    text = _maybe_unescape_pasted_html(text).strip()
     if not re.search(r"<[a-zA-Z!/]", text):
         escaped = _html.escape(text, quote=False)
         return escaped.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")

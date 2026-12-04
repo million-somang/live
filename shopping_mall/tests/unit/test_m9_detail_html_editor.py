@@ -116,6 +116,18 @@ def test_sanitize_detail_html_autoclose_and_plain_text_compat():
     assert stripped == "제목 첫 번째 & 두 번째 끝"
     assert "<" not in stripped and "evil" not in stripped
 
+    # contenteditable 에 이스케이프되어 저장된 HTML 소스 복구 + XSS 차단
+    escaped_paste = (
+        '<div>&lt;p style="font-size: 13px; letter-spacing: 0.25em; color: #a3a3a3;"&gt;ABENAKI OFFICIAL ARCHIVE&lt;/p&gt;</div>'
+        '<div>&lt;h1 style="font-size: 30px; word-break: keep-all;"&gt;듀얼핏 리버시블 아노락&lt;/h1&gt;</div>'
+        '<div>&lt;script&gt;evil()&lt;/script&gt;</div>'
+    )
+    recovered = mall_security.sanitize_detail_html(escaped_paste)
+    assert "<p style=\"font-size: 13px; letter-spacing: 0.25em; color: #a3a3a3\">ABENAKI OFFICIAL ARCHIVE</p>" in recovered
+    assert "<h1 style=\"font-size: 30px; word-break: keep-all\">듀얼핏 리버시블 아노락</h1>" in recovered
+    assert "<script" not in recovered.lower()
+    assert "&lt;h1" not in recovered
+
 
 def test_product_crud_and_pages_render_sanitized_detail_html(isolated_mall_db):
     import app as mall_app
@@ -166,3 +178,57 @@ def test_product_crud_and_pages_render_sanitized_detail_html(isolated_mall_db):
     live_html = client.get("/live").get_data(as_text=True)
     assert "<h2>체크 포인트</h2>" in live_html
     assert "<script>window.__xss=1;</script>" not in live_html
+
+
+def test_product_draft_save_visibility_and_publish(isolated_mall_db):
+    import app as mall_app
+    import mall_database
+
+    client = mall_app.app.test_client()
+    csrf = _login_admin(client)
+
+    # 1. 상품명/가격/옵션 없이도 임시저장 가능
+    res = client.post(
+        "/api/admin/products/add",
+        json={"num": 702, "is_draft": True, "detail_content": "<p>작성 중 본문</p>"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert res.status_code == 200, res.get_json()
+    draft = res.get_json()["product"]
+    assert draft["is_draft"] is True
+    assert draft["name"] == "임시저장 상품 #702"
+    assert draft["price"] == 0
+
+    # 관리자 조회에서는 보이지만 일반 스토어·공개 API·고객 상세페이지에서는 숨김
+    assert any(p["num"] == 702 for p in mall_database.get_all_mall_products(include_drafts=True))
+    assert all(p["num"] != 702 for p in mall_database.get_all_mall_products())
+    api_prods = client.get("/api/products").get_json()["products"]
+    assert all(p["num"] != 702 for p in api_prods)
+    home_html = client.get("/").get_data(as_text=True)
+    assert "임시저장 상품 #702" not in home_html
+
+    # 관리자는 /product/702 미리보기 가능, 비로그인 고객은 리다이렉트(비공개)
+    admin_preview = client.get("/product/702")
+    assert admin_preview.status_code == 200
+    guest_client = mall_app.app.test_client()
+    guest_resp = guest_client.get("/product/702")
+    assert guest_resp.status_code == 302
+
+    # 2. 판매 등록(is_draft=False)으로 전환 시 스토어·고객 상세에 즉시 노출
+    pub_res = client.post(
+        "/api/admin/products/update",
+        json={
+            "id": draft["id"],
+            "name": "정식 출시 자켓",
+            "price": 79000,
+            "is_draft": False,
+            "options": [{"color": "네이비", "size": "L", "stock": 5}],
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert pub_res.status_code == 200, pub_res.get_json()
+    published = pub_res.get_json()["product"]
+    assert published["is_draft"] is False
+    assert published["name"] == "정식 출시 자켓"
+    assert guest_client.get("/product/702").status_code == 200
+    assert "정식 출시 자켓" in guest_client.get("/").get_data(as_text=True)

@@ -62,9 +62,19 @@ def test_e2e_detail_html_editor_admin_product_and_live(
     expect(page.locator("#apDetailEditorVisual")).to_be_visible()
     expect(page.locator("#apDetailContent")).to_be_hidden()
 
-    # 비주얼 편집기에서 표 삽입 버튼 테스트 후 HTML 코드 모드로 전환해 리치 HTML + XSS 벡터 입력
+    # 비주얼 편집기에서 표 삽입 버튼 테스트 후 HTML 붙여넣기(paste) 자동 렌더링 검증
     page.locator("#btnApEditorTable").click()
     expect(page.locator("#apDetailEditorVisual table")).to_be_visible()
+
+    # 비주얼 편집기 상태에서 HTML 코드를 직접 붙여넣어도 즉시 렌더링(미리보기)되고 XSS는 차단되어야 함
+    page.locator("#apDetailEditorVisual").evaluate("""(el) => {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', '<h3>붙여넣기 미리보기</h3><p>본문</p><script>window.__xssPaste=1;</script>');
+        const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+        el.dispatchEvent(ev);
+    }""")
+    expect(page.locator("#apDetailEditorVisual h3")).to_contain_text("붙여넣기 미리보기")
+    assert page.evaluate("() => window.__xssPaste") is None
 
     page.locator("#btnApEditorSource").click()
     expect(page.locator("#apDetailContent")).to_be_visible()
@@ -137,3 +147,51 @@ def test_e2e_detail_html_editor_admin_product_and_live(
     assert_no_horizontal_overflow(mob_page)
     assert_no_main_internal_vertical_scroll(mob_page)
     mob_diag.assert_clean("mobile_detail_html_editor")
+
+
+@pytest.mark.tier1
+def test_e2e_category_korean_code_fallback_and_product_draft_flow(
+    server_factory,
+    desktop_context_factory,
+):
+    srv = server_factory(seed_products=True)
+    ctx = desktop_context_factory()
+    page = _login_browser_context(ctx, srv.base_url, srv.admin_email, srv.admin_password)
+    diag = attach_page_diagnostics(page)
+
+    # 1. 카테고리 관리: 코드 입력란에 한글('바람막이') 입력해도 에러 없이 자동 코드로 생성되는지 확인
+    page.goto(f"{srv.base_url}/admin", wait_until="domcontentloaded")
+    page.locator("#adminTabCategories").click()
+    page.locator("#catNewName").fill("레인코트")
+    page.locator("#catNewCode").fill("바람막이")
+    page.locator("#btnCreateCategory").click()
+    expect(page.locator("#adminCategoriesTbody")).to_contain_text("레인코트")
+
+    # 2. 상품 임시저장 -> 목록 '임시저장' 배지 + 비회원 비노출 -> '판매 등록하기' 후 노출 확인
+    page.locator("#adminTabProducts").click()
+    page.locator("#btnOpenNewProductModal").click()
+    expect(page.locator("#adminProductModal")).to_be_visible()
+    page.locator("#apNum").fill("930")
+    page.locator("#apName").fill("임시저장 테스트 코트")
+    page.locator("#apPrice").fill("89000")
+    page.locator("#btnApSaveDraft").click()
+
+    expect(page.locator("#apDraftStatusBadge")).to_be_visible()
+    expect(page.locator("#btnApSaveSubmit")).to_contain_text("판매 등록하기")
+    expect(page.locator("#adminProductsListContainer")).to_contain_text("임시저장 테스트 코트")
+    expect(page.locator("#adminProductsListContainer")).to_contain_text("임시저장")
+
+    # 비회원 컨텍스트에서는 / 및 /product/930 비노출
+    guest_ctx = desktop_context_factory()
+    guest_page = guest_ctx.new_page()
+    guest_page.goto(f"{srv.base_url}/", wait_until="domcontentloaded")
+    assert "임시저장 테스트 코트" not in guest_page.locator("body").inner_text()
+    guest_page.goto(f"{srv.base_url}/product/930", wait_until="domcontentloaded")
+    expect(guest_page).to_have_url(f"{srv.base_url}/")
+
+    # 관리자 모달에서 '판매 등록하기' 클릭 -> 정식 출시 후 비회원도 조회 가능
+    page.locator("#btnApSaveSubmit").click()
+    expect(page.locator("#adminProductModal")).to_be_hidden()
+    guest_page.goto(f"{srv.base_url}/product/930", wait_until="domcontentloaded")
+    expect(guest_page.locator("h1")).to_contain_text("임시저장 테스트 코트")
+    diag.assert_clean("desktop_category_fallback_and_draft_flow")
