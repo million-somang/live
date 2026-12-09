@@ -420,12 +420,22 @@ def _add_private_network_cors_headers(response):
         start_t = getattr(request, "_traffic_start_ts", None)
         elapsed_ms = (time.perf_counter() - start_t) * 1000.0 if start_t is not None else 0.0
         rx_b = int(request.content_length or 0) + len(request.full_path or "") + 180
-        tx_len = response.calculate_content_length()
-        if tx_len is None:
-            try:
-                tx_len = int(response.headers.get("Content-Length") or 0)
-            except Exception:
-                tx_len = 0
+        ctype_low = (response.headers.get("Content-Type") or "").lower()
+        is_streaming_resp = (
+            bool(getattr(response, "is_streamed", False))
+            or bool(getattr(response, "direct_passthrough", False))
+            or ("multipart/x-mixed-replace" in ctype_low)
+            or ("text/event-stream" in ctype_low)
+        )
+        if is_streaming_resp:
+            tx_len = 0
+        else:
+            tx_len = response.calculate_content_length()
+            if tx_len is None:
+                try:
+                    tx_len = int(response.headers.get("Content-Length") or 0)
+                except Exception:
+                    tx_len = 0
         tx_b = int(tx_len or 0) + 160
         fwd_ip = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
         c_ip = fwd_ip or str(request.remote_addr or "unknown")
@@ -6333,8 +6343,10 @@ def api_camera_stream():
                 time.sleep(0.05)
 
     resp = Response(generate(), mimetype='multipart/x-mixed-replace; boundary=frame')
+    resp.direct_passthrough = True
     resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     resp.headers['Pragma'] = 'no-cache'
+    resp.headers['X-Accel-Buffering'] = 'no'
     return resp
 
 
@@ -7254,8 +7266,10 @@ def api_host_site_mirror_stream():
                 time.sleep(0.1)
 
     resp = Response(generate(), mimetype='multipart/x-mixed-replace; boundary=frame')
+    resp.direct_passthrough = True
     resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     resp.headers['Pragma'] = 'no-cache'
+    resp.headers['X-Accel-Buffering'] = 'no'
     return resp
 
 
@@ -15547,7 +15561,7 @@ class KeepAliveWSGIRequestHandler(WSGIRequestHandler):
                     or (100 <= code < 200)
                     or code in {204, 304}
                 )
-                is_stream = "multipart/x-mixed-replace" in resp_ctype
+                is_stream = ("multipart/x-mixed-replace" in resp_ctype) or ("text/event-stream" in resp_ctype)
 
                 if not has_known_len and not is_stream and self.protocol_version >= "HTTP/1.1":
                     chunk_response = True
