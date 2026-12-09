@@ -1746,7 +1746,7 @@
                             <span class="card-title" style="color: #38bdf8;">
                                 <span>📺 쇼호스트 화면 모니터 제어</span>
                             </span>
-                            <span id="studioHostModeBadge" style="font-size:0.72rem; font-weight:800; color:#7dd3fc; background:rgba(56, 189, 248, 0.16); border:1px solid rgba(56, 189, 248, 0.4); padding:2px 8px; border-radius:6px;">📺 방송 화면</span>
+                            <span id="studioHostModeBadge" style="font-size:0.72rem; font-weight:800; color:#7dd3fc; background:rgba(56, 189, 248, 0.16); border:1px solid rgba(56, 189, 248, 0.4); padding:2px 8px; border-radius:6px;">📺 3분할 기본</span>
                         </div>
                         <div class="toggle-row" style="padding:3px 0;">
                             <div style="display:flex; flex-direction:column; gap:2px; min-width:0; padding-right:8px;">
@@ -1767,14 +1767,6 @@
                                 <input type="checkbox" id="toggleHostMonitorOverlay" checked onchange="onHostMonitorControlChange()">
                                 <span class="slider"></span>
                             </label>
-                        </div>
-                        <div class="btn-grid-2" style="margin-top:4px;">
-                            <button type="button" class="btn-action active" id="btnStudioHostMode_MONITOR" onclick="selectHostLeftModeFromStudio('MONITOR')" style="font-size:0.76rem; justify-content:center;">
-                                <span>📺 방송 화면</span>
-                            </button>
-                            <button type="button" class="btn-action" id="btnStudioHostMode_PRODUCTS" onclick="selectHostLeftModeFromStudio('PRODUCTS')" style="font-size:0.76rem; justify-content:center;">
-                                <span>📦 상품 정보</span>
-                            </button>
                         </div>
                     </div>
 
@@ -11897,45 +11889,16 @@
 
         function updateStudioHostModeUI(activeMode) {
             const raw = String(activeMode || 'MONITOR').toUpperCase();
-            const mode = (raw === 'DEFAULT') ? 'MONITOR' : raw;
-            const btnMon = document.getElementById('btnStudioHostMode_MONITOR');
-            const btnProd = document.getElementById('btnStudioHostMode_PRODUCTS');
+            const mode = (raw === 'DEFAULT' || raw === 'PRODUCTS') ? 'MONITOR' : raw;
             const badge = document.getElementById('studioHostModeBadge');
-
-            if (btnMon) btnMon.classList.toggle('active', mode === 'MONITOR');
-            if (btnProd) btnProd.classList.toggle('active', mode === 'PRODUCTS');
             if (badge) {
                 const map = {
-                    MONITOR: '📺 방송 화면',
-                    PRODUCTS: '📦 상품 정보',
+                    MONITOR: '📺 3분할 기본',
                     YOUTUBE: '▶️ 유튜브 웹',
                     TIKTOK: '🎵 틱톡 웹',
                     INSTAGRAM: '📸 인스타 웹'
                 };
-                badge.innerText = map[mode] || '📺 방송 화면';
-            }
-        }
-
-        async function selectHostLeftModeFromStudio(mode) {
-            const nextMode = String(mode || 'MONITOR').toUpperCase();
-            updateStudioHostModeUI(nextMode);
-            try {
-                const res = await fetch('/api/host/view-mode', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ mode: nextMode })
-                });
-                const data = await res.json();
-                try {
-                    syncChannel.postMessage({
-                        type: 'HOST_VIEW_MODE_UPDATE',
-                        mode: nextMode,
-                        host_view_mode: data.host_view_mode
-                    });
-                } catch (e) {}
-                showToast(nextMode === 'PRODUCTS' ? '📦 호스트 화면을 [상품 정보]로 전환했습니다.' : '📺 호스트 화면을 [실시간 방송 화면]으로 전환했습니다.');
-            } catch (e) {
-                console.warn('호스트 화면 전환 오류:', e);
+                badge.innerText = map[mode] || '📺 3분할 기본';
             }
         }
 

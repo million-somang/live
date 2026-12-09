@@ -7081,21 +7081,19 @@ def api_host_data():
 def api_host_set_view_mode():
     """
     채팅관리창(/broadcast), OBS 스튜디오(/overlay/studio) 또는 쇼호스트 뷰(/host)에서 좌측 화면 모드를 전환합니다.
-    - mode: "MONITOR" (기본 실시간 방송 화면) | "PRODUCTS" (상품·매출·라인업 화면) | "YOUTUBE" | "TIKTOK" | "INSTAGRAM"
-    - 하위 호환을 위해 "DEFAULT" 요청은 "MONITOR"로 매핑됩니다.
-    - 유튜브/틱톡/인스타그램 선택 시 실제 해당 웹사이트 라이브 방송 페이지를 브라우저로 열어 화면을 송출합니다.
+    - mode: "MONITOR" (기본 실시간 방송 화면 · 상시 3분할) | "YOUTUBE" | "TIKTOK" | "INSTAGRAM"
+    - 하위 호환을 위해 "DEFAULT", "PRODUCTS" 요청은 "MONITOR"로 매핑됩니다.
+    - 유튜브/틱톡/인스타그램 선택 시 실제 해당 웹사이트 라이브 방송 페이지를 브라우저로 열어 1열 화면을 송출합니다.
     """
     global host_left_view_state
     data = request.get_json(silent=True) or {}
     raw_mode = str(data.get("mode") or "MONITOR").strip().upper()
-    if raw_mode == "DEFAULT" or not raw_mode:
+    if raw_mode in ("DEFAULT", "PRODUCTS", "") or raw_mode not in ("MONITOR", "YOUTUBE", "TIKTOK", "INSTAGRAM"):
         mode = "MONITOR"
-    elif raw_mode in ("MONITOR", "PRODUCTS", "YOUTUBE", "TIKTOK", "INSTAGRAM"):
-        mode = raw_mode
     else:
-        mode = "MONITOR"
+        mode = raw_mode
 
-    sub_mode = "LIVE" if mode == "MONITOR" else ("PRODUCTS" if mode == "PRODUCTS" else "WEB")
+    sub_mode = "LIVE" if mode == "MONITOR" else "WEB"
     host_left_view_state = {
         "mode": mode,
         "sub_mode": sub_mode,
@@ -7103,7 +7101,7 @@ def api_host_set_view_mode():
     }
 
     platforms = get_host_platform_screens_info(discover_youtube=(mode == "YOUTUBE"))
-    if mode in ("MONITOR", "PRODUCTS"):
+    if mode == "MONITOR":
         if host_site_mirror.active:
             host_site_mirror.stop()
     elif mode in platforms:

@@ -1569,20 +1569,15 @@
                             </button>
                         </div>
 
-                        <!-- 호스트 프롬프터 화면 전환 -->
+                        <!-- 호스트 프롬프터 1열 화면 전환 (3분할 상시 유지) -->
                         <div style="background:rgba(15,23,42,0.82); border:1px solid rgba(56,189,248,0.4); border-radius:8px; padding:8px 9px; display:flex; flex-direction:column; gap:6px;">
                             <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
                                 <span style="font-size:0.73rem; font-weight:800; color:#38bdf8;">📺 호스트 화면 전환</span>
-                                <span id="hostSiteMirrorStatusBadge" style="font-size:0.68rem; font-weight:800; color:#34d399;">📺 방송 화면 (기본)</span>
+                                <span id="hostSiteMirrorStatusBadge" style="font-size:0.68rem; font-weight:800; color:#34d399;">📺 3분할 기본 (카메라+상품+채팅)</span>
                             </div>
-                            <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px;">
-                                <button type="button" id="btnHostMode_MONITOR" onclick="selectHostLeftViewMode('MONITOR')" style="background:linear-gradient(135deg,#2563eb,#1d4ed8); color:#fff; border:1.5px solid #60a5fa; padding:6px 8px; border-radius:6px; font-weight:800; font-size:0.72rem; cursor:pointer; white-space:nowrap; display:flex; align-items:center; justify-content:center; gap:4px;">
-                                    📺 방송 화면
-                                </button>
-                                <button type="button" id="btnHostMode_PRODUCTS" onclick="selectHostLeftViewMode('PRODUCTS')" style="background:rgba(16,185,129,0.14); color:#6ee7b7; border:1px solid rgba(16,185,129,0.42); padding:6px 8px; border-radius:6px; font-weight:800; font-size:0.72rem; cursor:pointer; white-space:nowrap; display:flex; align-items:center; justify-content:center; gap:4px;">
-                                    📦 상품 정보
-                                </button>
-                            </div>
+                            <button type="button" id="btnHostMode_MONITOR" onclick="selectHostLeftViewMode('MONITOR')" style="width:100%; background:linear-gradient(135deg,#2563eb,#1d4ed8); color:#fff; border:1.5px solid #60a5fa; padding:6px 8px; border-radius:6px; font-weight:800; font-size:0.72rem; cursor:pointer; white-space:nowrap; display:flex; align-items:center; justify-content:center; gap:4px;">
+                                📺 방송 화면 (기본 3분할)
+                            </button>
                             <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:5px;">
                                 <button type="button" id="btnHostMode_YOUTUBE" onclick="selectHostLeftViewMode('YOUTUBE')" style="background:rgba(239,68,68,0.16); color:#fca5a5; border:1px solid rgba(239,68,68,0.45); padding:6px 6px; border-radius:6px; font-weight:800; font-size:0.7rem; cursor:pointer; white-space:nowrap; display:flex; align-items:center; justify-content:center; gap:3px;">
                                     ▶️ 유튜브
@@ -3729,7 +3724,7 @@
 
         function updateHostModeButtonsUI(activeMode) {
             const raw = (activeMode || 'MONITOR').toUpperCase();
-            const mode = (raw === 'DEFAULT') ? 'MONITOR' : raw;
+            const mode = (raw === 'DEFAULT' || raw === 'PRODUCTS') ? 'MONITOR' : raw;
             const styles = {
                 MONITOR: {
                     activeBg: 'linear-gradient(135deg,#2563eb,#1d4ed8)',
@@ -3738,14 +3733,6 @@
                     idleBg: 'rgba(255,255,255,0.06)',
                     idleBorder: '1px solid rgba(255,255,255,0.18)',
                     idleColor: '#cbd5e1'
-                },
-                PRODUCTS: {
-                    activeBg: 'linear-gradient(135deg,#059669,#047857)',
-                    activeBorder: '1.5px solid #34d399',
-                    activeColor: '#fff',
-                    idleBg: 'rgba(16,185,129,0.14)',
-                    idleBorder: '1px solid rgba(16,185,129,0.42)',
-                    idleColor: '#6ee7b7'
                 },
                 YOUTUBE: {
                     activeBg: 'linear-gradient(135deg,#ef4444,#b91c1c)',
@@ -3772,7 +3759,7 @@
                     idleColor: '#f9a8d4'
                 }
             };
-            ['MONITOR', 'PRODUCTS', 'YOUTUBE', 'TIKTOK', 'INSTAGRAM'].forEach(m => {
+            ['MONITOR', 'YOUTUBE', 'TIKTOK', 'INSTAGRAM'].forEach(m => {
                 const btn = document.getElementById(`btnHostMode_${m}`);
                 if (!btn) return;
                 const s = styles[m];
@@ -3887,13 +3874,13 @@
                     if (qRow) qRow.style.display = 'none';
                 }
 
-                // 3. 쇼호스트 좌측 화면 전환 모드 확인 (MONITOR | PRODUCTS | YOUTUBE | TIKTOK | INSTAGRAM)
+                // 3. 쇼호스트 1열 화면 전환 모드 확인 (MONITOR | YOUTUBE | TIKTOK | INSTAGRAM)
                 const siteRow = document.getElementById('activeSiteMirrorRow');
                 const siteText = document.getElementById('activeSiteMirrorText');
                 const siteBadge = document.getElementById('hostSiteMirrorStatusBadge');
                 const viewModeObj = data.host_view_mode || { mode: 'MONITOR', sub_mode: 'LIVE' };
                 let curMode = (viewModeObj.mode || 'MONITOR').toUpperCase();
-                if (curMode === 'DEFAULT') curMode = 'MONITOR';
+                if (curMode === 'DEFAULT' || curMode === 'PRODUCTS') curMode = 'MONITOR';
                 updateHostModeButtonsUI(curMode);
 
                 const modeLabelMap = {
@@ -3901,7 +3888,7 @@
                     TIKTOK: '🎵 틱톡 실시간 방송화면',
                     INSTAGRAM: '📸 인스타그램 실시간 방송화면'
                 };
-                if (curMode !== 'MONITOR' && curMode !== 'PRODUCTS' && modeLabelMap[curMode]) {
+                if (curMode !== 'MONITOR' && modeLabelMap[curMode]) {
                     hasActive = true;
                     if (siteRow) siteRow.style.display = 'flex';
                     if (siteText) {
@@ -3911,16 +3898,10 @@
                         siteBadge.innerText = modeLabelMap[curMode];
                         siteBadge.style.color = '#38bdf8';
                     }
-                } else if (curMode === 'PRODUCTS') {
-                    if (siteRow) siteRow.style.display = 'none';
-                    if (siteBadge) {
-                        siteBadge.innerText = '📦 상품 정보·라인업';
-                        siteBadge.style.color = '#6ee7b7';
-                    }
                 } else {
                     if (siteRow) siteRow.style.display = 'none';
                     if (siteBadge) {
-                        siteBadge.innerText = '📺 방송 화면 (기본)';
+                        siteBadge.innerText = '📺 3분할 기본 (카메라+상품+채팅)';
                         siteBadge.style.color = '#34d399';
                     }
                 }
