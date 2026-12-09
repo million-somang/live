@@ -1740,6 +1740,44 @@
                         </div>
                     </div>
 
+                    <!-- 📺 쇼호스트 화면 모니터 제어 (호스트 /host 좌측 화면 중앙 제어) -->
+                    <div class="control-card" style="border-color: rgba(56, 189, 248, 0.45); background: linear-gradient(180deg, rgba(14, 165, 233, 0.08) 0%, rgba(15, 23, 42, 0.65) 100%);">
+                        <div class="card-header">
+                            <span class="card-title" style="color: #38bdf8;">
+                                <span>📺 쇼호스트 화면 모니터 제어</span>
+                            </span>
+                            <span id="studioHostModeBadge" style="font-size:0.72rem; font-weight:800; color:#7dd3fc; background:rgba(56, 189, 248, 0.16); border:1px solid rgba(56, 189, 248, 0.4); padding:2px 8px; border-radius:6px;">📺 방송 화면</span>
+                        </div>
+                        <div class="toggle-row" style="padding:3px 0;">
+                            <div style="display:flex; flex-direction:column; gap:2px; min-width:0; padding-right:8px;">
+                                <span style="font-size:0.8rem; font-weight:700; color:#e2e8f0;">🪞 호스트 거울 모드 (좌우 반전)</span>
+                                <span style="font-size:0.68rem; color:#94a3b8;">카메라 영상만 좌우 반전 · 자막 정상 · 외부 송출 영향 없음</span>
+                            </div>
+                            <label class="switch">
+                                <input type="checkbox" id="toggleHostMonitorMirror" onchange="onHostMonitorControlChange()">
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                        <div class="toggle-row" style="padding:3px 0;">
+                            <div style="display:flex; flex-direction:column; gap:2px; min-width:0; padding-right:8px;">
+                                <span style="font-size:0.8rem; font-weight:700; color:#34d399;">🎨 호스트 자막/오버레이 표시</span>
+                                <span style="font-size:0.68rem; color:#94a3b8;">OFF 시 호스트 화면에 순수 카메라 영상만 표시</span>
+                            </div>
+                            <label class="switch">
+                                <input type="checkbox" id="toggleHostMonitorOverlay" checked onchange="onHostMonitorControlChange()">
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                        <div class="btn-grid-2" style="margin-top:4px;">
+                            <button type="button" class="btn-action active" id="btnStudioHostMode_MONITOR" onclick="selectHostLeftModeFromStudio('MONITOR')" style="font-size:0.76rem; justify-content:center;">
+                                <span>📺 방송 화면</span>
+                            </button>
+                            <button type="button" class="btn-action" id="btnStudioHostMode_PRODUCTS" onclick="selectHostLeftModeFromStudio('PRODUCTS')" style="font-size:0.76rem; justify-content:center;">
+                                <span>📦 상품 정보</span>
+                            </button>
+                        </div>
+                    </div>
+
                     <!-- 🖥️ 방송 화면 비율 & 해상도 세팅 (비디오 해상도·30FPS 다이어트 적용) -->
                     <div class="control-card" style="border-color: rgba(147, 51, 234, 0.45); background: linear-gradient(180deg, rgba(147, 51, 234, 0.08) 0%, rgba(15, 23, 42, 0.6) 100%);">
                         <div class="card-header">
@@ -5646,6 +5684,8 @@
             const pinnedQuickEl = document.getElementById('togglePinnedQuick');
             const pinnedBottomQuickEl = document.getElementById('togglePinnedBottomQuick');
             const telemetryEl = document.getElementById('toggleTelemetryShow');
+            const hostMirrorEl = document.getElementById('toggleHostMonitorMirror');
+            const hostOverlayEl = document.getElementById('toggleHostMonitorOverlay');
             const posEl = document.getElementById('productPosSelect');
             const themeEl = document.getElementById('themeSelect');
             const prodScaleEl = document.getElementById('productScaleSlider') || document.getElementById('productScaleSliderTab2');
@@ -5692,6 +5732,8 @@
             const settings = {
                 bg_mode: currentBgMode,
                 is_mirrored: isMirrored,
+                host_monitor_mirrored: hostMirrorEl ? !!hostMirrorEl.checked : false,
+                host_monitor_show_overlay: hostOverlayEl ? !!hostOverlayEl.checked : true,
                 aspect_ratio: currentAspectRatio,
                 resolution_w: currentResW,
                 resolution_h: currentResH,
@@ -5796,6 +5838,10 @@
                     updatePinnedVisStatusUI(!!s.show_pinned);
                 }
                 if (telemetryEl && s.show_telemetry !== undefined) telemetryEl.checked = !!s.show_telemetry;
+                const hostMirrorEl = document.getElementById('toggleHostMonitorMirror');
+                const hostOverlayEl = document.getElementById('toggleHostMonitorOverlay');
+                if (hostMirrorEl && s.host_monitor_mirrored !== undefined) hostMirrorEl.checked = !!s.host_monitor_mirrored;
+                if (hostOverlayEl && s.host_monitor_show_overlay !== undefined) hostOverlayEl.checked = (s.host_monitor_show_overlay !== false);
 
                 // 기타 외부 이미지 오버레이 복원
                 const customToggleEl = document.getElementById('toggleCustomImage');
@@ -11825,11 +11871,94 @@
             syncYouTubeDirectStatus();
             syncMobileCameraAutoConnect();
             loadVdoNinjaConfig();
+            syncStudioHostViewMode();
             initCloudMallHeaderLink();
             setInterval(syncYouTubeDirectStatus, 800);
             setInterval(syncMobileCameraAutoConnect, 1000);
             setInterval(loadVdoNinjaConfig, 1500);
+            setInterval(syncStudioHostViewMode, 2000);
         });
+
+        async function onHostMonitorControlChange() {
+            const hostMirrorEl = document.getElementById('toggleHostMonitorMirror');
+            const hostOverlayEl = document.getElementById('toggleHostMonitorOverlay');
+            const mirrored = hostMirrorEl ? !!hostMirrorEl.checked : false;
+            const showOverlay = hostOverlayEl ? !!hostOverlayEl.checked : true;
+            try {
+                syncChannel.postMessage({
+                    type: 'HOST_MONITOR_CONTROL',
+                    host_monitor_mirrored: mirrored,
+                    host_monitor_show_overlay: showOverlay
+                });
+            } catch (e) {}
+            await saveWidgetSettings();
+            showToast(`📺 호스트 모니터: 거울 ${mirrored ? 'ON' : 'OFF'} · 자막 ${showOverlay ? '표시' : '숨김'}`);
+        }
+
+        function updateStudioHostModeUI(activeMode) {
+            const raw = String(activeMode || 'MONITOR').toUpperCase();
+            const mode = (raw === 'DEFAULT') ? 'MONITOR' : raw;
+            const btnMon = document.getElementById('btnStudioHostMode_MONITOR');
+            const btnProd = document.getElementById('btnStudioHostMode_PRODUCTS');
+            const badge = document.getElementById('studioHostModeBadge');
+
+            if (btnMon) btnMon.classList.toggle('active', mode === 'MONITOR');
+            if (btnProd) btnProd.classList.toggle('active', mode === 'PRODUCTS');
+            if (badge) {
+                const map = {
+                    MONITOR: '📺 방송 화면',
+                    PRODUCTS: '📦 상품 정보',
+                    YOUTUBE: '▶️ 유튜브 웹',
+                    TIKTOK: '🎵 틱톡 웹',
+                    INSTAGRAM: '📸 인스타 웹'
+                };
+                badge.innerText = map[mode] || '📺 방송 화면';
+            }
+        }
+
+        async function selectHostLeftModeFromStudio(mode) {
+            const nextMode = String(mode || 'MONITOR').toUpperCase();
+            updateStudioHostModeUI(nextMode);
+            try {
+                const res = await fetch('/api/host/view-mode', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mode: nextMode })
+                });
+                const data = await res.json();
+                try {
+                    syncChannel.postMessage({
+                        type: 'HOST_VIEW_MODE_UPDATE',
+                        mode: nextMode,
+                        host_view_mode: data.host_view_mode
+                    });
+                } catch (e) {}
+                showToast(nextMode === 'PRODUCTS' ? '📦 호스트 화면을 [상품 정보]로 전환했습니다.' : '📺 호스트 화면을 [실시간 방송 화면]으로 전환했습니다.');
+            } catch (e) {
+                console.warn('호스트 화면 전환 오류:', e);
+            }
+        }
+
+        async function syncStudioHostViewMode() {
+            try {
+                const res = await fetch('/api/host/data?source=obs_studio');
+                if (!res.ok) return;
+                const data = await res.json();
+                if (data.host_view_mode && data.host_view_mode.mode) {
+                    updateStudioHostModeUI(data.host_view_mode.mode);
+                }
+            } catch (e) {}
+        }
+
+        try {
+            syncChannel.addEventListener('message', (ev) => {
+                if (!ev.data) return;
+                if (ev.data.type === 'HOST_VIEW_MODE_UPDATE') {
+                    const m = ev.data.mode || (ev.data.host_view_mode && ev.data.host_view_mode.mode);
+                    if (m) updateStudioHostModeUI(m);
+                }
+            });
+        } catch (e) {}
 
         function _resolvePublicMallBaseUrl(rawUrl) {
             const fallback = `${window.location.protocol}//${window.location.hostname}:6001`;

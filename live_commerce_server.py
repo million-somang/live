@@ -3288,8 +3288,8 @@ def finalize_and_archive_broadcast_session(title=None, save_empty=True, force_sa
     )
     broadcast_reset_seq += 1
     try:
-        host_left_view_state["mode"] = "DEFAULT"
-        host_left_view_state["sub_mode"] = "WEB"
+        host_left_view_state["mode"] = "MONITOR"
+        host_left_view_state["sub_mode"] = "LIVE"
         host_left_view_state["updated_at"] = time.time()
         host_site_mirror.stop()
     except Exception:
@@ -3474,56 +3474,64 @@ def obs_studio_view():
     return render_template('obs_studio.html')
 
 
+DEFAULT_OVERLAY_SETTINGS = {
+    "aspect_ratio": "9:16",         # 16:9, 9:16, 1:1, 4:3, custom
+    "resolution_w": 720,
+    "resolution_h": 1280,
+    "bg_mode": "transparent",       # transparent, camera, screen, chromakey, dark
+    "video_source": "screen",       # screen, webcam, mobile
+    "is_mirrored": False,
+    "host_monitor_mirrored": False,     # 쇼호스트 화면 카메라 좌우 반전 (자막/실제 송출 영향 없음)
+    "host_monitor_show_overlay": True,  # 쇼호스트 화면 상단 자막/오버레이 표시 ON/OFF
+    "product_position": "top-left",     # top-left (채팅창 가림 방지 상단 기본값), bottom-left, bottom-right
+    "show_timer": True,
+    "show_toast": True,
+    "show_pinned": True,
+    "show_ticker": True,
+    "show_telemetry": True,         # 유튜브 전송 프레임(FPS) 및 실시간 오디오 음량(VU 미터) HUD 표시 ON/OFF
+    "ticker_message": "잠시 후 라이브 커머스 방송이 시작됩니다! 채팅창에 번호와 수량을 입력하여 간편하게 주문해 보세요.",
+    "theme": "neon-dark",           # neon-dark, modern-white, vivid-pink
+    "font_size": "medium",
+    "product_scale": 125,           # 📌 현재 방송 상품 카드 텍스트·배너 크기 배율 (80 ~ 180%)
+    "ticker_scale": 120,            # 📢 LIVE 안내 자막 텍스트·배너 크기 배율 (80 ~ 180%)
+    "show_custom_image": False,     # 기타 (외부 이미지 오버레이) ON/OFF
+    "custom_image_url": "",         # 외부 이미지 URL / 파일 경로
+    "custom_image_pos": "top-right",# top-right, top-left, bottom-right, bottom-left, center, fullscreen
+    "custom_image_width": 250,      # 이미지 너비 (px)
+    "custom_image_opacity": 100,    # 투명도 (10 ~ 100%)
+    "show_logo": False,             # 라이브커머스 브랜드 로고 표시 ON/OFF
+    "logo_url": "",                 # 로고 이미지 URL / 업로드 경로
+    "logo_text": "LIVE COMMERCE",   # 기본 브랜드 로고 텍스트
+    "logo_pos": "top-right",        # top-right, top-left, top-center, bottom-right, bottom-left, center
+    "logo_width": 200,              # 로고 너비 (px)
+    "logo_offset_x": 35,            # 로고 가로 여백 (px)
+    "logo_offset_y": 30,            # 로고 세로 여백 (px)
+    "logo_opacity": 100             # 로고 불투명도 (10 ~ 100%)
+}
+
+
+def _get_merged_overlay_settings():
+    """DB에 저장된 오버레이 세팅과 기본값을 병합하여 반환합니다."""
+    saved = database.get_overlay_state('overlay_settings', DEFAULT_OVERLAY_SETTINGS)
+    if not isinstance(saved, dict):
+        saved = {}
+    merged = {**DEFAULT_OVERLAY_SETTINGS, **saved}
+    merged["ticker_message"] = get_custom_live_ticker_message()
+    return merged
+
+
 @app.route('/api/overlay/settings', methods=['GET', 'POST'])
 def api_overlay_settings():
     """오버레이 세팅 조회 및 실시간 업데이트 API"""
-    default_settings = {
-        "aspect_ratio": "16:9",         # 16:9, 9:16, 1:1, 4:3, custom
-        "resolution_w": 1920,
-        "resolution_h": 1080,
-        "bg_mode": "transparent",       # transparent, camera, screen, chromakey, dark
-        "video_source": "screen",       # screen, webcam, mobile
-        "is_mirrored": False,
-        "product_position": "top-left",     # top-left (채팅창 가림 방지 상단 기본값), bottom-left, bottom-right
-        "show_timer": True,
-        "show_toast": True,
-        "show_pinned": True,
-        "show_ticker": True,
-        "show_telemetry": True,         # 유튜브 전송 프레임(FPS) 및 실시간 오디오 음량(VU 미터) HUD 표시 ON/OFF
-        "ticker_message": "잠시 후 라이브 커머스 방송이 시작됩니다! 채팅창에 번호와 수량을 입력하여 간편하게 주문해 보세요.",
-        "theme": "neon-dark",           # neon-dark, modern-white, vivid-pink
-        "font_size": "medium",
-        "product_scale": 125,           # 📌 현재 방송 상품 카드 텍스트·배너 크기 배율 (80 ~ 180%)
-        "ticker_scale": 120,            # 📢 LIVE 안내 자막 텍스트·배너 크기 배율 (80 ~ 180%)
-        "show_custom_image": False,     # 기타 (외부 이미지 오버레이) ON/OFF
-        "custom_image_url": "",         # 외부 이미지 URL / 파일 경로
-        "custom_image_pos": "top-right",# top-right, top-left, bottom-right, bottom-left, center, fullscreen
-        "custom_image_width": 250,      # 이미지 너비 (px)
-        "custom_image_opacity": 100,    # 투명도 (10 ~ 100%)
-        "show_logo": False,             # 라이브커머스 브랜드 로고 표시 ON/OFF
-        "logo_url": "",                 # 로고 이미지 URL / 업로드 경로
-        "logo_text": "LIVE COMMERCE",   # 기본 브랜드 로고 텍스트
-        "logo_pos": "top-right",        # top-right, top-left, top-center, bottom-right, bottom-left, center
-        "logo_width": 200,              # 로고 너비 (px)
-        "logo_offset_x": 35,            # 로고 가로 여백 (px)
-        "logo_offset_y": 30,            # 로고 세로 여백 (px)
-        "logo_opacity": 100             # 로고 불투명도 (10 ~ 100%)
-    }
-
     if request.method == 'GET':
-        saved = database.get_overlay_state('overlay_settings', default_settings)
-        if not isinstance(saved, dict):
-            saved = default_settings
-        merged = {**default_settings, **saved}
-        merged["ticker_message"] = get_custom_live_ticker_message()
-        return jsonify({"status": "ok", "settings": merged}), 200
+        return jsonify({"status": "ok", "settings": _get_merged_overlay_settings()}), 200
 
     # POST: 설정 업데이트
     data = request.get_json(silent=True) or {}
-    saved = database.get_overlay_state('overlay_settings', default_settings)
+    saved = database.get_overlay_state('overlay_settings', DEFAULT_OVERLAY_SETTINGS)
     if not isinstance(saved, dict):
-        saved = default_settings
-    merged = {**saved, **data}
+        saved = {}
+    merged = {**DEFAULT_OVERLAY_SETTINGS, **saved, **data}
     if "ticker_message" in data and str(data.get("ticker_message") or "").strip():
         merged["ticker_message"] = set_custom_live_ticker_message(str(data.get("ticker_message")).strip())
     else:
@@ -6772,11 +6780,12 @@ class HostSiteMirrorManager:
 host_site_mirror = HostSiteMirrorManager()
 
 # 쇼호스트 프롬프터(/host) 좌측 패널 화면 표시 상태
-# - 기본값("DEFAULT"): 상품 상세 + 주문/매출/채팅 지표 + 전체 방송 제품 라인업
+# - 기본값("MONITOR"): OBS 스튜디오 실제 송출 화면 실시간 모니터 (카메라 + 오버레이 그래픽)
+# - 선택값("PRODUCTS"): 상품 상세 + 주문/매출/채팅 지표 + 전체 방송 제품 라인업
 # - 선택값("YOUTUBE" | "TIKTOK" | "INSTAGRAM"): 채팅관리창(/broadcast)에서 선택한 플랫폼의 실제 웹사이트 라방 화면 표시
 host_left_view_state = {
-    "mode": "DEFAULT",
-    "sub_mode": "WEB",
+    "mode": "MONITOR",
+    "sub_mode": "LIVE",
     "updated_at": 0.0
 }
 
@@ -7020,6 +7029,24 @@ def api_host_data():
         if yt_vid_now and f"watch?v={yt_vid_now}" not in (host_site_mirror.current_url or ""):
             host_site_mirror.start(f"https://www.youtube.com/watch?v={yt_vid_now}")
 
+    vdo_ninja_info = {"stream_id": "", "embed_active": False, "view_url": "", "receiver": {}}
+    try:
+        vdo_stream_id = str(database.get_overlay_state('vdo_ninja_stream_id', '') or '').strip()
+        vdo_embed_active = str(database.get_overlay_state('vdo_ninja_embed_active', '0')) == '1'
+        vdo_rcv_state = vdo_ninja_receiver.get_state() if 'vdo_ninja_receiver' in globals() else {}
+        vdo_view_url = (
+            f"https://vdo.ninja/?view={vdo_stream_id}&cleanoutput&autostart&transparent&cover&audiobitrate=128"
+            if vdo_stream_id else ""
+        )
+        vdo_ninja_info = {
+            "stream_id": vdo_stream_id,
+            "embed_active": vdo_embed_active,
+            "view_url": vdo_view_url,
+            "receiver": vdo_rcv_state
+        }
+    except Exception:
+        pass
+
     return jsonify({
         "status": "ok",
         "is_live": any_live,
@@ -7044,31 +7071,39 @@ def api_host_data():
         "platform_screens": platform_screens,
         "site_mirror": host_site_mirror.get_state(),
         "camera_switcher": get_camera_switcher_state(),
-        "cameras": get_camera_channels_summary()
+        "cameras": get_camera_channels_summary(),
+        "overlay_settings": _get_merged_overlay_settings(),
+        "vdo_ninja": vdo_ninja_info
     }), 200
 
 
 @app.route('/api/host/view-mode', methods=['POST'])
 def api_host_set_view_mode():
     """
-    채팅관리창(/broadcast) 또는 쇼호스트 뷰(/host)에서 좌측 화면 모드를 전환합니다.
-    - mode: "DEFAULT" (기본 상품·매출·라인업 화면) | "YOUTUBE" | "TIKTOK" | "INSTAGRAM"
-    - 유튜브/틱톡/인스타그램 선택 시 내부 OBS 영상이 아닌 실제 해당 웹사이트 라이브 방송 페이지를 브라우저로 열어 화면을 송출합니다.
+    채팅관리창(/broadcast), OBS 스튜디오(/overlay/studio) 또는 쇼호스트 뷰(/host)에서 좌측 화면 모드를 전환합니다.
+    - mode: "MONITOR" (기본 실시간 방송 화면) | "PRODUCTS" (상품·매출·라인업 화면) | "YOUTUBE" | "TIKTOK" | "INSTAGRAM"
+    - 하위 호환을 위해 "DEFAULT" 요청은 "MONITOR"로 매핑됩니다.
+    - 유튜브/틱톡/인스타그램 선택 시 실제 해당 웹사이트 라이브 방송 페이지를 브라우저로 열어 화면을 송출합니다.
     """
     global host_left_view_state
     data = request.get_json(silent=True) or {}
-    mode = str(data.get("mode") or "DEFAULT").strip().upper()
-    if mode not in ("DEFAULT", "YOUTUBE", "TIKTOK", "INSTAGRAM"):
-        mode = "DEFAULT"
+    raw_mode = str(data.get("mode") or "MONITOR").strip().upper()
+    if raw_mode == "DEFAULT" or not raw_mode:
+        mode = "MONITOR"
+    elif raw_mode in ("MONITOR", "PRODUCTS", "YOUTUBE", "TIKTOK", "INSTAGRAM"):
+        mode = raw_mode
+    else:
+        mode = "MONITOR"
 
+    sub_mode = "LIVE" if mode == "MONITOR" else ("PRODUCTS" if mode == "PRODUCTS" else "WEB")
     host_left_view_state = {
         "mode": mode,
-        "sub_mode": "WEB",
+        "sub_mode": sub_mode,
         "updated_at": time.time()
     }
 
     platforms = get_host_platform_screens_info(discover_youtube=(mode == "YOUTUBE"))
-    if mode == "DEFAULT":
+    if mode in ("MONITOR", "PRODUCTS"):
         if host_site_mirror.active:
             host_site_mirror.stop()
     elif mode in platforms:

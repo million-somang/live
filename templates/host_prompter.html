@@ -8,6 +8,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/css/light_theme.css">
+    <script src="/static/js/local_agent_bridge.js"></script>
     <style>
         :root {
             --prompter-scale: 1;
@@ -381,6 +382,105 @@
             min-height: 0;
             overflow-y: auto;
             padding-right: 4px;
+        }
+
+        .host-left-panel.mode-monitor {
+            overflow: hidden;
+            padding-right: 0;
+        }
+
+        /* 상단 헤더 좌측 화면 전환 버튼 그룹 */
+        .host-mode-switch-group {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            background: #f1f5f9;
+            border: 1px solid #cbd5e1;
+            border-radius: 10px;
+            padding: 3px;
+            flex-shrink: 0;
+        }
+
+        .host-mode-switch-group .btn-ctrl {
+            border: none;
+            background: transparent;
+            color: #475569;
+            padding: 4px 10px;
+            border-radius: 7px;
+            font-size: 0.78rem;
+            font-weight: 800;
+        }
+
+        .host-mode-switch-group .btn-ctrl:hover {
+            background: rgba(255, 255, 255, 0.7);
+            color: #0f172a;
+        }
+
+        .host-mode-switch-group .btn-ctrl.active {
+            background: #2563eb;
+            color: #ffffff;
+            box-shadow: 0 2px 6px rgba(37, 99, 235, 0.28);
+        }
+
+        /* 📺 좌측 실시간 방송 모니터 (OBS 스튜디오 송출 화면 미러) */
+        .host-live-monitor-box {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex: 1;
+            min-height: 0;
+            height: 100%;
+            width: 100%;
+            overflow: hidden;
+            background: transparent;
+        }
+
+        .host-monitor-viewport-box {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            max-width: 100%;
+            max-height: 100%;
+            background: #020617;
+            border-radius: 16px;
+            border: 2px solid rgba(59, 130, 246, 0.55);
+            box-shadow: 0 10px 30px rgba(15, 23, 42, 0.25);
+            overflow: hidden;
+            aspect-ratio: 9 / 16;
+        }
+
+        .host-monitor-video-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            z-index: 1;
+            display: none;
+            background: #000000;
+        }
+
+        .host-monitor-video-layer.mirrored,
+        .host-monitor-sub-media.mirrored {
+            transform: scaleX(-1);
+        }
+
+        .host-monitor-overlay-iframe {
+            position: absolute;
+            top: 0;
+            left: 0;
+            border: none;
+            z-index: 5;
+            pointer-events: none;
+            background: transparent;
+        }
+
+        @media (max-width: 960px) {
+            .host-live-monitor-box {
+                height: min(72vh, 620px);
+                min-height: 420px;
+            }
         }
 
         .host-right-panel {
@@ -1116,6 +1216,10 @@
         </div>
 
         <div class="status-right">
+            <div class="host-mode-switch-group" id="hostLeftModeSwitchGroup" title="좌측 화면 전환 (실시간 방송 화면 ↔ 상품 정보)">
+                <button type="button" class="btn-ctrl active" id="btnHostLeftMonitor" onclick="selectHostLeftModeFromHost('MONITOR')">📺 방송 화면</button>
+                <button type="button" class="btn-ctrl" id="btnHostLeftProducts" onclick="selectHostLeftModeFromHost('PRODUCTS')">📦 상품 정보</button>
+            </div>
             <button type="button" class="btn-ctrl" id="hostActiveCamBadgeBtn" onclick="toggleHostMainCameraSwitch()" style="background:#fef2f2; border:1.5px solid #ef4444; color:#b91c1c; font-weight:900;" title="클릭하면 메인 송출 카메라(CAM 1 ↔ CAM 2)를 즉시 전환합니다">
                 🔴 ON AIR: CAM 1 ⇄
             </button>
@@ -1176,8 +1280,22 @@
 
     <!-- 3. 하단 좌우 2단 분할 레이아웃 (좌: 제품 관련 상세 정보 / 우: 실시간 전체 채팅 스트림) -->
     <main class="host-split-layout">
-        <!-- 👈 왼쪽 패널: 제품 관련 정보 (현재 소개 상품 + 옵션별 재고 + 실적 지표 + 전체 상품 라인업) -->
-        <div class="host-left-panel">
+        <!-- 👈 왼쪽 패널: 실시간 방송 모니터(기본) ↔ 제품 관련 정보 ↔ 플랫폼 웹 화면 -->
+        <div class="host-left-panel mode-monitor" id="hostLeftPanel">
+            <!-- 📺 실시간 송출 방송 화면 모니터 (OBS 스튜디오와 동일한 카메라 + 오버레이 합성 화면) -->
+            <section id="hostLiveMonitorBox" class="host-live-monitor-box">
+                <div id="hostMonitorViewportBox" class="host-monitor-viewport-box">
+                    <video id="hostMonitorVideo" class="host-monitor-video-layer" autoplay playsinline muted></video>
+                    <img id="hostMonitorStreamImg" class="host-monitor-video-layer" alt="실시간 방송 화면" />
+                    <div id="hostSubCamLayerWrap" style="display:none; position:absolute; z-index:2; overflow:hidden; pointer-events:none; background:#020617; box-sizing:border-box;">
+                        <img id="hostSubMonitorStreamImg" class="host-monitor-sub-media" style="width:100%; height:100%; object-fit:cover; display:block;" alt="서브 카메라" />
+                        <div id="hostSubCamBadgeOverlay" style="position:absolute; top:6px; left:6px; background:rgba(15,23,42,0.85); color:#38bdf8; border:1px solid rgba(56,189,248,0.55); font-size:0.65rem; font-weight:900; padding:2px 6px; border-radius:5px; letter-spacing:0.3px;">SUB · CAM 2</div>
+                    </div>
+                    <iframe id="hostMonitorVdoIframe" class="host-monitor-video-layer" style="display:none; border:none; pointer-events:none;" allow="autoplay; camera; microphone; fullscreen; picture-in-picture"></iframe>
+                    <iframe id="hostOverlayIframe" src="/overlay/obs?mode=monitor" class="host-monitor-overlay-iframe"></iframe>
+                </div>
+            </section>
+
             <!-- 📺 채팅관리창에서 선택한 플랫폼(유튜브/틱톡/인스타그램) 라이브 화면 뷰어 (불필요한 헤더·배지 제거, 화면만 표시) -->
             <section id="hostSiteMirrorBox" style="display:none; background:#000; border:1px solid rgba(255,255,255,0.12); border-radius:14px; overflow:hidden; flex-direction:column; flex:1; min-height:520px; height:100%; position:relative;">
                 <div id="hostSiteMirrorHeader" style="display:none;">
@@ -1187,7 +1305,7 @@
                     <span id="hostSiteMirrorTitle"></span>
                     <button type="button" id="btnExpandSiteMirror" onclick="toggleSiteMirrorExpand()"></button>
                 </div>
-                <button type="button" onclick="closeSiteMirrorFromHost()" style="position:absolute; top:10px; right:10px; z-index:20; background:rgba(15,23,42,0.72); border:1px solid rgba(255,255,255,0.2); color:#cbd5e1; font-size:0.72rem; font-weight:700; padding:4px 9px; border-radius:6px; cursor:pointer; backdrop-filter:blur(6px);" title="기본 상품 화면으로 돌아가기">📦 기본 화면</button>
+                <button type="button" onclick="closeSiteMirrorFromHost()" style="position:absolute; top:10px; right:10px; z-index:20; background:rgba(15,23,42,0.72); border:1px solid rgba(255,255,255,0.2); color:#cbd5e1; font-size:0.72rem; font-weight:700; padding:4px 9px; border-radius:6px; cursor:pointer; backdrop-filter:blur(6px);" title="실시간 방송 화면으로 돌아가기">📺 방송 화면</button>
                 <div id="hostSiteMirrorBody" style="background:#000; width:100%; flex:1; min-height:460px; height:100%; display:flex; align-items:center; justify-content:center; overflow:hidden; position:relative;">
                     <img id="hostSiteMirrorImg" src="" alt="라이브 방송 화면" onclick="handleHostSiteImgClick(event)" onwheel="handleHostSiteImgWheel(event)" style="width:100%; height:100%; object-fit:contain; display:block; cursor:pointer;" />
                     <div id="hostPlatformOverlayBar" style="display:none;">
@@ -1198,7 +1316,7 @@
             </section>
 
             <!-- 📌 현재 소개 상품 대형 상세 카드 -->
-            <section class="current-product-box" id="productBox">
+            <section class="current-product-box" id="productBox" style="display:none;">
                 <div class="product-header-top">
                     <img id="prodImg" class="product-thumb-img" src="" alt="상품 이미지" onerror="this.style.display='none'" />
                     <div class="product-header-info">
@@ -1225,7 +1343,7 @@
             </section>
 
             <!-- 실시간 주문/매출/채팅 지표 요약 -->
-            <section class="metrics-grid" id="hostMetricsGrid">
+            <section class="metrics-grid" id="hostMetricsGrid" style="display:none;">
                 <div class="metric-card">
                     <span class="metric-label">🛒 총 주문</span>
                     <span class="metric-value" id="valOrders" style="color:#d97706;">0건</span>
@@ -1241,7 +1359,7 @@
             </section>
 
             <!-- 🗂️ 전체 등록 상품 라인업 (클릭 시 즉시 소개 상품 전환) -->
-            <section class="product-lineup-section" id="hostProductLineupSection">
+            <section class="product-lineup-section" id="hostProductLineupSection" style="display:none;">
                 <div class="lineup-header">
                     <span class="lineup-title">📦 전체 방송 제품 라인업 <span id="allProdsCount" style="color:#64748b; font-size:0.8rem;">(0개)</span></span>
                     <span style="font-size:0.75rem; color:#64748b;">상품 클릭 시 즉시 방송 핀 전환</span>
@@ -1420,7 +1538,7 @@
             isBroadcastLive = false;
 
             renderProduct(null);
-            renderSiteMirror(null);
+            renderSiteMirror(null, { mode: 'MONITOR' }, null);
             renderHostYoutubeViewers(
                 { concurrent_viewers: 0, connected_member_count: 0, active_member_count: 0, members: [] },
                 { concurrent_viewers: 0, connected_member_count: 0, active_member_count: 0, members: [] },
@@ -1557,14 +1675,23 @@
                 renderPDCue(data.latest_cue);
                 renderPinnedQuestion(data.pinned_question);
                 renderTimer(data.timer);
+                if (data.overlay_settings) {
+                    applyHostMonitorSettings(data.overlay_settings);
+                }
+                if (data.camera_switcher) {
+                    hostCamSwitcherState = Object.assign({}, hostCamSwitcherState, data.camera_switcher);
+                    renderHostCameraSwitcherBadge(data.camera_switcher);
+                    applyHostMonitorCameraLayout();
+                }
+                if (data.vdo_ninja) {
+                    hostVdoNinjaState = Object.assign({}, hostVdoNinjaState, data.vdo_ninja);
+                    syncHostMonitorVdoEmbed();
+                }
                 renderSiteMirror(data.site_mirror, data.host_view_mode, data.platform_screens);
                 renderProduct(data.pinned_product);
                 renderAllProducts(data.all_products || [], data.pinned_product);
                 renderMetrics(data.stats);
                 renderHostYoutubeViewers(data.youtube_viewers, data.tiktok_viewers, data.instagram_viewers);
-                if (data.camera_switcher) {
-                    renderHostCameraSwitcherBadge(data.camera_switcher);
-                }
                 mergeHostChatsIntoCache(incomingChats);
                 renderQuestions(cachedRecentChats, forceReset, data.chat_integrity, totalChatsCount);
             } catch (e) {
@@ -1676,11 +1803,508 @@
             }
         }
 
-        // 3-2. 📺 채팅관리창에서 선택한 플랫폼(DEFAULT / YOUTUBE / TIKTOK / INSTAGRAM) 실제 웹사이트 라방 화면 렌더링
+        // 3-2. 📺 좌측 패널 모드 (MONITOR: 실시간 방송 모니터 | PRODUCTS: 상품·실적·라인업 | YOUTUBE/TIKTOK/INSTAGRAM: 웹 화면)
         let isHostSiteMirrorActive = false;
         let hostSiteFrameLoopRunning = false;
-        let currentHostLeftMode = 'DEFAULT';
+        let currentHostLeftMode = 'MONITOR';
         let currentHostLiveWebUrl = '';
+
+        // 실시간 방송 모니터 상태 (OBS 스튜디오와 동일 규격)
+        let hostMonAspectRatio = '9:16';
+        let hostMonResW = 720;
+        let hostMonResH = 1280;
+        let hostMonMirrored = false;
+        let hostMonShowOverlay = true;
+        let hostCamSwitcherState = { active_main_cam: 1, layout_mode: 'single', pip_position: 'bottom-right' };
+        let hostVdoNinjaState = { embed_active: false, view_url: '', receiver: {} };
+
+        let isHostMonitorStreamActive = false;
+        let hostMonitorPumpRunning = false;
+        let hostMonitorPumpTimer = null;
+        let hostMonitorWebRtcPc = null;
+        let hostMonitorWebRtcRetryTimer = null;
+        let hostMonitorWebRtcAttempts = 0;
+        let hostMonitorWebRtcConnected = false;
+        const MAX_HOST_MONITOR_WEBRTC_ATTEMPTS = 2;
+
+        function applyHostMonitorSettings(settings) {
+            if (!settings || typeof settings !== 'object') return;
+            const prevW = hostMonResW;
+            const prevH = hostMonResH;
+
+            if (settings.aspect_ratio) {
+                hostMonAspectRatio = String(settings.aspect_ratio);
+            }
+            const rw = parseInt(settings.resolution_w, 10);
+            const rh = parseInt(settings.resolution_h, 10);
+            if (rw >= 320 && rh >= 320) {
+                hostMonResW = rw;
+                hostMonResH = rh;
+            }
+            if (settings.host_monitor_mirrored !== undefined) {
+                hostMonMirrored = Boolean(settings.host_monitor_mirrored);
+            }
+            if (settings.host_monitor_show_overlay !== undefined) {
+                hostMonShowOverlay = Boolean(settings.host_monitor_show_overlay);
+            }
+
+            // 거울 모드: 카메라 영상 레이어만 좌우 반전 (오버레이 상품명·자막은 정방향 유지)
+            ['hostMonitorVideo', 'hostMonitorStreamImg', 'hostMonitorVdoIframe', 'hostSubMonitorStreamImg'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.classList.toggle('mirrored', hostMonMirrored);
+            });
+
+            const ovIframe = document.getElementById('hostOverlayIframe');
+            if (ovIframe) {
+                ovIframe.style.display = hostMonShowOverlay ? 'block' : 'none';
+            }
+
+            if (currentHostLeftMode === 'MONITOR' && (prevW !== hostMonResW || prevH !== hostMonResH)) {
+                updateHostMonitorLayoutSize();
+            } else {
+                resizeHostMonitorOverlayIframe();
+            }
+        }
+
+        function resizeHostMonitorOverlayIframe() {
+            const vpBox = document.getElementById('hostMonitorViewportBox');
+            const iframe = document.getElementById('hostOverlayIframe');
+            if (!vpBox || !iframe || !hostMonResW || !hostMonResH) return;
+            const boxW = vpBox.clientWidth;
+            const boxH = vpBox.clientHeight;
+            if (!boxW || !boxH) return;
+
+            const scale = Math.min(boxW / hostMonResW, boxH / hostMonResH);
+            iframe.style.width = hostMonResW + 'px';
+            iframe.style.height = hostMonResH + 'px';
+            iframe.style.transform = `scale(${scale})`;
+            iframe.style.transformOrigin = 'top left';
+
+            const scaledW = hostMonResW * scale;
+            const scaledH = hostMonResH * scale;
+            iframe.style.left = Math.max(0, (boxW - scaledW) / 2) + 'px';
+            iframe.style.top = Math.max(0, (boxH - scaledH) / 2) + 'px';
+        }
+
+        function updateHostMonitorLayoutSize() {
+            const splitLayout = document.querySelector('.host-split-layout');
+            const monitorBox = document.getElementById('hostLiveMonitorBox');
+            const vpBox = document.getElementById('hostMonitorViewportBox');
+            if (!splitLayout || !monitorBox || !vpBox) return;
+
+            if (currentHostLeftMode !== 'MONITOR') return;
+
+            const ratio = (hostMonResW > 0 && hostMonResH > 0) ? (hostMonResW / hostMonResH) : (9 / 16);
+            vpBox.style.aspectRatio = `${hostMonResW} / ${hostMonResH}`;
+
+            if (window.innerWidth > 960) {
+                const availH = splitLayout.clientHeight || Math.max(420, window.innerHeight - 100);
+                const availW = splitLayout.clientWidth || Math.max(800, window.innerWidth - 28);
+                if (ratio < 0.9) {
+                    // 세로형(9:16 등): 세로 높이를 꽉 채우는 폭에 좌측 열을 딱 맞춰 우측 채팅 공간 극대화
+                    const idealW = Math.round(availH * ratio);
+                    const maxCap = Math.min(Math.round(availW * 0.46), 540);
+                    const leftColW = Math.max(300, Math.min(idealW, maxCap));
+                    splitLayout.style.gridTemplateColumns = `${leftColW}px minmax(0, 1fr)`;
+                } else {
+                    splitLayout.style.gridTemplateColumns = 'minmax(440px, 1.1fr) minmax(380px, 1fr)';
+                }
+            } else {
+                splitLayout.style.gridTemplateColumns = '';
+            }
+
+            const fitViewportBox = () => {
+                const cW = monitorBox.clientWidth;
+                const cH = monitorBox.clientHeight;
+                if (cW > 0 && cH > 0 && hostMonResW > 0 && hostMonResH > 0) {
+                    const fitScale = Math.min(cW / hostMonResW, cH / hostMonResH);
+                    vpBox.style.width = Math.floor(hostMonResW * fitScale) + 'px';
+                    vpBox.style.height = Math.floor(hostMonResH * fitScale) + 'px';
+                }
+                resizeHostMonitorOverlayIframe();
+            };
+
+            fitViewportBox();
+            requestAnimationFrame(fitViewportBox);
+        }
+
+        function syncHostMonitorVdoEmbed() {
+            const vdoIframe = document.getElementById('hostMonitorVdoIframe');
+            if (!vdoIframe) return;
+            const rcvConnected = Boolean(hostVdoNinjaState.receiver && hostVdoNinjaState.receiver.connected);
+            const shouldEmbed = (
+                currentHostLeftMode === 'MONITOR' &&
+                Boolean(hostVdoNinjaState.embed_active) &&
+                Boolean(hostVdoNinjaState.view_url) &&
+                !rcvConnected
+            );
+            if (shouldEmbed) {
+                if (vdoIframe.getAttribute('src') !== hostVdoNinjaState.view_url) {
+                    vdoIframe.src = hostVdoNinjaState.view_url;
+                }
+                vdoIframe.style.display = 'block';
+            } else {
+                vdoIframe.style.display = 'none';
+                if (vdoIframe.getAttribute('src')) {
+                    vdoIframe.removeAttribute('src');
+                }
+            }
+        }
+
+        function applyHostMonitorCameraLayout() {
+            const mainVideo = document.getElementById('hostMonitorVideo');
+            const mainImg = document.getElementById('hostMonitorStreamImg');
+            const subWrap = document.getElementById('hostSubCamLayerWrap');
+            const subBadge = document.getElementById('hostSubCamBadgeOverlay');
+            if (!mainVideo || !mainImg) return;
+
+            const activeCam = Number(hostCamSwitcherState.active_main_cam || 1);
+            const secondCamId = activeCam === 1 ? 2 : 1;
+            const layout = hostCamSwitcherState.layout_mode || 'single';
+
+            const posCss = (layout === 'split_v')
+                ? { top: '0%', left: '0%', width: '100%', height: '50%' }
+                : (layout === 'split_h')
+                    ? { top: '0%', left: '0%', width: '50%', height: '100%' }
+                    : { top: '0%', left: '0%', width: '100%', height: '100%' };
+            const fitMode = (layout === 'split_v' || layout === 'split_h') ? 'cover' : 'contain';
+
+            [mainVideo, mainImg].forEach(el => {
+                el.style.top = posCss.top;
+                el.style.left = posCss.left;
+                el.style.width = posCss.width;
+                el.style.height = posCss.height;
+                el.style.objectFit = fitMode;
+            });
+
+            if (subWrap) {
+                if (layout === 'single') {
+                    subWrap.style.display = 'none';
+                } else {
+                    subWrap.style.display = 'block';
+                    if (layout === 'pip') {
+                        const pos = hostCamSwitcherState.pip_position || 'bottom-right';
+                        subWrap.style.width = '30%';
+                        subWrap.style.height = '30%';
+                        subWrap.style.borderRadius = '12px';
+                        subWrap.style.border = '2.5px solid #38bdf8';
+                        subWrap.style.boxShadow = '0 8px 24px rgba(0,0,0,0.6)';
+                        subWrap.style.top = pos.includes('top') ? '3.5%' : 'auto';
+                        subWrap.style.bottom = pos.includes('bottom') ? '14%' : 'auto';
+                        subWrap.style.left = pos.includes('left') ? '3.5%' : 'auto';
+                        subWrap.style.right = pos.includes('right') ? '3.5%' : 'auto';
+                        if (subBadge) subBadge.innerText = `SUB · CAM ${secondCamId}`;
+                    } else if (layout === 'split_v') {
+                        subWrap.style.top = '50%';
+                        subWrap.style.bottom = 'auto';
+                        subWrap.style.left = '0%';
+                        subWrap.style.right = 'auto';
+                        subWrap.style.width = '100%';
+                        subWrap.style.height = '50%';
+                        subWrap.style.borderRadius = '0px';
+                        subWrap.style.border = 'none';
+                        subWrap.style.borderTop = '2px solid #38bdf8';
+                        subWrap.style.boxShadow = 'none';
+                        if (subBadge) subBadge.innerText = '🔎 CAM 2 (하단 분할)';
+                    } else if (layout === 'split_h') {
+                        subWrap.style.top = '0%';
+                        subWrap.style.bottom = 'auto';
+                        subWrap.style.left = '50%';
+                        subWrap.style.right = 'auto';
+                        subWrap.style.width = '50%';
+                        subWrap.style.height = '100%';
+                        subWrap.style.borderRadius = '0px';
+                        subWrap.style.border = 'none';
+                        subWrap.style.borderLeft = '2px solid #38bdf8';
+                        subWrap.style.boxShadow = 'none';
+                        if (subBadge) subBadge.innerText = '🔎 CAM 2 (우측 분할)';
+                    }
+                }
+            }
+        }
+
+        function stopHostMonitorWebRtc() {
+            hostMonitorWebRtcConnected = false;
+            if (hostMonitorWebRtcRetryTimer) {
+                clearTimeout(hostMonitorWebRtcRetryTimer);
+                hostMonitorWebRtcRetryTimer = null;
+            }
+            if (hostMonitorWebRtcPc) {
+                try { hostMonitorWebRtcPc.close(); } catch (e) {}
+                hostMonitorWebRtcPc = null;
+            }
+            const video = document.getElementById('hostMonitorVideo');
+            if (video) {
+                video.srcObject = null;
+                video.style.display = 'none';
+            }
+        }
+
+        async function connectHostMonitorWebRtc() {
+            stopHostMonitorWebRtc();
+            if (!isHostMonitorStreamActive || !window.RTCPeerConnection) return;
+            if ((hostCamSwitcherState.layout_mode || 'single') !== 'single') return;
+            if (Number(hostCamSwitcherState.active_main_cam || 1) !== 1) return;
+            if (hostMonitorWebRtcAttempts >= MAX_HOST_MONITOR_WEBRTC_ATTEMPTS) return;
+            hostMonitorWebRtcAttempts++;
+
+            const video = document.getElementById('hostMonitorVideo');
+            const img = document.getElementById('hostMonitorStreamImg');
+            if (!video || !img) return;
+            const peerId = 'hostmon_' + Math.random().toString(36).substring(2, 9);
+
+            try {
+                const pc = new RTCPeerConnection({
+                    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+                });
+                hostMonitorWebRtcPc = pc;
+                pc.addTransceiver('video', { direction: 'recvonly' });
+
+                const activateIfReady = () => {
+                    if (!isHostMonitorStreamActive || hostMonitorWebRtcPc !== pc || hostMonitorWebRtcConnected) return;
+                    if (video.videoWidth > 0 && video.readyState >= 2) {
+                        hostMonitorWebRtcConnected = true;
+                        hostMonitorWebRtcAttempts = 0;
+                        video.style.display = 'block';
+                        img.style.display = 'none';
+                    }
+                };
+
+                pc.ontrack = (event) => {
+                    if (!isHostMonitorStreamActive || hostMonitorWebRtcPc !== pc) return;
+                    if (event.streams && event.streams[0]) {
+                        video.srcObject = event.streams[0];
+                        video.onloadeddata = activateIfReady;
+                        video.onplaying = activateIfReady;
+                        video.play().then(activateIfReady).catch(() => {});
+                    }
+                };
+
+                pc.onconnectionstatechange = () => {
+                    if (!isHostMonitorStreamActive || hostMonitorWebRtcPc !== pc) return;
+                    if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+                        stopHostMonitorWebRtc();
+                        img.style.display = 'block';
+                        if (hostMonitorWebRtcAttempts < MAX_HOST_MONITOR_WEBRTC_ATTEMPTS) {
+                            hostMonitorWebRtcRetryTimer = setTimeout(connectHostMonitorWebRtc, 5000);
+                        }
+                    }
+                };
+
+                const offer = await pc.createOffer();
+                await pc.setLocalDescription(offer);
+
+                await new Promise((resolve) => {
+                    if (pc.iceGatheringState === 'complete') return resolve();
+                    const timer = setTimeout(resolve, 1000);
+                    pc.onicegatheringstatechange = () => {
+                        if (pc.iceGatheringState === 'complete') {
+                            clearTimeout(timer);
+                            resolve();
+                        }
+                    };
+                });
+
+                if (!isHostMonitorStreamActive || hostMonitorWebRtcPc !== pc) return;
+
+                await fetch('/api/camera/webrtc/offer', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        peer_id: peerId,
+                        sdp: pc.localDescription.sdp,
+                        type: pc.localDescription.type
+                    })
+                });
+
+                const startWait = Date.now();
+                const pollAnswer = async () => {
+                    if (!isHostMonitorStreamActive || hostMonitorWebRtcPc !== pc) return;
+                    if (Date.now() - startWait > 6000) {
+                        if (!hostMonitorWebRtcConnected) {
+                            stopHostMonitorWebRtc();
+                            if (isHostMonitorStreamActive && hostMonitorWebRtcAttempts < MAX_HOST_MONITOR_WEBRTC_ATTEMPTS) {
+                                hostMonitorWebRtcRetryTimer = setTimeout(connectHostMonitorWebRtc, 5000);
+                            }
+                        }
+                        return;
+                    }
+                    try {
+                        const res = await fetch('/api/camera/webrtc/answer/' + peerId);
+                        const data = await res.json();
+                        if (data.status === 'answered' && data.sdp) {
+                            await pc.setRemoteDescription(new RTCSessionDescription({
+                                type: data.type || 'answer',
+                                sdp: data.sdp
+                            }));
+                            hostMonitorWebRtcRetryTimer = setTimeout(() => {
+                                if (!hostMonitorWebRtcConnected && hostMonitorWebRtcPc === pc) {
+                                    stopHostMonitorWebRtc();
+                                    if (isHostMonitorStreamActive && hostMonitorWebRtcAttempts < MAX_HOST_MONITOR_WEBRTC_ATTEMPTS) {
+                                        hostMonitorWebRtcRetryTimer = setTimeout(connectHostMonitorWebRtc, 5000);
+                                    }
+                                }
+                            }, 5000);
+                            return;
+                        }
+                    } catch (e) {}
+                    hostMonitorWebRtcRetryTimer = setTimeout(pollAnswer, 500);
+                };
+                pollAnswer();
+            } catch (e) {
+                stopHostMonitorWebRtc();
+                if (isHostMonitorStreamActive && hostMonitorWebRtcAttempts < MAX_HOST_MONITOR_WEBRTC_ATTEMPTS) {
+                    hostMonitorWebRtcRetryTimer = setTimeout(connectHostMonitorWebRtc, 5000);
+                }
+            }
+        }
+
+        function loadSingleCameraFrame(camSlot, targetImgEl) {
+            return new Promise((resolve) => {
+                if (!targetImgEl || !isHostMonitorStreamActive) return resolve();
+                const rawUrl = `/api/camera/latest-frame?cam=${camSlot}&t=${Date.now()}`;
+                const nextUrl = (typeof window.resolveStudioCameraUrl === 'function')
+                    ? window.resolveStudioCameraUrl(rawUrl, camSlot)
+                    : rawUrl;
+                const pre = new Image();
+                const timer = setTimeout(resolve, 1500);
+                pre.onload = () => {
+                    clearTimeout(timer);
+                    if (isHostMonitorStreamActive && targetImgEl) {
+                        targetImgEl.src = nextUrl;
+                        if (targetImgEl === document.getElementById('hostMonitorStreamImg')) {
+                            if (!hostMonitorWebRtcConnected) {
+                                targetImgEl.style.display = 'block';
+                            }
+                        } else {
+                            targetImgEl.style.display = 'block';
+                        }
+                    }
+                    resolve();
+                };
+                pre.onerror = () => {
+                    clearTimeout(timer);
+                    resolve();
+                };
+                pre.src = nextUrl;
+            });
+        }
+
+        function startHostMonitorFramePump() {
+            if (hostMonitorPumpRunning) return;
+            hostMonitorPumpRunning = true;
+
+            const tick = async () => {
+                if (!isHostMonitorStreamActive) {
+                    hostMonitorPumpRunning = false;
+                    return;
+                }
+                if (document.visibilityState !== 'hidden') {
+                    const activeCam = Number(hostCamSwitcherState.active_main_cam || 1);
+                    const layout = hostCamSwitcherState.layout_mode || 'single';
+                    const topCamId = (layout === 'split_v' || layout === 'split_h') ? 1 : activeCam;
+                    const secondCamId = (layout === 'split_v' || layout === 'split_h') ? 2 : (activeCam === 1 ? 2 : 1);
+
+                    const mainImg = document.getElementById('hostMonitorStreamImg');
+                    const subImg = document.getElementById('hostSubMonitorStreamImg');
+
+                    if (!hostMonitorWebRtcConnected && mainImg) {
+                        await loadSingleCameraFrame(topCamId, mainImg);
+                    }
+                    if (layout !== 'single' && subImg && isHostMonitorStreamActive) {
+                        await loadSingleCameraFrame(secondCamId, subImg);
+                    }
+                }
+                if (isHostMonitorStreamActive) {
+                    hostMonitorPumpTimer = setTimeout(tick, 95);
+                } else {
+                    hostMonitorPumpRunning = false;
+                }
+            };
+            tick();
+        }
+
+        function startHostMonitorStream() {
+            if (isHostMonitorStreamActive) return;
+            isHostMonitorStreamActive = true;
+            hostMonitorWebRtcAttempts = 0;
+            const mainImg = document.getElementById('hostMonitorStreamImg');
+            if (mainImg && !mainImg.getAttribute('src')) {
+                const activeCam = Number(hostCamSwitcherState.active_main_cam || 1);
+                const rawUrl = `/api/camera/latest-frame?cam=${activeCam}&t=${Date.now()}`;
+                mainImg.src = (typeof window.resolveStudioCameraUrl === 'function')
+                    ? window.resolveStudioCameraUrl(rawUrl, activeCam)
+                    : rawUrl;
+                mainImg.style.display = 'block';
+            }
+            applyHostMonitorCameraLayout();
+            syncHostMonitorVdoEmbed();
+            startHostMonitorFramePump();
+            connectHostMonitorWebRtc();
+        }
+
+        function stopHostMonitorStream() {
+            isHostMonitorStreamActive = false;
+            hostMonitorPumpRunning = false;
+            if (hostMonitorPumpTimer) {
+                clearTimeout(hostMonitorPumpTimer);
+                hostMonitorPumpTimer = null;
+            }
+            stopHostMonitorWebRtc();
+            const vdoIframe = document.getElementById('hostMonitorVdoIframe');
+            if (vdoIframe) {
+                vdoIframe.style.display = 'none';
+                if (vdoIframe.getAttribute('src')) vdoIframe.removeAttribute('src');
+            }
+        }
+
+        async function selectHostLeftModeFromHost(mode) {
+            const normalized = (String(mode || 'MONITOR').toUpperCase() === 'PRODUCTS') ? 'PRODUCTS' : 'MONITOR';
+            renderSiteMirror(null, { mode: normalized }, null);
+            try {
+                await fetch('/api/host/view-mode', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mode: normalized })
+                });
+                try {
+                    const bc = new BroadcastChannel('obs_overlay_sync');
+                    bc.postMessage({ type: 'HOST_VIEW_MODE_UPDATE', mode: normalized });
+                    bc.close();
+                } catch (e) {}
+            } catch (e) {}
+        }
+
+        (function initHostMonitorResizeObservers() {
+            const setup = () => {
+                const vpBox = document.getElementById('hostMonitorViewportBox');
+                const splitLayout = document.querySelector('.host-split-layout');
+                if (typeof ResizeObserver !== 'undefined') {
+                    if (vpBox) {
+                        const roVp = new ResizeObserver(() => resizeHostMonitorOverlayIframe());
+                        roVp.observe(vpBox);
+                    }
+                    if (splitLayout) {
+                        const roLayout = new ResizeObserver(() => {
+                            if (currentHostLeftMode === 'MONITOR') updateHostMonitorLayoutSize();
+                        });
+                        roLayout.observe(splitLayout);
+                    }
+                }
+                window.addEventListener('resize', () => {
+                    if (currentHostLeftMode === 'MONITOR') {
+                        updateHostMonitorLayoutSize();
+                    } else {
+                        resizeHostMonitorOverlayIframe();
+                    }
+                });
+            };
+            if (document.readyState === 'loading') {
+                window.addEventListener('DOMContentLoaded', setup);
+            } else {
+                setup();
+            }
+        })();
 
         async function runHostSiteFrameLoop() {
             if (hostSiteFrameLoopRunning) return;
@@ -1773,6 +2397,10 @@
         }
 
         function renderSiteMirror(siteMirror, hostViewMode, platformScreens) {
+            const monitorBox = document.getElementById('hostLiveMonitorBox');
+            const leftPanel = document.getElementById('hostLeftPanel') || document.querySelector('.host-left-panel');
+            const btnMon = document.getElementById('btnHostLeftMonitor');
+            const btnProd = document.getElementById('btnHostLeftProducts');
             const box = document.getElementById('hostSiteMirrorBox');
             const header = document.getElementById('hostSiteMirrorHeader');
             const badge = document.getElementById('hostPlatformBadge');
@@ -1788,12 +2416,41 @@
             const lineupSection = document.getElementById('hostProductLineupSection') || document.querySelector('.product-lineup-section');
             if (!box || !img) return;
 
-            const mode = (hostViewMode && hostViewMode.mode) ? String(hostViewMode.mode).toUpperCase() : 'DEFAULT';
+            let mode = (hostViewMode && hostViewMode.mode) ? String(hostViewMode.mode).toUpperCase() : 'MONITOR';
+            if (mode === 'DEFAULT' || !['MONITOR', 'PRODUCTS', 'YOUTUBE', 'TIKTOK', 'INSTAGRAM'].includes(mode)) {
+                mode = 'MONITOR';
+            }
 
-            // 기본값(DEFAULT): 현재 소개 상품 카드 + 총 주문/누적 매출/실시간 채팅 + 전체 방송 제품 라인업을 항상 표시
-            if (mode === 'DEFAULT' || !['YOUTUBE', 'TIKTOK', 'INSTAGRAM'].includes(mode)) {
-                currentHostLeftMode = 'DEFAULT';
+            if (btnMon) btnMon.classList.toggle('active', mode === 'MONITOR');
+            if (btnProd) btnProd.classList.toggle('active', mode === 'PRODUCTS');
+
+            // 1. 기본값(MONITOR): 좌측에 실시간 송출 방송 화면 모니터 표시
+            if (mode === 'MONITOR') {
+                currentHostLeftMode = 'MONITOR';
                 isHostSiteMirrorActive = false;
+                box.style.display = 'none';
+                if (img.getAttribute('src')) img.removeAttribute('src');
+                currentSiteMirrorSeq = null;
+                if (isSiteMirrorExpanded) toggleSiteMirrorExpand(false);
+
+                if (productBox) productBox.style.display = 'none';
+                if (metricsGrid) metricsGrid.style.display = 'none';
+                if (lineupSection) lineupSection.style.display = 'none';
+                if (leftPanel) leftPanel.classList.add('mode-monitor');
+                if (monitorBox) monitorBox.style.display = 'flex';
+
+                updateHostMonitorLayoutSize();
+                startHostMonitorStream();
+                return;
+            }
+
+            // 2. 상품 정보 모드(PRODUCTS): 현재 소개 상품 카드 + 실적 지표 + 전체 제품 라인업 표시
+            if (mode === 'PRODUCTS') {
+                currentHostLeftMode = 'PRODUCTS';
+                isHostSiteMirrorActive = false;
+                stopHostMonitorStream();
+                if (monitorBox) monitorBox.style.display = 'none';
+                if (leftPanel) leftPanel.classList.remove('mode-monitor');
                 box.style.display = 'none';
                 if (splitLayout) splitLayout.style.gridTemplateColumns = '';
                 if (productBox) productBox.style.display = '';
@@ -1809,7 +2466,10 @@
                 return;
             }
 
-            // 채팅관리창에서 유튜브 / 틱톡 / 인스타그램 방송화면을 선택한 경우 (실제 웹사이트 라이브 화면 표시)
+            // 3. 채팅관리창에서 유튜브 / 틱톡 / 인스타그램 방송화면을 선택한 경우 (실제 웹사이트 라이브 화면 표시)
+            stopHostMonitorStream();
+            if (monitorBox) monitorBox.style.display = 'none';
+            if (leftPanel) leftPanel.classList.remove('mode-monitor');
             const modeChanged = (currentHostLeftMode !== mode);
             currentHostLeftMode = mode;
 
@@ -1929,19 +2589,7 @@
         }
 
         async function closeSiteMirrorFromHost() {
-            try {
-                await fetch('/api/host/view-mode', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ mode: 'DEFAULT' })
-                });
-                renderSiteMirror(null, { mode: 'DEFAULT' }, null);
-                try {
-                    const bc = new BroadcastChannel('obs_overlay_sync');
-                    bc.postMessage({ type: 'HOST_VIEW_MODE_UPDATE', mode: 'DEFAULT' });
-                    bc.close();
-                } catch (e) {}
-            } catch (e) {}
+            await selectHostLeftModeFromHost('MONITOR');
         }
 
         // 4. 소개 상품 상세 및 옵션 재고 렌더링
@@ -2439,11 +3087,12 @@
                 .replace(/javascript\s*:/gi, '');
         }
 
-        // 1.0초마다 실시간 동기화
+        // 초기 실시간 방송 모니터 즉시 가동 및 1.0초마다 실시간 동기화
+        renderSiteMirror(null, { mode: 'MONITOR' }, null);
         setInterval(fetchHostData, 1000);
         fetchHostData();
 
-        // OBS 스튜디오 [새로운 방송 시작] / [이전 방송 복원] / [쇼호스트 뷰 원격 새로고침] 즉시 동기화 (0ms)
+        // OBS 스튜디오 [새로운 방송 시작] / [이전 방송 복원] / [쇼호스트 뷰 원격 새로고침] / [실시간 모니터 제어] 즉시 동기화 (0ms)
         try {
             const hostSyncChannel = new BroadcastChannel('obs_overlay_sync');
             hostSyncChannel.onmessage = (event) => {
@@ -2453,7 +3102,39 @@
                 } else if (event.data.type === 'NEW_BROADCAST_RESET' || event.data.type === 'RESTORE_BROADCAST') {
                     resetHostViewForNewBroadcast();
                     fetchHostData(true);
-                } else if (event.data.type === 'PIN_PRODUCT' || event.data.type === 'TIMER_UPDATE' || event.data.type === 'SITE_MIRROR_UPDATE' || event.data.type === 'HOST_VIEW_MODE_UPDATE' || event.data.type === 'LIVE_CHAT_SENT') {
+                } else if (event.data.type === 'SETTINGS_UPDATE' && event.data.settings) {
+                    applyHostMonitorSettings(event.data.settings);
+                    const ovIframe = document.getElementById('hostOverlayIframe');
+                    if (ovIframe && ovIframe.contentWindow) {
+                        try {
+                            ovIframe.contentWindow.postMessage({ type: 'SETTINGS_UPDATE', settings: event.data.settings }, '*');
+                        } catch (e) {}
+                    }
+                } else if (event.data.type === 'HOST_MONITOR_CONTROL') {
+                    applyHostMonitorSettings(event.data);
+                } else if (event.data.type === 'CAMERA_SWITCHER_UPDATE' && event.data.switcher) {
+                    const prevCam = Number(hostCamSwitcherState.active_main_cam || 1);
+                    const prevLayout = hostCamSwitcherState.layout_mode || 'single';
+                    hostCamSwitcherState = Object.assign({}, hostCamSwitcherState, event.data.switcher);
+                    renderHostCameraSwitcherBadge(hostCamSwitcherState);
+                    applyHostMonitorCameraLayout();
+                    if (isHostMonitorStreamActive && (prevCam !== Number(hostCamSwitcherState.active_main_cam || 1) || prevLayout !== (hostCamSwitcherState.layout_mode || 'single'))) {
+                        hostMonitorWebRtcAttempts = 0;
+                        connectHostMonitorWebRtc();
+                    }
+                } else if (event.data.type === 'VDO_NINJA_EMBED') {
+                    hostVdoNinjaState = Object.assign({}, hostVdoNinjaState, {
+                        embed_active: Boolean(event.data.embed_active),
+                        view_url: event.data.view_url || hostVdoNinjaState.view_url || ''
+                    });
+                    syncHostMonitorVdoEmbed();
+                } else if (event.data.type === 'HOST_VIEW_MODE_UPDATE') {
+                    const nextMode = event.data.mode || (event.data.host_view_mode && event.data.host_view_mode.mode);
+                    if (nextMode === 'MONITOR' || nextMode === 'PRODUCTS') {
+                        renderSiteMirror(null, { mode: nextMode }, null);
+                    }
+                    fetchHostData(true);
+                } else if (event.data.type === 'PIN_PRODUCT' || event.data.type === 'TIMER_UPDATE' || event.data.type === 'SITE_MIRROR_UPDATE' || event.data.type === 'LIVE_CHAT_SENT') {
                     fetchHostData(true);
                 }
             };
