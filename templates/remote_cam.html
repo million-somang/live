@@ -254,7 +254,8 @@
         let isStreaming = false;
         let frameSeq = 0;
         let sentFramesInSec = 0;
-        let peerConnection = null;
+        const activePeers = new Map();
+        const MAX_ACTIVE_PEERS = 4;
 
         // 🎤 원격 카메라 실시간 마이크 오디오(48kHz 16-bit Mono PCM) 캡처 및 전송 상태
         let isMicMuted = false;
@@ -901,27 +902,57 @@
                         return;
                     }
                     const seq = ++frameSeq;
+                    const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                    const abortTimer = controller ? setTimeout(() => controller.abort(), 3000) : null;
                     try {
                         await fetch(buildApiUrl(`/api/remote-cam/frame?seq=${seq}&src=remote_cam_${currentCamSlot}`), {
                             method: 'POST',
                             body: blob,
-                            headers: { 'Content-Type': 'image/jpeg' }
+                            headers: { 'Content-Type': 'image/jpeg' },
+                            signal: controller ? controller.signal : undefined
                         });
                         sentFramesInSec++;
                     } catch (e) {
                     } finally {
+                        if (abortTimer) clearTimeout(abortTimer);
                         busy = false;
                     }
                 }, 'image/jpeg', quality);
             }, 50);
         }
 
-        // 2) WebRTC P2P Offer 폴링 & Answer 응답 (P2P 직접 연결 지원 시 초저지연 스트리밍)
+        function cleanupRemotePeers(excludePrefix = null) {
+            const now = Date.now();
+            for (const [pid, pc] of activePeers.entries()) {
+                const isConn = (
+                    pc.connectionState === 'connected' ||
+                    pc.iceConnectionState === 'connected' ||
+                    pc.iceConnectionState === 'completed'
+                );
+                const isDead = (
+                    pc.connectionState === 'failed' ||
+                    pc.connectionState === 'closed' ||
+                    pc.connectionState === 'disconnected' ||
+                    pc.iceConnectionState === 'failed' ||
+                    pc.iceConnectionState === 'closed' ||
+                    pc.iceConnectionState === 'disconnected' ||
+                    (!isConn && pc._createdAt && (now - pc._createdAt) > 15000)
+                );
+                const isSamePrefixStale = Boolean(excludePrefix && pid.startsWith(excludePrefix) && !isConn);
+                if (isDead || isSamePrefixStale) {
+                    try { pc.close(); } catch (e) {}
+                    activePeers.delete(pid);
+                }
+            }
+        }
+
+        // 2) WebRTC P2P Offer 폴링 & Answer 응답 (멀티 피어 동시 지원)
         function startWebRtcOfferPolling() {
             if (webrtcPollRunning) return;
             webrtcPollRunning = true;
             setInterval(async () => {
                 if (!isStreaming || !mediaStream || !window.RTCPeerConnection) return;
+                cleanupRemotePeers();
                 try {
                     const res = await fetch(buildApiUrl('/api/remote-cam/signal'));
                     if (!res.ok) return;
@@ -930,25 +961,41 @@
                     if (!offers.length) return;
 
                     for (const item of offers) {
-                        await answerViewerOffer(item.peer_id, item.offer);
+                        if (item.peer_id && item.offer && !activePeers.has(item.peer_id)) {
+                            await answerViewerOffer(item.peer_id, item.offer);
+                        }
                     }
                 } catch (e) {}
             }, 1500);
         }
 
         async function answerViewerOffer(peerId, offer) {
+            if (!mediaStream || !peerId || activePeers.has(peerId)) return;
+            const prefix = String(peerId).split('_')[0] + '_';
+            cleanupRemotePeers(prefix);
+
+            // 동시 연결 피어 상한(MAX_ACTIVE_PEERS) 초과 시 가장 오래된 피어부터 정리
+            while (activePeers.size >= MAX_ACTIVE_PEERS) {
+                const oldestKey = activePeers.keys().next().value;
+                if (!oldestKey) break;
+                const oldPc = activePeers.get(oldestKey);
+                try { if (oldPc) oldPc.close(); } catch (e) {}
+                activePeers.delete(oldestKey);
+            }
+
+            let pc = null;
             try {
-                if (peerConnection) {
-                    try { peerConnection.close(); } catch (e) {}
-                    peerConnection = null;
-                }
-                const pc = new RTCPeerConnection({
+                pc = new RTCPeerConnection({
                     iceServers: [
                         { urls: 'stun:stun.l.google.com:19302' },
                         { urls: 'stun:stun1.l.google.com:19302' }
                     ]
                 });
-                peerConnection = pc;
+                pc._createdAt = Date.now();
+                activePeers.set(peerId, pc);
+                pc.onconnectionstatechange = () => cleanupRemotePeers();
+                pc.oniceconnectionstatechange = () => cleanupRemotePeers();
+
                 // 오디오는 전용 AudioWorklet + Web Worker가 48kHz 무손실 PCM으로 전송하므로 WebRTC에는 비디오 트랙만 연결하여 모바일 VoIP 세션 전환 및 중복 유입 원천 차단
                 mediaStream.getVideoTracks().forEach(track => pc.addTrack(track, mediaStream));
                 await pc.setRemoteDescription(new RTCSessionDescription(offer));
@@ -979,8 +1026,20 @@
                         }
                     })
                 });
-            } catch (e) {}
+            } catch (e) {
+                if (pc) {
+                    try { pc.close(); } catch (err) {}
+                }
+                activePeers.delete(peerId);
+            }
         }
+
+        window.addEventListener('pagehide', () => {
+            for (const pc of activePeers.values()) {
+                try { pc.close(); } catch (e) {}
+            }
+            activePeers.clear();
+        });
 
         setInterval(() => {
             const pill = document.getElementById('topFpsPill');

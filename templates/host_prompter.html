@@ -1998,6 +1998,9 @@
                     }
                 }
             }
+            if (isHostMonitorStreamActive && typeof refreshHostMonitorStreams === 'function') {
+                refreshHostMonitorStreams(false);
+            }
         }
 
         function scheduleHostMonitorWebRtcReconnect(delayOverrideMs = null) {
@@ -2242,69 +2245,101 @@
             }
         }
 
+        function clearHostMonitorImgStream(imgEl) {
+            if (!imgEl) return;
+            if (imgEl._mjpegRetryTimer) {
+                clearTimeout(imgEl._mjpegRetryTimer);
+                imgEl._mjpegRetryTimer = null;
+            }
+            imgEl.onerror = null;
+            imgEl.removeAttribute('src');
+            delete imgEl.dataset.streamCam;
+            delete imgEl.dataset.streamSource;
+        }
+
+        function attachHostMonitorMjpegStream(imgEl, camSlot, forceReload = false) {
+            if (!imgEl || !isHostMonitorStreamActive) return;
+            const slot = Number(camSlot) === 2 ? 2 : 1;
+            const bridge = window.__ZERO_TRAFFIC_AGENT_BRIDGE__;
+            const curSource = (bridge && bridge.connected && bridge.camSourceServer && bridge.camSourceServer[slot])
+                ? String(bridge.camSourceServer[slot])
+                : 'cloud';
+            const curSrcAttr = imgEl.getAttribute('src') || '';
+            const sameStream = (
+                !forceReload &&
+                curSrcAttr.includes('/api/camera/stream') &&
+                imgEl.dataset.streamCam === String(slot) &&
+                imgEl.dataset.streamSource === curSource
+            );
+            imgEl.style.display = 'block';
+            if (sameStream) return;
+
+            if (imgEl._mjpegRetryTimer) {
+                clearTimeout(imgEl._mjpegRetryTimer);
+                imgEl._mjpegRetryTimer = null;
+            }
+            const rawUrl = `/api/camera/stream?cam=${slot}&t=${Date.now()}`;
+            const nextUrl = (typeof window.resolveStudioCameraUrl === 'function')
+                ? window.resolveStudioCameraUrl(rawUrl, slot)
+                : rawUrl;
+
+            imgEl.dataset.streamCam = String(slot);
+            imgEl.dataset.streamSource = curSource;
+            imgEl.onerror = () => {
+                if (!isHostMonitorStreamActive) return;
+                if (imgEl._mjpegRetryTimer) clearTimeout(imgEl._mjpegRetryTimer);
+                imgEl._mjpegRetryTimer = setTimeout(() => {
+                    imgEl._mjpegRetryTimer = null;
+                    if (isHostMonitorStreamActive) {
+                        attachHostMonitorMjpegStream(imgEl, slot, true);
+                    }
+                }, 1200);
+            };
+            imgEl.src = nextUrl;
+        }
+
+        function refreshHostMonitorStreams(forceReload = false) {
+            if (!isHostMonitorStreamActive) return;
+            const activeCam = Number(hostCamSwitcherState.active_main_cam || 1);
+            const layout = hostCamSwitcherState.layout_mode || 'single';
+            const topCamId = (layout === 'split_v' || layout === 'split_h') ? 1 : activeCam;
+            const secondCamId = (layout === 'split_v' || layout === 'split_h') ? 2 : (activeCam === 1 ? 2 : 1);
+
+            const mainImg = document.getElementById('hostMonitorStreamImg');
+            const subImg = document.getElementById('hostSubMonitorStreamImg');
+            if (mainImg) {
+                attachHostMonitorMjpegStream(mainImg, topCamId, forceReload);
+            }
+            if (subImg) {
+                if (layout !== 'single') {
+                    attachHostMonitorMjpegStream(subImg, secondCamId, forceReload);
+                } else {
+                    clearHostMonitorImgStream(subImg);
+                }
+            }
+        }
+
         async function syncHostCameraBridgeInfo() {
             if (!isHostMonitorStreamActive) return;
             try {
                 await fetch('/api/camera/host-info?t=' + Date.now(), { cache: 'no-store' });
+                refreshHostMonitorStreams(false);
             } catch (e) {}
-        }
-
-        function startHostMonitorFramePump() {
-            if (hostMonitorPumpRunning) return;
-            hostMonitorPumpRunning = true;
-
-            const tick = async () => {
-                if (!isHostMonitorStreamActive) {
-                    hostMonitorPumpRunning = false;
-                    return;
-                }
-                if (document.visibilityState !== 'hidden') {
-                    const activeCam = Number(hostCamSwitcherState.active_main_cam || 1);
-                    const layout = hostCamSwitcherState.layout_mode || 'single';
-                    const topCamId = (layout === 'split_v' || layout === 'split_h') ? 1 : activeCam;
-                    const secondCamId = (layout === 'split_v' || layout === 'split_h') ? 2 : (activeCam === 1 ? 2 : 1);
-
-                    const mainImg = document.getElementById('hostMonitorStreamImg');
-                    const subImg = document.getElementById('hostSubMonitorStreamImg');
-
-                    if (!hostMonitorWebRtcConnected && mainImg) {
-                        await loadSingleCameraFrame(topCamId, mainImg);
-                    }
-                    if (layout !== 'single' && subImg && isHostMonitorStreamActive) {
-                        await loadSingleCameraFrame(secondCamId, subImg);
-                    }
-                }
-                if (isHostMonitorStreamActive) {
-                    hostMonitorPumpTimer = setTimeout(tick, 95);
-                } else {
-                    hostMonitorPumpRunning = false;
-                }
-            };
-            tick();
         }
 
         function startHostMonitorStream() {
             if (isHostMonitorStreamActive) return;
             isHostMonitorStreamActive = true;
             hostMonitorWebRtcAttempts = 0;
-            const mainImg = document.getElementById('hostMonitorStreamImg');
-            if (mainImg && !mainImg.getAttribute('src')) {
-                const activeCam = Number(hostCamSwitcherState.active_main_cam || 1);
-                const rawUrl = `/api/camera/latest-frame?cam=${activeCam}&t=${Date.now()}`;
-                mainImg.src = (typeof window.resolveStudioCameraUrl === 'function')
-                    ? window.resolveStudioCameraUrl(rawUrl, activeCam)
-                    : rawUrl;
-                mainImg.style.display = 'block';
-            }
+            stopHostMonitorWebRtc();
             applyHostMonitorCameraLayout();
             syncHostMonitorVdoEmbed();
+            refreshHostMonitorStreams(true);
             syncHostCameraBridgeInfo();
             if (hostMonitorBridgeSyncTimer) {
                 clearInterval(hostMonitorBridgeSyncTimer);
             }
             hostMonitorBridgeSyncTimer = setInterval(syncHostCameraBridgeInfo, 5000);
-            startHostMonitorFramePump();
-            connectHostMonitorWebRtc();
         }
 
         function stopHostMonitorStream() {
@@ -2319,6 +2354,8 @@
                 hostMonitorBridgeSyncTimer = null;
             }
             stopHostMonitorWebRtc();
+            clearHostMonitorImgStream(document.getElementById('hostMonitorStreamImg'));
+            clearHostMonitorImgStream(document.getElementById('hostSubMonitorStreamImg'));
             const vdoIframe = document.getElementById('hostMonitorVdoIframe');
             if (vdoIframe) {
                 vdoIframe.style.display = 'none';
@@ -3148,8 +3185,7 @@
                     renderHostCameraSwitcherBadge(hostCamSwitcherState);
                     applyHostMonitorCameraLayout();
                     if (isHostMonitorStreamActive && (prevCam !== Number(hostCamSwitcherState.active_main_cam || 1) || prevLayout !== (hostCamSwitcherState.layout_mode || 'single'))) {
-                        hostMonitorWebRtcAttempts = 0;
-                        connectHostMonitorWebRtc();
+                        refreshHostMonitorStreams(false);
                     }
                 } else if (event.data.type === 'VDO_NINJA_EMBED') {
                     hostVdoNinjaState = Object.assign({}, hostVdoNinjaState, {

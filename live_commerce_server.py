@@ -6302,7 +6302,8 @@ def api_camera_stream():
 
     def generate():
         last_sent_key = None
-        last_waiting_sent = 0
+        last_waiting_sent = 0.0
+        last_yield_ts = 0.0
         while True:
             switcher = get_camera_switcher_state()
             target_slot = fixed_slot if fixed_slot in (1, 2) else switcher.get("active_main_cam", 1)
@@ -6330,9 +6331,11 @@ def api_camera_stream():
             now = time.time()
             # 스마트폰이 한 번이라도 프레임을 보냈다면 마지막 프레임을 최대 60초간 유지하여 대기 화면으로 깜빡이지 않도록 보장
             if frame and (ts == 0 or (now - ts) < 60.0):
-                last_sent_key = cur_key
-                yield (b'--frame\r\n'
-                       b'Content-Type: image/jpeg\r\n\r\n' + frame + b'\r\n')
+                if cur_key != last_sent_key or (now - last_yield_ts) >= 0.5:
+                    last_sent_key = cur_key
+                    last_yield_ts = now
+                    yield (b'--frame\r\n'
+                           b'Content-Type: image/jpeg\r\n\r\n' + frame + b'\r\n')
             else:
                 if now - last_waiting_sent >= 0.5:
                     waiting_frame = get_waiting_camera_frame(target_slot)
