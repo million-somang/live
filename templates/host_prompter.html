@@ -806,7 +806,7 @@
             color: #ffffff;
         }
 
-        /* 전체 방송 상품 라인업 박스 (가운데 상품 패널 하단 — 1개씩 노출) */
+        /* 다음 제품 안내 박스 (가운데 상품 패널 하단 — 스크롤 없이 1개만 노출) */
         .product-lineup-section {
             background: #090d16;
             border: 1px solid rgba(59, 130, 246, 0.3);
@@ -845,12 +845,9 @@
             display: flex;
             flex-direction: column;
             gap: 7px;
-            overflow-y: auto;
+            overflow: hidden;
             flex: 0 0 auto;
-            height: calc(88px * var(--prompter-scale));
-            max-height: calc(88px * var(--prompter-scale));
             min-height: 0;
-            scroll-snap-type: y proximity;
         }
 
         .lineup-item {
@@ -867,7 +864,6 @@
             flex-shrink: 0;
             min-height: calc(82px * var(--prompter-scale));
             box-sizing: border-box;
-            scroll-snap-align: start;
         }
 
         .lineup-item:hover {
@@ -1354,15 +1350,15 @@
                 </div>
             </section>
 
-            <!-- 🗂️ 전체 등록 상품 라인업 (클릭 시 즉시 소개 상품 전환) -->
+            <!-- 🗂️ 다음 제품 (1개만 표시 · 클릭 시 즉시 전환) -->
             <section class="product-lineup-section" id="hostProductLineupSection">
                 <div class="lineup-header">
-                    <span class="lineup-title">📦 전체 방송 제품 라인업 <span id="allProdsCount" style="color:#64748b; font-size:0.8rem;">(0개)</span></span>
-                    <span style="font-size:0.72rem; color:#64748b;">스크롤 · 클릭 시 핀 전환</span>
+                    <span class="lineup-title">다음 제품</span>
+                    <span id="allProdsCount" style="display:none;">(0개)</span>
                 </div>
                 <div class="lineup-list" id="hostAllProductsList">
                     <div style="color:#64748b; font-size:0.85rem; text-align:center; padding:12px;">
-                        등록된 상품 정보를 불러오는 중입니다...
+                        다음 제품 정보를 불러오는 중입니다...
                     </div>
                 </div>
             </section>
@@ -2774,7 +2770,7 @@
             }
         }
 
-        // 4-2. 전체 방송 상품 라인업 렌더링 및 클릭 시 즉시 핀 전환
+        // 4-2. 다음 제품 1건 렌더링 (스크롤 없이 표시, 클릭 시 즉시 핀 전환)
         function renderAllProducts(products, pinnedProduct) {
             const countEl = document.getElementById('allProdsCount');
             const listEl = document.getElementById('hostAllProductsList');
@@ -2790,9 +2786,30 @@
                 return;
             }
 
-            const pinnedNum = pinnedProduct ? pinnedProduct.num : null;
-            listEl.innerHTML = products.map(item => {
-                const isPinned = (pinnedNum !== null && String(item.num) === String(pinnedNum));
+            const ordered = [...products].sort((a, b) => Number(a.num || 0) - Number(b.num || 0));
+            const pinnedNum = pinnedProduct ? Number(pinnedProduct.num) : null;
+            let nextItem = null;
+            if (pinnedNum === null) {
+                nextItem = ordered[0];
+            } else if (ordered.length > 1) {
+                const curIdx = ordered.findIndex(x => Number(x.num) === pinnedNum);
+                if (curIdx >= 0) {
+                    nextItem = ordered[(curIdx + 1) % ordered.length];
+                } else {
+                    nextItem = ordered.find(x => Number(x.num) > pinnedNum) || ordered[0];
+                }
+            } else {
+                listEl.innerHTML = `
+                    <div style="color:#64748b; font-size:0.85rem; text-align:center; padding:12px;">
+                        다음 예정 제품이 없습니다.
+                    </div>
+                `;
+                return;
+            }
+
+            const visibleItems = nextItem ? [nextItem] : [];
+            listEl.innerHTML = visibleItems.map(item => {
+                const isPinned = (pinnedNum !== null && Number(item.num) === pinnedNum);
                 const totalStock = Number(item.total_stock || 0);
                 const stockClass = totalStock <= 5 ? 'lineup-stock low' : 'lineup-stock';
                 const stockLabel = totalStock === 0 ? '품절' : `잔여 ${totalStock}개`;
