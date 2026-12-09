@@ -474,7 +474,7 @@
             overflow: hidden;
         }
 
-        /* 4. 📌 현재 소개 상품 대형 카드 */
+        /* 4. 📌 현재 소개 상품 대형 카드 (1단: 대형 이미지 / 2단: 총 잔여부터 상품 상세) */
         .current-product-box {
             background: linear-gradient(145deg, #0f172a 0%, #111827 100%);
             border: 2px solid #3b82f6;
@@ -484,43 +484,53 @@
             flex-direction: column;
             gap: calc(8px * var(--prompter-scale));
             box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
-            flex-shrink: 0;
-        }
-
-        .product-header-top {
-            display: flex;
-            gap: 12px;
-            align-items: flex-start;
-        }
-
-        .product-thumb-img {
-            width: calc(86px * var(--prompter-scale));
-            height: calc(86px * var(--prompter-scale));
-            min-height: 0;
-            align-self: flex-start;
-            border-radius: 10px;
-            object-fit: cover;
-            border: 1px solid rgba(255, 255, 255, 0.2);
-            background: #1e293b;
-            flex-shrink: 0;
-            display: none;
-        }
-
-        .product-header-info {
             flex: 1;
-            min-width: 0;
-            display: flex;
-            flex-direction: column;
-            justify-content: space-between;
-            gap: 6px;
+            min-height: 0;
+            overflow-y: auto;
         }
 
-        .product-tag-row {
+        .product-top-bar {
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
             gap: 6px;
+            flex-shrink: 0;
+        }
+
+        .product-image-stage {
+            width: 100%;
+            flex: 1 1 calc(210px * var(--prompter-scale));
+            min-height: calc(170px * var(--prompter-scale));
+            max-height: calc(320px * var(--prompter-scale));
+            border-radius: 12px;
+            border: 1px solid #e2e8f0;
+            background: #f8fafc;
+            padding: 8px;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            box-sizing: border-box;
+        }
+
+        .product-thumb-img {
+            width: 100%;
+            height: 100%;
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+            border-radius: 8px;
+            display: block;
+        }
+
+        .product-detail-tier {
+            display: flex;
+            flex-direction: column;
+            gap: calc(7px * var(--prompter-scale));
+            padding-top: calc(10px * var(--prompter-scale));
+            border-top: 1px solid #e2e8f0;
+            flex-shrink: 0;
         }
 
         .product-num-badge {
@@ -533,9 +543,10 @@
         }
 
         .stock-highlight {
-            font-size: calc(0.92rem * var(--prompter-scale));
+            font-size: calc(1.02rem * var(--prompter-scale));
             font-weight: 900;
             color: #059669;
+            line-height: 1.2;
         }
 
         .stock-highlight.danger {
@@ -544,9 +555,9 @@
         }
 
         .product-main-name {
-            font-size: calc(1.12rem * var(--prompter-scale));
+            font-size: calc(1.16rem * var(--prompter-scale));
             font-weight: 900;
-            line-height: 1.25;
+            line-height: 1.28;
             color: #0f172a;
             word-break: keep-all;
         }
@@ -563,6 +574,7 @@
             font-weight: 900;
             color: #e11d48;
             letter-spacing: -0.5px;
+            white-space: nowrap;
         }
 
         .price-consumer {
@@ -794,7 +806,7 @@
             color: #ffffff;
         }
 
-        /* 전체 방송 상품 라인업 박스 (가운데 상품 패널 하단) */
+        /* 전체 방송 상품 라인업 박스 (가운데 상품 패널 하단 — 1개씩 노출) */
         .product-lineup-section {
             background: #090d16;
             border: 1px solid rgba(59, 130, 246, 0.3);
@@ -803,14 +815,13 @@
             display: flex;
             flex-direction: column;
             gap: 8px;
-            flex: 1;
-            min-height: 0;
+            flex: 0 0 auto;
             overflow: hidden;
         }
 
         @media (max-width: 960px) {
             .product-lineup-section {
-                min-height: 240px;
+                min-height: 0;
             }
         }
 
@@ -835,8 +846,11 @@
             flex-direction: column;
             gap: 7px;
             overflow-y: auto;
-            flex: 1;
+            flex: 0 0 auto;
+            height: calc(88px * var(--prompter-scale));
+            max-height: calc(88px * var(--prompter-scale));
             min-height: 0;
+            scroll-snap-type: y proximity;
         }
 
         .lineup-item {
@@ -850,6 +864,10 @@
             gap: 10px;
             cursor: pointer;
             transition: all 0.15s;
+            flex-shrink: 0;
+            min-height: calc(82px * var(--prompter-scale));
+            box-sizing: border-box;
+            scroll-snap-align: start;
         }
 
         .lineup-item:hover {
@@ -1308,30 +1326,31 @@
 
         <!-- 📦 2열 (중앙): 카메라 화면과 동일 크기 상시 상품 정보 · 전체 상품 라인업 -->
         <div class="host-product-panel" id="hostProductPanel">
-            <!-- 📌 현재 소개 상품 대형 상세 카드 -->
+            <!-- 📌 현재 소개 상품 대형 상세 카드 (1단: 대형 이미지 / 2단: 총 잔여부터 상품 상세) -->
             <section class="current-product-box" id="productBox">
-                <div class="product-header-top">
-                    <img id="prodImg" class="product-thumb-img" src="" alt="상품 이미지" onerror="this.style.display='none'" />
-                    <div class="product-header-info">
-                        <div class="product-tag-row">
-                            <span class="product-num-badge" id="prodNum">-</span>
-                            <span class="stock-highlight" id="prodStock" style="display:none;">-</span>
-                        </div>
-                        <div class="product-main-name" id="prodName">방송 대기 중 (소개 상품 미지정)</div>
-                        <div class="price-row">
-                            <span class="price-main" id="prodPrice">-</span>
-                            <span class="price-consumer" id="prodConsPrice" style="display:none;">-</span>
-                            <span class="discount-badge" id="prodDiscount" style="display:none;">0% OFF</span>
-                        </div>
-                    </div>
+                <div class="product-top-bar">
+                    <span class="product-num-badge" id="prodNum">-</span>
+                </div>
+                <div class="product-image-stage" id="prodImgWrap">
+                    <img id="prodImg" class="product-thumb-img" src="" alt="상품 이미지" onerror="this.style.display='none'; if(this.parentElement) this.parentElement.style.display='none';" />
                 </div>
 
-                <!-- 옵션별 실시간 잔여 재고 그리드 (전체 폭) -->
-                <div class="prod-options-grid" id="prodOptionsList"></div>
+                <div class="product-detail-tier">
+                    <span class="stock-highlight" id="prodStock" style="display:none;">-</span>
+                    <div class="product-main-name" id="prodName">방송 대기 중 (소개 상품 미지정)</div>
+                    <div class="price-row">
+                        <span class="price-main" id="prodPrice">-</span>
+                        <span class="price-consumer" id="prodConsPrice" style="display:none;">-</span>
+                        <span class="discount-badge" id="prodDiscount" style="display:none;">0% OFF</span>
+                    </div>
 
-                <!-- 핵심 소구점 / 방송 멘트 포인트 (사양이 있을 때만 표시) -->
-                <div class="product-specs-box" id="prodSpecs">
-                    💡 관제탑 또는 아래 상품 목록에서 소개할 상품을 선택해 주세요.
+                    <!-- 옵션별 실시간 잔여 재고 그리드 (전체 폭) -->
+                    <div class="prod-options-grid" id="prodOptionsList"></div>
+
+                    <!-- 핵심 소구점 / 방송 멘트 포인트 (사양이 있을 때만 표시) -->
+                    <div class="product-specs-box" id="prodSpecs">
+                        💡 관제탑 또는 아래 상품 목록에서 소개할 상품을 선택해 주세요.
+                    </div>
                 </div>
             </section>
 
@@ -1339,7 +1358,7 @@
             <section class="product-lineup-section" id="hostProductLineupSection">
                 <div class="lineup-header">
                     <span class="lineup-title">📦 전체 방송 제품 라인업 <span id="allProdsCount" style="color:#64748b; font-size:0.8rem;">(0개)</span></span>
-                    <span style="font-size:0.72rem; color:#64748b;">클릭 시 핀 전환</span>
+                    <span style="font-size:0.72rem; color:#64748b;">스크롤 · 클릭 시 핀 전환</span>
                 </div>
                 <div class="lineup-list" id="hostAllProductsList">
                     <div style="color:#64748b; font-size:0.85rem; text-align:center; padding:12px;">
@@ -2658,12 +2677,14 @@
         // 4. 소개 상품 상세 및 옵션 재고 렌더링
         function renderProduct(p) {
             const imgElem = document.getElementById('prodImg');
+            const imgWrap = document.getElementById('prodImgWrap');
             const discElem = document.getElementById('prodDiscount');
             const optsElem = document.getElementById('prodOptionsList');
 
             if (!p) {
                 currentPinnedProductNum = null;
                 if (imgElem) imgElem.style.display = 'none';
+                if (imgWrap) imgWrap.style.display = 'none';
                 document.getElementById('prodNum').innerText = '-';
                 document.getElementById('prodName').innerText = '방송 대기 중 (소개 상품 미지정)';
                 document.getElementById('prodPrice').innerText = '-';
@@ -2687,8 +2708,10 @@
                         imgElem.src = p.image_url;
                     }
                     imgElem.style.display = 'block';
+                    if (imgWrap) imgWrap.style.display = 'flex';
                 } else {
                     imgElem.style.display = 'none';
+                    if (imgWrap) imgWrap.style.display = 'none';
                 }
             }
 
