@@ -35,7 +35,7 @@ if sys.platform.startswith("win"):
         pass
 
 from datetime import timedelta
-from flask import Flask, request, jsonify, render_template, send_file, Response, session, redirect, url_for, g, has_request_context
+from flask import Flask, request, jsonify, render_template, send_file, send_from_directory, Response, session, redirect, url_for, g, has_request_context
 from flask_cors import CORS
 from dotenv import load_dotenv
 try:
@@ -2192,6 +2192,13 @@ def index():
         studio_user=cur_u,
         mall_public_url=resolve_mall_public_url(),
     )
+
+
+@app.route('/static/css/astryx_mall.css', methods=['GET'])
+def serve_astryx_mall_css():
+    """도메인 1 공개 홍보 페이지 및 통합 UI에서 shopping_mall/static/css/astryx_mall.css SSOT를 직접 서빙합니다."""
+    css_dir = os.path.join(app.root_path, 'shopping_mall', 'static', 'css')
+    return send_from_directory(css_dir, 'astryx_mall.css', mimetype='text/css')
 
 
 @app.route('/portal', methods=['GET'])
