@@ -158,6 +158,72 @@ def test_promo_landing_hub_states_and_no_legacy_links(isolated_env):
     assert "/hub-shop/mall" not in html_susp
 
 
+def test_promo_landing_mobile_shell_and_no_dummy_alerts(isolated_env):
+    client = live_commerce_server.app.test_client()
+
+    # 1) 비로그인 상태 모바일 셸(.lb-mobile-shell) 검증
+    r_anon = client.get("/")
+    assert r_anon.status_code == 200
+    html_anon = r_anon.get_data(as_text=True)
+    assert 'class="ax-promo-desktop-shell"' in html_anon
+    assert 'class="lb-mobile-shell"' in html_anon
+    assert "alert(" not in html_anon
+
+    mobile_anon = html_anon.split('class="lb-mobile-shell"', 1)[1]
+    for expected in (
+        "쉬운 라이브 쇼핑 시작하기",
+        "1. 3곳 동시 방송",
+        "2. 스마트폰 2대 연결",
+        "3. AI 댓글 주문 정리",
+        "4. 쇼핑몰 즉시 구매",
+        "1. 가입 신청 및 승인",
+        "2. 판매 상품·옵션 등록",
+        "3. QR 카메라 연결 후 방송 시작",
+        "별도의 방송 장비나 프로그램이 필요한가요?",
+        "가입하면 바로 방송을 시작할 수 있나요?",
+        "내 가게 상품과 고객 정보가 다른 곳과 섞이지 않나요?",
+        "/auth/register",
+        "/auth/login",
+        "https://shop.hq-example.com",
+    ):
+        assert expected in mobile_anon, f"Missing in mobile shell: {expected}"
+
+    # 2) APPROVED 회원 로그인 시 모바일 셸에 /<slug>/obs, /<slug>/mall, /auth/logout 노출
+    reg = database.create_studio_user(
+        username="mobileseller",
+        email="mobileseller@example.com",
+        password="SellerPass123!",
+        display_name="모바일셀러",
+        phone="010-3333-4444",
+        tenant_slug="mobile-shop",
+        require_slug=True,
+    )
+    assert reg.get("ok"), reg
+    prov = tenant_provisioning.approve_and_provision_user(
+        reg["user_id"], actor_id="e2e_platform_admin", base_dir=isolated_env
+    )
+    assert prov.get("ok"), prov
+
+    r_login = _login_studio_user(client, "mobileseller")
+    assert r_login.status_code == 200
+    r_approved = client.get("/")
+    assert r_approved.status_code == 200
+    mobile_approved = r_approved.get_data(as_text=True).split('class="lb-mobile-shell"', 1)[1]
+    assert "/mobile-shop/obs" in mobile_approved
+    assert "/mobile-shop/mall" in mobile_approved
+    assert "/auth/logout" in mobile_approved
+
+    # 3) ADMIN 로그인 시 모바일 메뉴 바텀시트에 /admin 및 /auth/logout 노출
+    admin_client = live_commerce_server.app.test_client()
+    r_admin_login = _login_studio_user(admin_client, "e2e_platform_admin", password="AdminPassword123!")
+    assert r_admin_login.status_code == 200
+    r_admin_home = admin_client.get("/")
+    assert r_admin_home.status_code == 200
+    mobile_admin = r_admin_home.get_data(as_text=True).split('class="lb-mobile-shell"', 1)[1]
+    assert 'href="/admin"' in mobile_admin
+    assert "/auth/logout" in mobile_admin
+
+
 def test_deprecated_routes_and_legacy_root_webhook_gone(isolated_env):
     client = live_commerce_server.app.test_client()
 

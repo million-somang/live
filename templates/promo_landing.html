@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/static/css/astryx_mall.css?v=20261214">
 </head>
 <body class="ax-promo-page">
+    <div class="ax-promo-desktop-shell">
     <a href="#main-content" class="ax-promo-skip-link">본문 바로가기</a>
 
     <header class="ax-header ax-promo-header">
@@ -762,6 +763,307 @@
             </div>
         </div>
     </footer>
+    </div><!-- /.ax-promo-desktop-shell -->
+
+    <!-- Mobile-Only Promo Shell (<= 767px) -->
+    <div class="lb-mobile-shell">
+        <header class="lb-m-header">
+            <a href="/" class="lb-m-logo">
+                <span class="lb-m-logo-mark">LB</span>
+                <span>Live <span class="lb-m-logo-accent">Bridge</span></span>
+            </a>
+            <div class="lb-m-hdr-actions">
+                {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
+                <a href="/{{ studio_user.tenant_slug }}/obs" class="lb-m-hdr-cta">내 방송실</a>
+                {% elif studio_user %}
+                <a href="/auth/pending" class="lb-m-hdr-cta">상태 확인</a>
+                {% else %}
+                <a href="/auth/register" class="lb-m-hdr-cta">가입 신청</a>
+                {% endif %}
+                <button type="button" id="lbMobileMenuBtn" class="lb-m-menu-btn" aria-expanded="false" aria-controls="lbMobileSheet" aria-label="전체 메뉴 열기">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="4" y1="6" x2="20" y2="6" />
+                        <line x1="4" y1="12" x2="20" y2="12" />
+                        <line x1="4" y1="18" x2="20" y2="18" />
+                    </svg>
+                </button>
+            </div>
+        </header>
+
+        <section class="lb-m-hero" aria-label="모바일 서비스 소개">
+            <span class="lb-m-eyebrow">쉬운 라이브 쇼핑 시작하기</span>
+            <h2 class="lb-m-hero-title">스마트폰과 컴퓨터만 있으면 끝, 3곳 동시 방송부터 전용 쇼핑몰까지</h2>
+            <p class="lb-m-hero-sub">
+                복잡한 장비나 프로그램 설치 없이 웹 브라우저만으로 유튜브·틱톡·인스타에 동시 방송하고, 시청자가 바로 구매할 수 있는 내 가게 전용 쇼핑몰까지 함께 운영하세요.
+            </p>
+
+            <div class="lb-m-mockup" aria-hidden="true">
+                <div class="lb-m-mockup-top">
+                    <span class="lb-m-live-pill">
+                        <span class="lb-m-live-dot"></span>
+                        유튜브 · 틱톡 · 인스타 동시 송출
+                    </span>
+                    <span class="lb-m-sync-pill">실시간 연동</span>
+                </div>
+                <div class="lb-m-mockup-stage">
+                    <div class="lb-m-stage-row">
+                        <span>스마트폰 2대 무선 연결</span>
+                        <span>화면 전환 자동</span>
+                    </div>
+                    <div class="lb-m-stage-comment">
+                        <span>"1번 블랙 M 사이즈 하나 주문할게요!"</span>
+                        <span class="lb-m-ai-tag">AI 주문 인식</span>
+                    </div>
+                </div>
+                <div class="lb-m-mockup-shop">
+                    <div class="lb-m-shop-meta">
+                        <div class="lb-m-shop-name">내 가게 전용 쇼핑몰</div>
+                        <div class="lb-m-shop-sub">회원가입 없이 방송 보며 바로 결제</div>
+                    </div>
+                    <span class="lb-m-shop-badge">즉시 구매</span>
+                </div>
+            </div>
+
+            <div class="lb-m-cta-stack">
+                {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
+                <a href="/{{ studio_user.tenant_slug }}/obs" class="lb-m-btn lb-m-btn-primary">내 방송실 열기</a>
+                <a href="/{{ studio_user.tenant_slug }}/mall" class="lb-m-btn lb-m-btn-outline">내 쇼핑몰</a>
+                {% elif studio_user %}
+                <a href="/auth/pending" class="lb-m-btn lb-m-btn-primary">상태 확인</a>
+                {% else %}
+                <a href="/auth/register" class="lb-m-btn lb-m-btn-primary">가입 신청</a>
+                {% endif %}
+            </div>
+        </section>
+
+        <section id="lb-m-features" class="lb-m-section" aria-label="핵심 기능 4가지">
+            <div class="lb-m-sec-head">
+                <span class="lb-m-sec-kicker">핵심 기능 4가지</span>
+                <h3 class="lb-m-sec-title">방송부터 주문 정리까지 한 번에</h3>
+            </div>
+
+            <div class="lb-m-tabs" role="tablist" aria-label="핵심 기능 선택">
+                <button type="button" class="lb-m-tab is-active" role="tab" aria-selected="true" data-lb-tab="0">1. 3곳 동시 방송</button>
+                <button type="button" class="lb-m-tab" role="tab" aria-selected="false" data-lb-tab="1">2. 스마트폰 2대 연결</button>
+                <button type="button" class="lb-m-tab" role="tab" aria-selected="false" data-lb-tab="2">3. AI 댓글 주문 정리</button>
+                <button type="button" class="lb-m-tab" role="tab" aria-selected="false" data-lb-tab="3">4. 쇼핑몰 즉시 구매</button>
+            </div>
+
+            <div id="lbMobileSlider" class="lb-m-slider">
+                <article class="lb-m-slide" data-lb-slide="0">
+                    <span class="lb-m-slide-num">기능 01</span>
+                    <h4 class="lb-m-slide-title">1. 3곳 동시 방송</h4>
+                    <p class="lb-m-slide-desc">유튜브, 틱톡, 인스타그램 라이브를 한 화면에서 동시에 송출합니다. 별도 인코더 프로그램 없이 웹 브라우저에서 바로 시작할 수 있어요.</p>
+                </article>
+                <article class="lb-m-slide" data-lb-slide="1">
+                    <span class="lb-m-slide-num">기능 02</span>
+                    <h4 class="lb-m-slide-title">2. 스마트폰 2대 연결</h4>
+                    <p class="lb-m-slide-desc">QR 코드만 스캔하면 스마트폰 2대를 무선 카메라로 연결해 정면·상품 클로즈업 화면을 손쉽게 전환할 수 있습니다.</p>
+                </article>
+                <article class="lb-m-slide" data-lb-slide="2">
+                    <span class="lb-m-slide-num">기능 03</span>
+                    <h4 class="lb-m-slide-title">3. AI 댓글 주문 정리</h4>
+                    <p class="lb-m-slide-desc">방송 중 쏟아지는 시청자 댓글에서 상품 번호와 옵션, 수량을 AI가 실시간으로 읽어 주문 내역을 깔끔하게 정리합니다.</p>
+                </article>
+                <article class="lb-m-slide" data-lb-slide="3">
+                    <span class="lb-m-slide-num">기능 04</span>
+                    <h4 class="lb-m-slide-title">4. 쇼핑몰 즉시 구매</h4>
+                    <p class="lb-m-slide-desc">시청자가 복잡한 회원가입 없이도 방송 중 연결된 내 가게 전용 쇼핑몰에서 바로 상품을 고르고 결제할 수 있습니다.</p>
+                </article>
+            </div>
+        </section>
+
+        <section id="lb-m-timeline" class="lb-m-section" aria-label="시작 프로세스 3단계">
+            <div class="lb-m-sec-head">
+                <span class="lb-m-sec-kicker">시작 프로세스</span>
+                <h3 class="lb-m-sec-title">딱 3단계면 방송 준비 끝</h3>
+            </div>
+
+            <div class="lb-m-timeline">
+                <div class="lb-m-step">
+                    <span class="lb-m-step-num">1</span>
+                    <div>
+                        <h4 class="lb-m-step-title">1. 가입 신청 및 승인</h4>
+                        <p class="lb-m-step-desc">기본 정보와 사용할 가게 주소를 입력해 가입 신청을 완료하면 관리자 승인 후 내 공간이 열립니다.</p>
+                    </div>
+                </div>
+                <div class="lb-m-step">
+                    <span class="lb-m-step-num">2</span>
+                    <div>
+                        <h4 class="lb-m-step-title">2. 판매 상품·옵션 등록</h4>
+                        <p class="lb-m-step-desc">나만의 쇼핑몰과 방송실에 오늘 판매할 상품, 가격, 색상·사이즈 옵션을 미리 등록합니다.</p>
+                    </div>
+                </div>
+                <div class="lb-m-step">
+                    <span class="lb-m-step-num">3</span>
+                    <div>
+                        <h4 class="lb-m-step-title">3. QR 카메라 연결 후 방송 시작</h4>
+                        <p class="lb-m-step-desc">스마트폰으로 QR 코드를 찍어 카메라를 연결하고 3곳 동시 라이브 방송을 바로 시작하세요.</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section id="lb-m-faq" class="lb-m-section" aria-label="자주 묻는 질문">
+            <div class="lb-m-sec-head">
+                <span class="lb-m-sec-kicker">자주 묻는 질문</span>
+                <h3 class="lb-m-sec-title">궁금한 점을 빠르게 확인하세요</h3>
+            </div>
+
+            <div class="lb-m-faq-list">
+                <div class="lb-m-faq-item">
+                    <button type="button" class="lb-m-faq-btn" data-lb-faq-btn aria-expanded="false" aria-controls="lbFaqPanel1">
+                        <span>별도의 방송 장비나 프로그램이 필요한가요?</span>
+                        <svg class="lb-m-faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="m6 9 6 6 6-6" />
+                        </svg>
+                    </button>
+                    <div id="lbFaqPanel1" class="lb-m-faq-panel" hidden>
+                        아니요. 인터넷이 연결된 컴퓨터와 스마트폰만 있으면 복잡한 케이블이나 별도 프로그램 설치 없이 웹 브라우저에서 바로 방송할 수 있습니다.
+                    </div>
+                </div>
+
+                <div class="lb-m-faq-item">
+                    <button type="button" class="lb-m-faq-btn" data-lb-faq-btn aria-expanded="false" aria-controls="lbFaqPanel2">
+                        <span>가입하면 바로 방송을 시작할 수 있나요?</span>
+                        <svg class="lb-m-faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="m6 9 6 6 6-6" />
+                        </svg>
+                    </button>
+                    <div id="lbFaqPanel2" class="lb-m-faq-panel" hidden>
+                        가입 신청 시 초대코드를 입력하거나 관리자 승인이 완료되면, 회원님만의 전용 방송실과 쇼핑몰이 자동으로 생성되어 즉시 방송하실 수 있습니다.
+                    </div>
+                </div>
+
+                <div class="lb-m-faq-item">
+                    <button type="button" class="lb-m-faq-btn" data-lb-faq-btn aria-expanded="false" aria-controls="lbFaqPanel3">
+                        <span>내 가게 상품과 고객 정보가 다른 곳과 섞이지 않나요?</span>
+                        <svg class="lb-m-faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="m6 9 6 6 6-6" />
+                        </svg>
+                    </button>
+                    <div id="lbFaqPanel3" class="lb-m-faq-panel" hidden>
+                        네, 절대 섞이지 않습니다. 승인된 회원마다 독립된 방송실과 쇼핑몰 공간이 완전히 분리되어 상품·주문·고객 정보가 안전하게 따로 관리됩니다.
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="lb-m-final-cta" aria-label="시작하기">
+            <h3 class="lb-m-final-title">지금 바로 내 가게 라이브 쇼핑을 시작해 보세요</h3>
+            <p class="lb-m-final-sub">가입 신청부터 전용 쇼핑몰 개설까지 몇 분이면 충분합니다.</p>
+            <div class="lb-m-cta-stack">
+                {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
+                <a href="/{{ studio_user.tenant_slug }}/obs" class="lb-m-btn lb-m-btn-light">내 방송실 열기</a>
+                <a href="/{{ studio_user.tenant_slug }}/mall" class="lb-m-btn lb-m-btn-ghost-dark">내 쇼핑몰</a>
+                {% elif studio_user %}
+                <a href="/auth/pending" class="lb-m-btn lb-m-btn-light">상태 확인</a>
+                {% else %}
+                <a href="/auth/register" class="lb-m-btn lb-m-btn-light">가입 신청</a>
+                <a href="/auth/login" class="lb-m-btn lb-m-btn-ghost-dark">로그인</a>
+                {% endif %}
+                <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer" class="lb-m-btn lb-m-btn-ghost-dark">쇼핑몰 구경하기</a>
+            </div>
+        </section>
+
+        <footer class="lb-m-footer">
+            <div><strong>Live Bridge</strong> · © 2026 Live Bridge.</div>
+            <div class="lb-m-footer-links">
+                <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer">쇼핑몰 구경하기</a>
+                {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
+                <a href="/{{ studio_user.tenant_slug }}/obs">내 방송실</a>
+                <a href="/{{ studio_user.tenant_slug }}/mall">내 쇼핑몰</a>
+                {% elif studio_user %}
+                <a href="/auth/pending">상태 확인</a>
+                {% else %}
+                <a href="/auth/register">가입 신청</a>
+                <a href="/auth/login">로그인</a>
+                {% endif %}
+                {% if studio_user and studio_user.role == 'ADMIN' %}
+                <a href="/admin">관리자 페이지</a>
+                {% else %}
+                <a href="/admin/login">관리자</a>
+                {% endif %}
+                {% if studio_user %}
+                <a href="/auth/logout">로그아웃</a>
+                {% endif %}
+            </div>
+        </footer>
+
+        <div id="lbMobileBackdrop" class="lb-mobile-backdrop" aria-hidden="true"></div>
+        <div id="lbMobileSheet" class="lb-mobile-sheet" role="dialog" aria-modal="true" aria-labelledby="lbMobileSheetTitle" aria-hidden="true">
+            <div class="lb-mobile-sheet-handle" aria-hidden="true"></div>
+            <div class="lb-mobile-sheet-head">
+                <span id="lbMobileSheetTitle" class="lb-mobile-sheet-title">전체 메뉴</span>
+                <button type="button" id="lbMobileSheetClose" class="lb-mobile-sheet-close" aria-label="메뉴 닫기">✕</button>
+            </div>
+            {% if studio_user %}
+            <div class="lb-mobile-sheet-user">
+                <span>{{ studio_user.display_name }}</span>
+                <span class="lb-mobile-sheet-status">{{ studio_user.status }}</span>
+            </div>
+            {% endif %}
+            <nav class="lb-mobile-sheet-list" aria-label="모바일 전체 메뉴">
+                <a href="#lb-m-features" class="lb-mobile-sheet-link" data-lb-sheet-link>
+                    <span>핵심 기능 4가지</span>
+                    <span>›</span>
+                </a>
+                <a href="#lb-m-timeline" class="lb-mobile-sheet-link" data-lb-sheet-link>
+                    <span>시작 프로세스 3단계</span>
+                    <span>›</span>
+                </a>
+                <a href="#lb-m-faq" class="lb-mobile-sheet-link" data-lb-sheet-link>
+                    <span>자주 묻는 질문</span>
+                    <span>›</span>
+                </a>
+                <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer" class="lb-mobile-sheet-link" data-lb-sheet-link>
+                    <span>쇼핑몰 구경하기</span>
+                    <span>↗</span>
+                </a>
+                {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
+                <a href="/{{ studio_user.tenant_slug }}/obs" class="lb-mobile-sheet-link is-primary" data-lb-sheet-link>
+                    <span>내 방송실 열기</span>
+                    <span>›</span>
+                </a>
+                <a href="/{{ studio_user.tenant_slug }}/mall" class="lb-mobile-sheet-link" data-lb-sheet-link>
+                    <span>내 쇼핑몰</span>
+                    <span>›</span>
+                </a>
+                {% elif studio_user %}
+                <a href="/auth/pending" class="lb-mobile-sheet-link is-primary" data-lb-sheet-link>
+                    <span>상태 확인</span>
+                    <span>›</span>
+                </a>
+                {% else %}
+                <a href="/auth/register" class="lb-mobile-sheet-link is-primary" data-lb-sheet-link>
+                    <span>가입 신청</span>
+                    <span>›</span>
+                </a>
+                <a href="/auth/login" class="lb-mobile-sheet-link" data-lb-sheet-link>
+                    <span>로그인</span>
+                    <span>›</span>
+                </a>
+                {% endif %}
+                {% if studio_user and studio_user.role == 'ADMIN' %}
+                <a href="/admin" class="lb-mobile-sheet-link" data-lb-sheet-link>
+                    <span>관리자 페이지</span>
+                    <span>›</span>
+                </a>
+                {% endif %}
+                {% if studio_user %}
+                <a href="/auth/logout" class="lb-mobile-sheet-link" data-lb-sheet-link>
+                    <span>로그아웃</span>
+                    <span>›</span>
+                </a>
+                {% else %}
+                <a href="/admin/login" class="lb-mobile-sheet-link" data-lb-sheet-link>
+                    <span>관리자 로그인</span>
+                    <span>›</span>
+                </a>
+                {% endif %}
+            </nav>
+        </div>
+    </div>
 
     <script>
         (function () {
@@ -881,6 +1183,110 @@
                     }
                     if (panel) {
                         panel.classList.toggle('ax-is-hidden', !nextOpen);
+                    }
+                });
+            });
+
+            // 4. Mobile Shell: Bottom Sheet Menu
+            var lbMenuBtn = document.getElementById('lbMobileMenuBtn');
+            var lbSheet = document.getElementById('lbMobileSheet');
+            var lbBackdrop = document.getElementById('lbMobileBackdrop');
+            var lbCloseBtn = document.getElementById('lbMobileSheetClose');
+
+            function setLbSheetOpen(isOpen) {
+                if (!lbSheet || !lbBackdrop || !lbMenuBtn) return;
+                lbSheet.classList.toggle('is-open', isOpen);
+                lbBackdrop.classList.toggle('is-open', isOpen);
+                lbSheet.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
+                lbMenuBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+            }
+
+            if (lbMenuBtn && lbSheet && lbBackdrop) {
+                lbMenuBtn.addEventListener('click', function () {
+                    setLbSheetOpen(true);
+                });
+                if (lbCloseBtn) {
+                    lbCloseBtn.addEventListener('click', function () {
+                        setLbSheetOpen(false);
+                    });
+                }
+                lbBackdrop.addEventListener('click', function () {
+                    setLbSheetOpen(false);
+                });
+                lbSheet.querySelectorAll('[data-lb-sheet-link]').forEach(function (link) {
+                    link.addEventListener('click', function () {
+                        setLbSheetOpen(false);
+                    });
+                });
+                document.addEventListener('keydown', function (ev) {
+                    if (ev.key === 'Escape' && lbSheet.classList.contains('is-open')) {
+                        setLbSheetOpen(false);
+                        lbMenuBtn.focus();
+                    }
+                });
+            }
+
+            // 5. Mobile Shell: Pill Tabs <-> Horizontal Slider Sync
+            var lbTabs = Array.prototype.slice.call(document.querySelectorAll('[data-lb-tab]'));
+            var lbSlider = document.getElementById('lbMobileSlider');
+            var lbSlides = Array.prototype.slice.call(document.querySelectorAll('[data-lb-slide]'));
+
+            function setActiveLbTab(indexStr) {
+                lbTabs.forEach(function (tab) {
+                    var active = tab.getAttribute('data-lb-tab') === String(indexStr);
+                    tab.classList.toggle('is-active', active);
+                    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+                });
+            }
+
+            if (lbTabs.length && lbSlider && lbSlides.length) {
+                lbTabs.forEach(function (tab) {
+                    tab.addEventListener('click', function () {
+                        var idx = tab.getAttribute('data-lb-tab');
+                        setActiveLbTab(idx);
+                        var targetSlide = lbSlides[Number(idx)];
+                        if (targetSlide) {
+                            lbSlider.scrollTo({
+                                left: targetSlide.offsetLeft - lbSlider.offsetLeft,
+                                behavior: 'smooth'
+                            });
+                        }
+                    });
+                });
+
+                var sliderScrollTimer = null;
+                lbSlider.addEventListener('scroll', function () {
+                    if (sliderScrollTimer) window.clearTimeout(sliderScrollTimer);
+                    sliderScrollTimer = window.setTimeout(function () {
+                        var sliderLeft = lbSlider.scrollLeft + lbSlider.offsetLeft;
+                        var bestIdx = 0;
+                        var bestDist = Infinity;
+                        lbSlides.forEach(function (slide, idx) {
+                            var dist = Math.abs(slide.offsetLeft - sliderLeft);
+                            if (dist < bestDist) {
+                                bestDist = dist;
+                                bestIdx = idx;
+                            }
+                        });
+                        setActiveLbTab(String(bestIdx));
+                    }, 60);
+                }, { passive: true });
+            }
+
+            // 6. Mobile Shell: FAQ Accordion
+            var lbFaqBtns = Array.prototype.slice.call(document.querySelectorAll('[data-lb-faq-btn]'));
+            lbFaqBtns.forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    var panelId = btn.getAttribute('aria-controls');
+                    var panel = panelId ? document.getElementById(panelId) : null;
+                    var item = btn.closest('.lb-m-faq-item');
+                    var nextOpen = btn.getAttribute('aria-expanded') !== 'true';
+                    btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+                    if (item) {
+                        item.classList.toggle('is-open', nextOpen);
+                    }
+                    if (panel) {
+                        panel.hidden = !nextOpen;
                     }
                 });
             });

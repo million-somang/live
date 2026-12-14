@@ -746,77 +746,51 @@ def test_promo_playwright_responsive_interactions_and_screenshots(
             # Layout, overflow, internal vertical scroll & control geometry checks
             _assert_layout_and_controls(page, vp_label, is_mobile=is_mobile)
 
-            # Interactive Feature Explorer tabs (#obs-guide)
-            tab_buttons = page.locator("#obs-guide .ax-tab-btn")
-            tab_count = tab_buttons.count()
-            assert tab_count == 4, f"[{vp_label}] Expected 4 .ax-tab-btn tabs, got {tab_count}"
-            tabpanel = page.locator('#obs-guide [role="tabpanel"]:not(.ax-is-hidden)')
-            assert tabpanel.is_visible()
+            # Interactive Feature Explorer & FAQ & Navigation checks
+            if is_mobile:
+                assert not page.locator(".ax-promo-desktop-shell").is_visible(), (
+                    f"[{vp_label}] .ax-promo-desktop-shell must be hidden at <= 767px"
+                )
+                assert page.locator(".lb-mobile-shell").is_visible(), (
+                    f"[{vp_label}] .lb-mobile-shell must be visible at <= 767px"
+                )
 
-            seen_stage_texts: list[str] = []
-            for idx in range(tab_count):
-                btn = tab_buttons.nth(idx)
-                btn.scroll_into_view_if_needed()
-                btn.click()
-                assert btn.get_attribute("aria-selected") == "true"
-                stage_text = tabpanel.inner_text().strip()
-                assert stage_text, f"[{vp_label}] Empty tabpanel text on tab {idx}"
-                seen_stage_texts.append(stage_text)
-                selected_cards = page.locator("#obs-guide .ax-promo-feature-card.is-selected")
-                assert selected_cards.count() == 1
-            assert len(set(seen_stage_texts)) == 4, (
-                f"[{vp_label}] Expected 4 distinct tabpanel contents, got {seen_stage_texts}"
-            )
+                # Mobile pill tabs <-> horizontal slider
+                lb_tabs = page.locator("#lb-m-features .lb-m-tab")
+                assert lb_tabs.count() == 4, f"[{vp_label}] Expected 4 .lb-m-tab tabs"
+                for idx in range(4):
+                    tab = lb_tabs.nth(idx)
+                    tab.scroll_into_view_if_needed()
+                    tab.click()
+                    assert tab.get_attribute("aria-selected") == "true"
 
-            # Clicking a summary card also switches the active tab
-            second_card = page.locator("#obs-guide .ax-promo-feature-card").nth(1)
-            second_card.scroll_into_view_if_needed()
-            second_card.click()
-            assert tab_buttons.nth(1).get_attribute("aria-selected") == "true"
-
-            # FAQ accordion toggles
-            faq_triggers = page.locator(".ax-promo-faq-trigger")
-            faq_count = faq_triggers.count()
-            assert faq_count == 4, f"[{vp_label}] Expected 4 FAQ items, got {faq_count}"
-            for idx in range(faq_count):
-                trig = faq_triggers.nth(idx)
-                panel_id = trig.get_attribute("aria-controls")
-                assert panel_id, f"[{vp_label}] FAQ trigger {idx} missing aria-controls"
-                panel = page.locator(f"#{panel_id}")
-                initial_expanded = trig.get_attribute("aria-expanded")
-                trig.scroll_into_view_if_needed()
-                trig.click()
-                toggled_expanded = trig.get_attribute("aria-expanded")
-                assert toggled_expanded != initial_expanded
-                if toggled_expanded == "true":
-                    assert panel.is_visible()
-                    assert panel.inner_text().strip()
-                    trig.click()
-                    assert trig.get_attribute("aria-expanded") == "false"
-                    assert not panel.is_visible()
-                else:
-                    assert not panel.is_visible()
+                # Mobile FAQ accordion (3 items)
+                lb_faqs = page.locator(".lb-m-faq-btn")
+                assert lb_faqs.count() == 3, f"[{vp_label}] Expected 3 .lb-m-faq-btn items"
+                for idx in range(3):
+                    trig = lb_faqs.nth(idx)
+                    panel_id = trig.get_attribute("aria-controls")
+                    assert panel_id
+                    panel = page.locator(f"#{panel_id}")
+                    trig.scroll_into_view_if_needed()
                     trig.click()
                     assert trig.get_attribute("aria-expanded") == "true"
                     assert panel.is_visible()
+                    trig.click()
+                    assert trig.get_attribute("aria-expanded") == "false"
+                    assert not panel.is_visible()
 
-            # Mobile drawer behavior vs Desktop nav visibility
-            desktop_nav = page.locator(".ax-promo-header .ax-nav")
-            mobile_btn = page.locator("#promoMobileMenuBtn")
-            mobile_drawer = page.locator("#promoMobileDrawer")
-            if is_mobile:
-                assert not desktop_nav.is_visible()
-                assert mobile_btn.is_visible()
-                assert mobile_btn.get_attribute("aria-expanded") == "false"
-                assert not mobile_drawer.is_visible()
+                # Mobile bottom sheet menu
+                lb_menu_btn = page.locator("#lbMobileMenuBtn")
+                lb_sheet = page.locator("#lbMobileSheet")
+                assert lb_menu_btn.is_visible()
+                assert lb_menu_btn.get_attribute("aria-expanded") == "false"
+                assert not lb_sheet.is_visible()
 
                 page.evaluate("window.scrollTo(0, 0)")
-                mobile_btn.click()
-                assert mobile_btn.get_attribute("aria-expanded") == "true"
-                assert mobile_drawer.is_visible()
-                _assert_layout_and_controls(
-                    page, f"{vp_label}-drawer-open", is_mobile=True, scope_selector=".ax-promo-header"
-                )
+                lb_menu_btn.click()
+                assert lb_menu_btn.get_attribute("aria-expanded") == "true"
+                assert lb_sheet.is_visible()
 
                 if (width, height) == (375, 812):
                     page.screenshot(
@@ -824,18 +798,73 @@ def test_promo_playwright_responsive_interactions_and_screenshots(
                         full_page=False,
                     )
 
-                # Close on Escape
                 page.keyboard.press("Escape")
-                assert mobile_btn.get_attribute("aria-expanded") == "false"
-                assert not mobile_drawer.is_visible()
+                assert lb_menu_btn.get_attribute("aria-expanded") == "false"
+                assert not lb_sheet.is_visible()
 
-                # Re-open and close on in-page drawer link click
-                mobile_btn.click()
-                assert mobile_drawer.is_visible()
-                mobile_drawer.locator('a[href="#obs-guide"]').first.click()
-                assert mobile_btn.get_attribute("aria-expanded") == "false"
-                assert not mobile_drawer.is_visible()
+                lb_menu_btn.click()
+                assert lb_sheet.is_visible()
+                lb_sheet.locator('a[href="#lb-m-features"]').first.click()
+                assert lb_menu_btn.get_attribute("aria-expanded") == "false"
+                assert not lb_sheet.is_visible()
             else:
+                assert not page.locator(".lb-mobile-shell").is_visible(), (
+                    f"[{vp_label}] .lb-mobile-shell must be hidden at >= 768px"
+                )
+                tab_buttons = page.locator("#obs-guide .ax-tab-btn")
+                tab_count = tab_buttons.count()
+                assert tab_count == 4, f"[{vp_label}] Expected 4 .ax-tab-btn tabs, got {tab_count}"
+                tabpanel = page.locator('#obs-guide [role="tabpanel"]:not(.ax-is-hidden)')
+                assert tabpanel.is_visible()
+
+                seen_stage_texts: list[str] = []
+                for idx in range(tab_count):
+                    btn = tab_buttons.nth(idx)
+                    btn.scroll_into_view_if_needed()
+                    btn.click()
+                    assert btn.get_attribute("aria-selected") == "true"
+                    stage_text = tabpanel.inner_text().strip()
+                    assert stage_text, f"[{vp_label}] Empty tabpanel text on tab {idx}"
+                    seen_stage_texts.append(stage_text)
+                    selected_cards = page.locator("#obs-guide .ax-promo-feature-card.is-selected")
+                    assert selected_cards.count() == 1
+                assert len(set(seen_stage_texts)) == 4, (
+                    f"[{vp_label}] Expected 4 distinct tabpanel contents, got {seen_stage_texts}"
+                )
+
+                second_card = page.locator("#obs-guide .ax-promo-feature-card").nth(1)
+                second_card.scroll_into_view_if_needed()
+                second_card.click()
+                assert tab_buttons.nth(1).get_attribute("aria-selected") == "true"
+
+                faq_triggers = page.locator(".ax-promo-faq-trigger")
+                faq_count = faq_triggers.count()
+                assert faq_count == 4, f"[{vp_label}] Expected 4 FAQ items, got {faq_count}"
+                for idx in range(faq_count):
+                    trig = faq_triggers.nth(idx)
+                    panel_id = trig.get_attribute("aria-controls")
+                    assert panel_id, f"[{vp_label}] FAQ trigger {idx} missing aria-controls"
+                    panel = page.locator(f"#{panel_id}")
+                    initial_expanded = trig.get_attribute("aria-expanded")
+                    trig.scroll_into_view_if_needed()
+                    trig.click()
+                    toggled_expanded = trig.get_attribute("aria-expanded")
+                    assert toggled_expanded != initial_expanded
+                    if toggled_expanded == "true":
+                        assert panel.is_visible()
+                        assert panel.inner_text().strip()
+                        trig.click()
+                        assert trig.get_attribute("aria-expanded") == "false"
+                        assert not panel.is_visible()
+                    else:
+                        assert not panel.is_visible()
+                        trig.click()
+                        assert trig.get_attribute("aria-expanded") == "true"
+                        assert panel.is_visible()
+
+                desktop_nav = page.locator(".ax-promo-header .ax-nav")
+                mobile_btn = page.locator("#promoMobileMenuBtn")
+                mobile_drawer = page.locator("#promoMobileDrawer")
                 assert desktop_nav.is_visible()
                 assert not mobile_btn.is_visible()
                 assert not mobile_drawer.is_visible()
@@ -977,55 +1006,104 @@ def test_promo_mobile_and_tablet_touch_targets_multi_state(
             resp = page.goto(f"{base_url}/", wait_until="load", timeout=20000)
             assert resp is not None and resp.status == 200
 
-            assert not page.locator(".ax-promo-header .ax-nav").is_visible(), (
-                f"[{vp}] Desktop .ax-nav must be hidden at <= 960px"
-            )
-            assert not page.locator(".ax-promo-header .ax-header-actions").is_visible(), (
-                f"[{vp}] Desktop .ax-header-actions must be hidden at <= 960px"
-            )
-            menu_btn = page.locator("#promoMobileMenuBtn")
-            assert menu_btn.is_visible(), f"[{vp}] #promoMobileMenuBtn must be visible at <= 960px"
+            if width <= 767:
+                assert not page.locator(".ax-promo-desktop-shell").is_visible(), (
+                    f"[{vp}] .ax-promo-desktop-shell must be hidden at <= 767px"
+                )
+                assert page.locator(".lb-mobile-shell").is_visible(), (
+                    f"[{vp}] .lb-mobile-shell must be visible at <= 767px"
+                )
+                menu_btn = page.locator("#lbMobileMenuBtn")
+                assert menu_btn.is_visible(), f"[{vp}] #lbMobileMenuBtn must be visible at <= 767px"
 
-            _assert_layout_and_controls(page, vp, is_mobile=True)
+                _assert_layout_and_controls(page, vp, is_mobile=True)
 
-            menu_btn.click()
-            drawer = page.locator("#promoMobileDrawer")
-            assert drawer.is_visible(), f"[{vp}] #promoMobileDrawer failed to open"
-            _assert_layout_and_controls(
-                page, f"{vp}-drawer-open", is_mobile=True, scope_selector=".ax-promo-header"
-            )
+                menu_btn.click()
+                sheet = page.locator("#lbMobileSheet")
+                assert sheet.is_visible(), f"[{vp}] #lbMobileSheet failed to open"
 
-            touch_audit = page.evaluate(
-                """() => {
-                    const selectors = [
-                        '.ax-promo-header .ax-util-btn',
-                        '#promoMobileMenuBtn',
-                        '#promoMobileDrawer a',
-                        '.ax-btn',
-                        '.ax-tab-btn',
-                    ];
-                    const report = {};
-                    for (const sel of selectors) {
-                        const visibleHeights = [];
-                        for (const el of document.querySelectorAll(sel)) {
-                            const cs = window.getComputedStyle(el);
-                            if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-                            if (el.offsetParent === null && cs.position !== 'fixed') continue;
-                            if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true })) continue;
-                            visibleHeights.push(el.getBoundingClientRect().height);
+                touch_audit = page.evaluate(
+                    """() => {
+                        const selectors = [
+                            '.lb-m-hdr-cta',
+                            '#lbMobileMenuBtn',
+                            '.lb-mobile-sheet-link',
+                            '.lb-m-btn',
+                            '.lb-m-tab',
+                            '.lb-m-faq-btn',
+                        ];
+                        const report = {};
+                        for (const sel of selectors) {
+                            const visibleHeights = [];
+                            for (const el of document.querySelectorAll(sel)) {
+                                const cs = window.getComputedStyle(el);
+                                if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+                                if (el.offsetParent === null && cs.position !== 'fixed') continue;
+                                if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true })) continue;
+                                visibleHeights.push(el.getBoundingClientRect().height);
+                            }
+                            report[sel] = visibleHeights;
                         }
-                        report[sel] = visibleHeights;
-                    }
-                    return report;
-                }"""
-            )
-            for sel, heights in touch_audit.items():
-                assert heights, f"[{vp}] Expected visible elements for {sel}"
-                too_small = [round(h, 2) for h in heights if h < 43.5]
-                assert not too_small, f"[{vp}] Touch target(s) < 44px for {sel}: {too_small}"
+                        return report;
+                    }"""
+                )
+                for sel, heights in touch_audit.items():
+                    assert heights, f"[{vp}] Expected visible elements for {sel}"
+                    too_small = [round(h, 2) for h in heights if h < 43.5]
+                    assert not too_small, f"[{vp}] Touch target(s) < 44px for {sel}: {too_small}"
 
-            page.keyboard.press("Escape")
-            assert not drawer.is_visible()
+                page.keyboard.press("Escape")
+                assert not sheet.is_visible()
+            else:
+                assert not page.locator(".ax-promo-header .ax-nav").is_visible(), (
+                    f"[{vp}] Desktop .ax-nav must be hidden at <= 960px"
+                )
+                assert not page.locator(".ax-promo-header .ax-header-actions").is_visible(), (
+                    f"[{vp}] Desktop .ax-header-actions must be hidden at <= 960px"
+                )
+                menu_btn = page.locator("#promoMobileMenuBtn")
+                assert menu_btn.is_visible(), f"[{vp}] #promoMobileMenuBtn must be visible at <= 960px"
+
+                _assert_layout_and_controls(page, vp, is_mobile=True)
+
+                menu_btn.click()
+                drawer = page.locator("#promoMobileDrawer")
+                assert drawer.is_visible(), f"[{vp}] #promoMobileDrawer failed to open"
+                _assert_layout_and_controls(
+                    page, f"{vp}-drawer-open", is_mobile=True, scope_selector=".ax-promo-header"
+                )
+
+                touch_audit = page.evaluate(
+                    """() => {
+                        const selectors = [
+                            '.ax-promo-header .ax-util-btn',
+                            '#promoMobileMenuBtn',
+                            '#promoMobileDrawer a',
+                            '.ax-btn',
+                            '.ax-tab-btn',
+                        ];
+                        const report = {};
+                        for (const sel of selectors) {
+                            const visibleHeights = [];
+                            for (const el of document.querySelectorAll(sel)) {
+                                const cs = window.getComputedStyle(el);
+                                if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+                                if (el.offsetParent === null && cs.position !== 'fixed') continue;
+                                if (typeof el.checkVisibility === 'function' && !el.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true })) continue;
+                                visibleHeights.push(el.getBoundingClientRect().height);
+                            }
+                            report[sel] = visibleHeights;
+                        }
+                        return report;
+                    }"""
+                )
+                for sel, heights in touch_audit.items():
+                    assert heights, f"[{vp}] Expected visible elements for {sel}"
+                    too_small = [round(h, 2) for h in heights if h < 43.5]
+                    assert not too_small, f"[{vp}] Touch target(s) < 44px for {sel}: {too_small}"
+
+                page.keyboard.press("Escape")
+                assert not drawer.is_visible()
             assert not diag["page_errors"], f"[{vp}] pageerror(s): {diag['page_errors']}"
             assert not diag["console_errors"], f"[{vp}] console_error(s): {diag['console_errors']}"
             assert not diag["http_errors"], f"[{vp}] http_error(s): {diag['http_errors']}"
