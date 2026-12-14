@@ -14,6 +14,8 @@ import json
 import uuid
 import sqlite3
 import secrets as _secrets
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from threading import RLock, Condition
 from typing import Any, Optional
@@ -27,7 +29,57 @@ HEARTBEAT_TIMEOUT_SEC = float(os.getenv("MALL_HEARTBEAT_TIMEOUT_SEC", "35"))
 SQLITE_INT64_MIN = -9223372036854775808
 SQLITE_INT64_MAX = 9223372036854775807
 mall_db_lock = RLock()
-mall_state_cond = Condition()
+_mall_db_path_ctx: ContextVar[Optional[str]] = ContextVar("mall_db_path", default=None)
+_mall_tenant_slug_ctx: ContextVar[Optional[str]] = ContextVar("mall_tenant_slug", default=None)
+
+_state_conds_lock = RLock()
+_tenant_state_conds: dict[str, Condition] = {}
+
+
+def get_state_cond(tenant_key: Optional[str] = None) -> Condition:
+    """테넌트 키('__hq__' 또는 tenant_slug)별 SSE 상태 조건변수를 반환합니다."""
+    key = str(tenant_key if tenant_key is not None else (_mall_tenant_slug_ctx.get() or "__hq__")).strip().lower() or "__hq__"
+    with _state_conds_lock:
+        cond = _tenant_state_conds.get(key)
+        if cond is None:
+            cond = Condition()
+            _tenant_state_conds[key] = cond
+        return cond
+
+
+mall_state_cond = get_state_cond("__hq__")
+
+
+def set_mall_db_path_context(db_path: Optional[str], tenant_slug: Optional[str] = None):
+    """현재 실행 컨텍스트의 쇼핑몰 DB 경로(및 선택적 tenant_slug)를 설정합니다."""
+    tok_db = _mall_db_path_ctx.set(str(db_path) if db_path else None)
+    tok_slug = _mall_tenant_slug_ctx.set(str(tenant_slug or "").strip().lower() or None) if tenant_slug is not None else None
+    return (tok_db, tok_slug)
+
+
+def reset_mall_db_path_context(token) -> None:
+    """쇼핑몰 DB 경로 컨텍스트를 이전 값으로 복원합니다."""
+    if isinstance(token, tuple):
+        tok_db, tok_slug = token
+        if tok_slug is not None:
+            _mall_tenant_slug_ctx.reset(tok_slug)
+        _mall_db_path_ctx.reset(tok_db)
+    elif token is not None:
+        _mall_db_path_ctx.reset(token)
+
+
+def get_mall_tenant_slug_context() -> str:
+    return str(_mall_tenant_slug_ctx.get() or "").strip().lower()
+
+
+@contextmanager
+def tenant_mall_db_context(db_path: Optional[str], tenant_slug: Optional[str] = None):
+    """특정 테넌트의 쇼핑몰 DB 경로 컨텍스트를 안전하게 바인딩합니다."""
+    tok = set_mall_db_path_context(db_path, tenant_slug=tenant_slug)
+    try:
+        yield
+    finally:
+        reset_mall_db_path_context(tok)
 
 
 def parse_strict_int64(
@@ -248,18 +300,21 @@ def bump_state_version(bump_catalog=False):
             conn.commit()
         finally:
             conn.close()
-    with mall_state_cond:
-        mall_state_cond.notify_all()
+    cond = get_state_cond()
+    with cond:
+        cond.notify_all()
     return next_v
 
 
 def get_db_path() -> str:
-    """현재 활성 쇼핑몰 SQLite DB 파일 경로를 반환합니다."""
-    return MALL_DB_PATH
+    """현재 활성 쇼핑몰 SQLite DB 파일 경로를 반환합니다 (테넌트 컨텍스트 우선)."""
+    return _mall_db_path_ctx.get() or MALL_DB_PATH
 
 
 def set_db_path(new_path: str, init: bool = True) -> str:
-    """테스트 격리 및 환경 전환을 위해 MALL_DB_PATH를 변경하고 선택적으로 스키마를 초기화합니다."""
+    """테스트 격리 및 본사 단일 환경 전환을 위해 MALL_DB_PATH를 변경합니다 (다중 테넌트 컨텍스트 활성 시 사용 금지)."""
+    if _mall_db_path_ctx.get():
+        raise RuntimeError("set_db_path()는 다중 테넌트 요청 컨텍스트에서 호출할 수 없습니다.")
     global MALL_DB_PATH
     raw = str(new_path or "").strip()
     if not raw:
@@ -276,19 +331,29 @@ def set_db_path(new_path: str, init: bool = True) -> str:
     return MALL_DB_PATH
 
 
-def get_connection():
+def get_connection(db_path: Optional[str] = None):
     """쇼핑몰 전용 SQLite 데이터베이스 연결을 생성합니다."""
-    conn = sqlite3.connect(MALL_DB_PATH, check_same_thread=False, timeout=20.0)
+    target_path = str(db_path or get_db_path())
+    conn = sqlite3.connect(target_path, check_same_thread=False, timeout=20.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     return conn
 
 
-def init_mall_db():
-    """쇼핑몰 전용 테이블 및 인덱스를 초기화합니다."""
+def get_mall_db(db_path: Optional[str] = None):
+    """현재 컨텍스트(테넌트 mall.db 또는 본사 shopping_mall.db)에 맞는 DB 연결을 반환합니다."""
+    return get_connection(db_path=db_path)
+
+
+def init_mall_db(db_path: Optional[str] = None, create_default_admin: bool = True):
+    """쇼핑몰 전용 테이블 및 인덱스를 초기화합니다. db_path 지정 시 전역 MALL_DB_PATH를 변경하지 않고 해당 경로를 초기화합니다."""
+    if db_path and db_path != ":memory:":
+        parent = os.path.dirname(os.path.abspath(db_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
     with mall_db_lock:
-        conn = get_connection()
+        conn = get_connection(db_path=db_path)
         try:
             cur = conn.cursor()
 
@@ -763,16 +828,20 @@ def init_mall_db():
             cur.execute("CREATE INDEX IF NOT EXISTS idx_mall_audit_logs_action ON mall_audit_logs (action, id DESC)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_mall_audit_logs_target ON mall_audit_logs (target_type, target_id)")
 
-            import mall_promotions
+            try:
+                import mall_promotions
+            except ImportError:
+                from shopping_mall import mall_promotions
             mall_promotions.ensure_promotions_schema(conn)
 
             conn.commit()
         finally:
             conn.close()
-    try:
-        ensure_default_mall_admin()
-    except Exception:
-        pass
+    if db_path is None and create_default_admin:
+        try:
+            ensure_default_mall_admin()
+        except Exception:
+            pass
 
 
 def _snapshot_product_option_stocks(cur, product_id: int) -> tuple[dict[tuple[str, str], int], int]:

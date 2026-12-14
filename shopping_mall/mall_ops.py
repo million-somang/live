@@ -337,21 +337,29 @@ def list_admin_audit_logs(
             conn.close()
 
 
-def resolve_backup_dir(backup_dir: Optional[str] = None) -> str:
+def resolve_backup_dir(backup_dir: Optional[str] = None, db_path: Optional[str] = None) -> str:
     if backup_dir is not None and str(backup_dir).strip():
         return os.path.abspath(str(backup_dir).strip())
-    env_dir = (os.getenv("MALL_BACKUP_DIR") or "").strip()
-    if env_dir:
-        return os.path.abspath(env_dir)
-    db_path = mall_database.get_db_path()
-    if not db_path or db_path == ":memory:":
+    effective_db = str(db_path or mall_database.get_db_path() or "").strip()
+    is_hq_default = (not mall_database.get_mall_tenant_slug_context()) and (
+        not effective_db or os.path.abspath(effective_db) == os.path.abspath(mall_database.MALL_DB_PATH)
+    )
+    if is_hq_default:
+        env_dir = (os.getenv("MALL_BACKUP_DIR") or "").strip()
+        if env_dir:
+            return os.path.abspath(env_dir)
+    if not effective_db or effective_db == ":memory:":
         return os.path.join(BASE_DIR, "backups")
-    return os.path.join(os.path.dirname(os.path.abspath(db_path)), "backups")
+    return os.path.join(os.path.dirname(os.path.abspath(effective_db)), "backups")
 
 
-def backup_mall_database(backup_dir: Optional[str] = None, keep_last: int = 14) -> dict[str, Any]:
+def backup_mall_database(
+    backup_dir: Optional[str] = None,
+    keep_last: int = 14,
+    db_path: Optional[str] = None,
+) -> dict[str, Any]:
     """SQLite Online Backup API로 일관된 스냅샷 백업을 생성하고 오래된 백업을 순환 삭제합니다."""
-    target_dir = resolve_backup_dir(backup_dir)
+    target_dir = resolve_backup_dir(backup_dir, db_path=db_path)
     os.makedirs(target_dir, exist_ok=True)
 
     now_dt = datetime.now()
@@ -360,7 +368,7 @@ def backup_mall_database(backup_dir: Optional[str] = None, keep_last: int = 14) 
     tmp_path = final_path + ".tmp"
 
     with mall_database.mall_db_lock:
-        src_conn = mall_database.get_connection()
+        src_conn = mall_database.get_connection(db_path=db_path)
         dst_conn: Optional[sqlite3.Connection] = None
         try:
             try:
@@ -479,73 +487,24 @@ def resolve_backup_filepath(
 
 
 def _get_obs_db_path() -> str:
-    env_p = (os.getenv("OBS_DB_PATH") or "").strip()
-    if env_p:
-        return env_p
-    return os.path.abspath(os.path.join(BASE_DIR, "..", "live_commerce.db"))
+    """Phase 1: 교차 DB(live_commerce.db) 직접 경로 반환 차단."""
+    return ""
 
 
 def _restore_obs_stock_for_auto_cancel(restored_items: list[dict[str, Any]]) -> int:
-    if not restored_items:
-        return 0
-    if os.getenv("MALL_MODE", "").strip().lower() == "cloud":
-        return 0
-    obs_db_path = _get_obs_db_path()
-    if not obs_db_path or not os.path.exists(obs_db_path):
-        return 0
-
-    updated = 0
-    conn: Optional[sqlite3.Connection] = None
-    try:
-        conn = sqlite3.connect(obs_db_path, timeout=10.0)
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='product_options'")
-        if not cur.fetchone():
-            return 0
-        for it in restored_items:
-            p_num = int(it.get("product_num") or 0)
-            color = str(it.get("color") or "-")
-            size = str(it.get("size") or "-")
-            qty = max(0, int(it.get("quantity") or 0))
-            if p_num <= 0 or qty <= 0:
-                continue
-            cur.execute("SELECT id FROM products WHERE num = ? LIMIT 1", (p_num,))
-            p_row = cur.fetchone()
-            if not p_row:
-                continue
-            obs_pid = int(p_row["id"])
-            cur.execute(
-                "UPDATE product_options SET stock = stock + ? WHERE product_id = ? AND color = ? AND size = ?",
-                (qty, obs_pid, color, size),
-            )
-            if cur.rowcount == 0:
-                cur.execute(
-                    "SELECT id FROM product_options WHERE product_id = ? ORDER BY id ASC LIMIT 1",
-                    (obs_pid,),
-                )
-                fb = cur.fetchone()
-                if fb:
-                    cur.execute(
-                        "UPDATE product_options SET stock = stock + ? WHERE id = ?",
-                        (qty, int(fb["id"])),
-                    )
-            if cur.rowcount > 0:
-                updated += 1
-        conn.commit()
-    except Exception as exc:
-        print(f"[ShoppingMall] 자동취소 OBS DB 재고 복구 경고: {exc}")
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-    return updated
+    """Phase 1: 자동취소 시 교차 DB(live_commerce.db) 직접 재고 수정 차단."""
+    return 0
 
 
-def cancel_expired_unpaid_orders(expire_hours: Optional[int] = None) -> dict[str, Any]:
+def cancel_expired_unpaid_orders(
+    expire_hours: Optional[int] = None,
+    db_path: Optional[str] = None,
+) -> dict[str, Any]:
     """입금대기 기한이 경과한 미입금 주문을 자동 취소하고 재고·쿠폰·적립금·알림을 원자적으로 처리합니다."""
+    if db_path:
+        with mall_database.tenant_mall_db_context(db_path):
+            return cancel_expired_unpaid_orders(expire_hours=expire_hours, db_path=None)
+
     if expire_hours is None:
         store_info = mall_database.get_mall_store_info()
         raw_hours = store_info.get("unpaid_cancel_hours")
@@ -722,6 +681,23 @@ def cancel_expired_unpaid_orders(expire_hours: Optional[int] = None) -> dict[str
     }
 
 
+def _iter_tenant_mall_dbs() -> list[tuple[str, str]]:
+    """플랫폼 data/tenants/<slug>/mall.db 경로 목록을 반환합니다."""
+    tenants_root = os.path.abspath(os.path.join(BASE_DIR, "..", "data", "tenants"))
+    if not os.path.isdir(tenants_root):
+        return []
+    out: list[tuple[str, str]] = []
+    try:
+        for entry in os.scandir(tenants_root):
+            if entry.is_dir():
+                mdb = os.path.join(entry.path, "mall.db")
+                if os.path.isfile(mdb):
+                    out.append((entry.name, mdb))
+    except Exception:
+        pass
+    return out
+
+
 def _maintenance_loop(stop_event: threading.Event, interval_sec: float, backup_interval_sec: float) -> None:
     last_backup_ts = time.monotonic()
     while not stop_event.wait(interval_sec):
@@ -729,10 +705,22 @@ def _maintenance_loop(stop_event: threading.Event, interval_sec: float, backup_i
             cancel_expired_unpaid_orders()
         except Exception as exc:
             print(f"[ShoppingMall] 자동 취소 스케줄러 오류: {exc}")
+        for slug, t_mdb in _iter_tenant_mall_dbs():
+            try:
+                with mall_database.tenant_mall_db_context(t_mdb, tenant_slug=slug):
+                    cancel_expired_unpaid_orders()
+            except Exception as exc:
+                print(f"[ShoppingMall] 테넌트({slug}) 자동 취소 스케줄러 오류: {exc}")
         now_mono = time.monotonic()
         if (now_mono - last_backup_ts) >= backup_interval_sec:
             try:
                 backup_mall_database()
+                for slug, t_mdb in _iter_tenant_mall_dbs():
+                    try:
+                        with mall_database.tenant_mall_db_context(t_mdb, tenant_slug=slug):
+                            backup_mall_database()
+                    except Exception as exc:
+                        print(f"[ShoppingMall] 테넌트({slug}) 자동 백업 오류: {exc}")
                 last_backup_ts = now_mono
             except Exception as exc:
                 print(f"[ShoppingMall] 자동 백업 스케줄러 오류: {exc}")

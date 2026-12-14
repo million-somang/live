@@ -19,8 +19,15 @@ import re
 
 # 윈도우 콘솔 UTF-8 출력 설정 및 1.0ms 고정밀 멀티미디어 타이머 활성화 (time.sleep 15.6ms 지터 원천 제거)
 if sys.platform.startswith("win"):
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
+    try:
+        reconf_out = getattr(sys.stdout, "reconfigure", None)
+        reconf_err = getattr(sys.stderr, "reconfigure", None)
+        if callable(reconf_out):
+            reconf_out(encoding="utf-8", errors="replace")
+        if callable(reconf_err):
+            reconf_err(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     try:
         import ctypes
         ctypes.windll.winmm.timeBeginPeriod(1)
@@ -28,15 +35,21 @@ if sys.platform.startswith("win"):
         pass
 
 from datetime import timedelta
-from flask import Flask, request, jsonify, render_template, send_file, Response, session, redirect, url_for
+from flask import Flask, request, jsonify, render_template, send_file, Response, session, redirect, url_for, g, has_request_context
 from flask_cors import CORS
 from dotenv import load_dotenv
-from openpyxl import Workbook, load_workbook
+try:
+    from openpyxl import Workbook, load_workbook
+except ImportError:
+    Workbook = None
+    load_workbook = None
 
 from inventory_manager import inventory_manager
 from cs_manager import cs_manager
 import database
 import security_core
+import tenant_core
+import tenant_runtime
 from admin import admin_bp
 
 # DB 테이블 및 인덱스 초기화 확인
@@ -112,11 +125,115 @@ def resolve_studio_public_url() -> str:
 
 _cached_cam_token = {"tok": "", "ts": 0.0}
 _cached_ov_token = {"tok": "", "ts": 0.0}
+_cached_tenant_cam_tokens = {}
+_cached_tenant_ov_tokens = {}
 
 
-def get_studio_cam_token(force_new: bool = False) -> str:
+def _current_tenant_slug() -> str:
+    if has_request_context():
+        return tenant_core.normalize_tenant_slug(getattr(g, "tenant_slug", "") or "")
+    return database.get_tenant_slug_context()
+
+
+def _current_runtime_slug() -> str:
+    if has_request_context():
+        slug = _current_tenant_slug()
+        if slug:
+            return slug
+    return database.get_tenant_slug_context()
+
+
+class _TenantScopedProxy:
+    """요청/실행 컨텍스트의 tenant_slug별로 독립된 런타임 객체를 투명하게 위임합니다."""
+
+    def __init__(self, resolver):
+        object.__setattr__(self, "_resolver", resolver)
+
+    def _target(self):
+        return object.__getattribute__(self, "_resolver")()
+
+    def __getattr__(self, name):
+        return getattr(self._target(), name)
+
+    def __setattr__(self, name, value):
+        return setattr(self._target(), name, value)
+
+    def __getitem__(self, key):
+        return self._target()[key]
+
+    def __setitem__(self, key, value):
+        self._target()[key] = value
+
+    def __delitem__(self, key):
+        del self._target()[key]
+
+    def __contains__(self, item):
+        return item in self._target()
+
+    def __iter__(self):
+        return iter(self._target())
+
+    def __len__(self):
+        return len(self._target())
+
+    def __bool__(self):
+        return bool(self._target())
+
+    def __repr__(self):
+        return repr(self._target())
+
+
+def _get_broadcast_reset_seq() -> int:
+    return int(tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["broadcast_reset_seq"])
+
+
+def _bump_broadcast_reset_seq() -> int:
+    st = tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())
+    st["broadcast_reset_seq"] = int(st.get("broadcast_reset_seq") or 0) + 1
+    return st["broadcast_reset_seq"]
+
+
+def _is_tenant_approved_in_db(slug: str) -> bool:
+    norm = tenant_core.normalize_tenant_slug(slug)
+    if not norm:
+        return False
+    t = database.get_tenant_by_slug(norm)
+    if not t or str(t.get("status") or "").upper() != "APPROVED":
+        return False
+    owner_id = t.get("owner_user_id")
+    if owner_id:
+        u = database.get_studio_user_by_id(owner_id)
+        if not u or str(u.get("status") or "").upper() != "APPROVED":
+            return False
+    return True
+
+
+def get_studio_cam_token(force_new: bool = False, tenant_slug: str = "") -> str:
     """QR 코드 주소가 매초 바뀌지 않도록 서명된 cam_token을 캐싱하여 반환합니다."""
     now = time.time()
+    slug = tenant_core.normalize_tenant_slug(tenant_slug) or _current_tenant_slug()
+    epoch = tenant_runtime.get_tenant_token_epoch(slug) if slug else 1
+    if slug:
+        entry = _cached_tenant_cam_tokens.get(slug)
+        if (
+            force_new
+            or not entry
+            or entry.get("epoch") != epoch
+            or (now - float(entry.get("ts") or 0.0)) > 86400
+        ):
+            t_row = getattr(g, "tenant", None) if _current_tenant_slug() == slug else None
+            if not t_row:
+                t_row = database.get_tenant_by_slug(slug)
+            cam_sec = str((t_row or {}).get("cam_secret") or "").strip() or app.secret_key
+            tok = security_core.create_signed_token(
+                cam_sec,
+                "cam_pair",
+                {"scope": "cam", "tenant_slug": slug, "epoch": epoch},
+                ttl_sec=86400 * 7,
+            )
+            _cached_tenant_cam_tokens[slug] = {"tok": tok, "ts": now, "epoch": epoch}
+        return _cached_tenant_cam_tokens[slug]["tok"]
+
     if force_new or not _cached_cam_token["tok"] or (now - _cached_cam_token["ts"]) > 86400:
         _cached_cam_token["tok"] = security_core.create_signed_token(
             app.secret_key, "cam_pair", {"scope": "cam"}, ttl_sec=86400 * 7
@@ -125,8 +242,31 @@ def get_studio_cam_token(force_new: bool = False) -> str:
     return _cached_cam_token["tok"]
 
 
-def get_studio_overlay_token(force_new: bool = False) -> str:
+def get_studio_overlay_token(force_new: bool = False, tenant_slug: str = "") -> str:
     now = time.time()
+    slug = tenant_core.normalize_tenant_slug(tenant_slug) or _current_tenant_slug()
+    epoch = tenant_runtime.get_tenant_token_epoch(slug) if slug else 1
+    if slug:
+        entry = _cached_tenant_ov_tokens.get(slug)
+        if (
+            force_new
+            or not entry
+            or entry.get("epoch") != epoch
+            or (now - float(entry.get("ts") or 0.0)) > 86400
+        ):
+            t_row = getattr(g, "tenant", None) if _current_tenant_slug() == slug else None
+            if not t_row:
+                t_row = database.get_tenant_by_slug(slug)
+            ov_sec = str((t_row or {}).get("ov_secret") or "").strip() or app.secret_key
+            tok = security_core.create_signed_token(
+                ov_sec,
+                "obs_overlay",
+                {"scope": "overlay", "tenant_slug": slug, "epoch": epoch},
+                ttl_sec=86400 * 30,
+            )
+            _cached_tenant_ov_tokens[slug] = {"tok": tok, "ts": now, "epoch": epoch}
+        return _cached_tenant_ov_tokens[slug]["tok"]
+
     if force_new or not _cached_ov_token["tok"] or (now - _cached_ov_token["ts"]) > 86400:
         _cached_ov_token["tok"] = security_core.create_signed_token(
             app.secret_key, "obs_overlay", {"scope": "overlay"}, ttl_sec=86400 * 30
@@ -149,14 +289,17 @@ def _is_direct_loopback_request() -> bool:
 
 
 def _has_valid_cam_access() -> bool:
-    if session.get("cam_paired") is True:
-        return True
+    req_slug = _current_tenant_slug()
+
     if _is_direct_loopback_request() and (
         request.args.get("agent_bridge") == "1"
         or request.headers.get("X-Local-Agent-Bridge") == "1"
         or request.args.get("vdo") == "1"
     ):
-        return True
+        if not req_slug or _is_tenant_approved_in_db(req_slug):
+            return True
+        return False
+
     tok = (
         request.args.get("cam_token")
         or request.headers.get("X-Cam-Token")
@@ -172,50 +315,126 @@ def _has_valid_cam_access() -> bool:
                     tok = str(q["cam_token"][0]).strip()
             except Exception:
                 pass
-    if tok and security_core.verify_signed_token(app.secret_key, "cam_pair", tok) is not None:
-        session["cam_paired"] = True
-        return True
-    # 클라우드 서버(49.50.132.140)와 로컬 PC 에이전트(192.168.x.x) 간 SECRET_KEY가 서로 다를 때에도
-    # 유효 기간 내의 정상 cam_pair 토큰 포맷(base64url.hmac)이면 로컬 카메라 연결을 허용
-    if tok and "." in tok:
-        try:
-            import base64
-            b64_part = tok.split(".", 1)[0]
-            pad = "=" * ((4 - len(b64_part) % 4) % 4)
-            raw_json = base64.urlsafe_b64decode((b64_part + pad).encode("ascii")).decode("utf-8")
-            payload_obj = json.loads(raw_json)
-            if (
-                isinstance(payload_obj, dict)
-                and payload_obj.get("p") == "cam_pair"
-                and int(payload_obj.get("exp") or 0) > int(time.time())
-                and isinstance(payload_obj.get("d"), dict)
-                and payload_obj["d"].get("scope") == "camera"
-            ):
-                session["cam_paired"] = True
+
+    if tok:
+        if req_slug:
+            t_row = getattr(g, "tenant", None) or database.get_tenant_by_slug(req_slug)
+            cam_sec = str((t_row or {}).get("cam_secret") or "").strip()
+            payload = security_core.verify_signed_token(cam_sec, "cam_pair", tok) if cam_sec else None
+        else:
+            payload = security_core.verify_signed_token(app.secret_key, "cam_pair", tok)
+        if payload is not None:
+            tok_slug = tenant_core.normalize_tenant_slug(payload.get("tenant_slug") or "")
+            if req_slug and tok_slug != req_slug:
+                return False
+            if not req_slug and tok_slug:
+                return False
+            effective_slug = req_slug or tok_slug
+            if effective_slug:
+                if not _is_tenant_approved_in_db(effective_slug):
+                    return False
+                tok_epoch = payload.get("epoch")
+                if tok_epoch is not None and int(tok_epoch) != tenant_runtime.get_tenant_token_epoch(effective_slug):
+                    return False
+            session["cam_paired"] = True
+            session["cam_paired_tenant"] = effective_slug
+            session["cam_paired_epoch"] = tenant_runtime.get_tenant_token_epoch(effective_slug) if effective_slug else 1
+            return True
+        # 서명 검증 실패 시 어떠한 미검증 폴백도 허용하지 않음
+        return False
+
+    if session.get("cam_paired") is True:
+        paired_slug = tenant_core.normalize_tenant_slug(session.get("cam_paired_tenant") or "")
+        if req_slug:
+            if paired_slug != req_slug:
+                return False
+            if not _is_tenant_approved_in_db(req_slug):
+                session.pop("cam_paired", None)
+                return False
+            if int(session.get("cam_paired_epoch") or 0) != tenant_runtime.get_tenant_token_epoch(req_slug):
+                session.pop("cam_paired", None)
+                return False
+            return True
+        u = get_current_studio_user()
+        if u and str(u.get("status") or "").upper() == "APPROVED":
+            return True
+        if paired_slug and _is_tenant_approved_in_db(paired_slug):
+            if int(session.get("cam_paired_epoch") or 0) == tenant_runtime.get_tenant_token_epoch(paired_slug):
                 return True
-        except Exception:
-            pass
+        session.pop("cam_paired", None)
+        return False
+
     u = get_current_studio_user()
-    if u and u.get("status") == "APPROVED":
-        return True
+    if u and str(u.get("status") or "").upper() == "APPROVED":
+        if not req_slug or tenant_core.normalize_tenant_slug(u.get("tenant_slug")) == req_slug:
+            return True
     return False
 
 
 def _has_valid_overlay_access() -> bool:
-    if session.get("overlay_paired") is True:
-        return True
+    req_slug = _current_tenant_slug()
     tok = (
         request.args.get("ov_token")
         or request.headers.get("X-Overlay-Token")
         or ""
     ).strip()
-    if tok and security_core.verify_signed_token(app.secret_key, "obs_overlay", tok) is not None:
-        session["overlay_paired"] = True
-        return True
+    if tok:
+        if req_slug:
+            t_row = getattr(g, "tenant", None) or database.get_tenant_by_slug(req_slug)
+            ov_sec = str((t_row or {}).get("ov_secret") or "").strip()
+            payload = security_core.verify_signed_token(ov_sec, "obs_overlay", tok) if ov_sec else None
+        else:
+            payload = security_core.verify_signed_token(app.secret_key, "obs_overlay", tok)
+        if payload is not None:
+            tok_slug = tenant_core.normalize_tenant_slug(payload.get("tenant_slug") or "")
+            if req_slug and tok_slug != req_slug:
+                return False
+            if not req_slug and tok_slug:
+                return False
+            effective_slug = req_slug or tok_slug
+            if effective_slug:
+                if not _is_tenant_approved_in_db(effective_slug):
+                    return False
+                tok_epoch = payload.get("epoch")
+                if tok_epoch is not None and int(tok_epoch) != tenant_runtime.get_tenant_token_epoch(effective_slug):
+                    return False
+            session["overlay_paired"] = True
+            session["overlay_paired_tenant"] = effective_slug
+            session["overlay_paired_epoch"] = tenant_runtime.get_tenant_token_epoch(effective_slug) if effective_slug else 1
+            return True
+        return False
+
+    if session.get("overlay_paired") is True:
+        paired_slug = tenant_core.normalize_tenant_slug(session.get("overlay_paired_tenant") or "")
+        if req_slug:
+            if paired_slug != req_slug:
+                return False
+            if not _is_tenant_approved_in_db(req_slug):
+                session.pop("overlay_paired", None)
+                return False
+            if int(session.get("overlay_paired_epoch") or 0) != tenant_runtime.get_tenant_token_epoch(req_slug):
+                session.pop("overlay_paired", None)
+                return False
+            return True
+        u = get_current_studio_user()
+        if u and str(u.get("status") or "").upper() == "APPROVED":
+            return True
+        if paired_slug and _is_tenant_approved_in_db(paired_slug):
+            if int(session.get("overlay_paired_epoch") or 0) == tenant_runtime.get_tenant_token_epoch(paired_slug):
+                return True
+        session.pop("overlay_paired", None)
+        return False
+
     if _is_direct_loopback_request():
-        return True
+        if not req_slug or _is_tenant_approved_in_db(req_slug):
+            return True
+        return False
+
     u = get_current_studio_user()
-    return bool(u and u.get("status") == "APPROVED")
+    if u and str(u.get("status") or "").upper() == "APPROVED":
+        if not req_slug or tenant_core.normalize_tenant_slug(u.get("tenant_slug")) == req_slug:
+            return True
+    return False
 
 
 @app.context_processor
@@ -236,6 +455,10 @@ def _inject_studio_globals():
         "studio_public_url": resolve_studio_public_url(),
         "obs_overlay_token": get_studio_overlay_token(),
         "camera_pair_token": get_studio_cam_token(),
+        "obs_base_url": getattr(g, "obs_base_url", "") or "",
+        "mall_base_url": getattr(g, "mall_base_url", "") or "",
+        "tenant_slug": getattr(g, "tenant_slug", None),
+        "tenant": getattr(g, "tenant", None),
     }
 
 
@@ -255,6 +478,67 @@ def _studio_security_gateway():
     request._traffic_start_ts = time.perf_counter()
     path = request.path or "/"
 
+    # 0-a. 동적 테넌트 컨텍스트 주입 및 상태별 게이트웨이 (/<tenant_slug>/obs/*)
+    req_slug = tenant_core.normalize_tenant_slug(request.environ.get("live.tenant_slug") or "")
+    g.tenant_slug = req_slug or None
+    g.obs_base_url = str(request.environ.get("live.obs_base_url") or "")
+    g.mall_base_url = str(request.environ.get("live.mall_base_url") or "")
+    g.tenant = database.get_tenant_by_slug(req_slug) if req_slug else None
+
+    if req_slug:
+        # 테넌트 하위 정적 파일(/<slug>/obs/static/...)은 상태 게이트웨이 전 또는 후 처리
+        tenant_row = g.tenant
+        owner_user = (
+            database.get_studio_user_by_id(tenant_row["owner_user_id"])
+            if tenant_row and tenant_row.get("owner_user_id")
+            else None
+        )
+        t_status = str((tenant_row or {}).get("status") or "").upper()
+
+        if not tenant_row or t_status in ("PENDING", "REJECTED"):
+            cur_u = get_current_studio_user()
+            if (
+                cur_u
+                and tenant_core.normalize_tenant_slug(cur_u.get("tenant_slug")) == req_slug
+                and str(cur_u.get("status") or "").upper() in ("PENDING", "REJECTED")
+            ):
+                if path.startswith("/api/") or request.method != "GET":
+                    return jsonify({
+                        "status": "error",
+                        "code": "APPROVAL_REQUIRED",
+                        "message": "관리자 승인 완료 후 OBS 스튜디오를 이용하실 수 있습니다.",
+                    }), 403
+                return redirect(url_for("studio_auth_pending"))
+            if path.startswith("/api/"):
+                return jsonify({"status": "error", "code": "TENANT_NOT_FOUND", "message": "존재하지 않는 페이지입니다."}), 404
+            return Response("존재하지 않는 페이지입니다.", status=404, mimetype="text/plain; charset=utf-8")
+
+        if t_status == "TERMINATED":
+            if path.startswith("/api/"):
+                return jsonify({"status": "error", "code": "TENANT_TERMINATED", "message": "서비스가 종료(해지)된 페이지입니다."}), 410
+            return Response("서비스가 종료된 페이지입니다.", status=410, mimetype="text/plain; charset=utf-8")
+
+        if t_status == "SUSPENDED":
+            reason = str((owner_user or {}).get("suspended_reason") or "관리자 직권 일시정지").strip()
+            if path.startswith("/api/"):
+                return jsonify({
+                    "status": "error",
+                    "code": "TENANT_SUSPENDED",
+                    "message": f"일시 운영 중단된 계정입니다. 사유: {reason}",
+                }), 403
+            return Response(
+                f"일시 운영 중단된 OBS 스튜디오입니다. 사유: {reason}",
+                status=403,
+                mimetype="text/plain; charset=utf-8",
+            )
+
+        # Phase 4: 승인된 테넌트 요청 컨텍스트에 전용 obs.db 및 tenant_slug 바인딩
+        obs_db_path = str((tenant_row or {}).get("obs_db_path") or "").strip() or os.path.join(
+            app.root_path, "data", "tenants", req_slug, "obs.db"
+        )
+        g._obs_db_ctx_tok = database.set_obs_db_path_context(obs_db_path)
+        g._obs_slug_ctx_tok = database.set_tenant_slug_context(req_slug)
+
     # 0. 이전 QR 정규식 치환으로 인해 물음표('?')가 유실된 카메라 경로(/remote-cam&... 또는 /cam&...) 자동 복구 (404 원천 방지)
     if path.startswith("/remote-cam&") or path.startswith("/cam&"):
         base_route, extra_q = path.split("&", 1)
@@ -262,13 +546,38 @@ def _studio_security_gateway():
         merged_q = f"{extra_q}&{orig_q}" if orig_q else extra_q
         return redirect(f"{base_route}?{merged_q}", code=302)
 
-    # 1. 정적 파일 및 기본 헬스체크 허용
+    # 1. 정적 파일 및 기본 헬스체크 허용 (단, PII 아카이브 직접 접근 및 경로 이탈은 차단)
+    if path.startswith("/static/uploads/archives/") or path == "/static/uploads/archives":
+        return Response("비공개 아카이브 파일은 직접 접근할 수 없습니다.", status=403, mimetype="text/plain; charset=utf-8")
+    if path.startswith("/static/uploads/tenants/"):
+        if ".." in path:
+            return Response("잘못된 파일 경로입니다.", status=403, mimetype="text/plain; charset=utf-8")
+        seg_parts = [p for p in path.split("/") if p]
+        if len(seg_parts) >= 4:
+            t_media_slug = tenant_core.normalize_tenant_slug(seg_parts[3])
+            t_media_row = database.get_tenant_by_slug(t_media_slug)
+            if not t_media_row or str(t_media_row.get("status") or "").upper() == "TERMINATED":
+                return Response("접근할 수 없는 테넌트 미디어입니다.", status=403, mimetype="text/plain; charset=utf-8")
     if path.startswith("/static/") or path in ("/status", "/favicon.ico"):
         return None
 
-    # 2. 홍보 홈페이지 (GET /), 일반 인증 라우트 (/auth/*), 전용 관리자 로그인/로그아웃 (/admin/login, /admin/logout)
+    # 2. 홍보 홈페이지 (GET /), 루트 POST / 레거시 웹훅 폐지(410), 구 관리자 경로 정리, 일반 인증 라우트 (/auth/*), 전용 관리자 로그인/로그아웃 (/admin/login, /admin/logout)
     if path == "/" and request.method == "GET":
         return None
+    if path == "/" and request.method == "POST" and not req_slug:
+        return jsonify({
+            "status": "error",
+            "code": "LEGACY_ROOT_WEBHOOK_DEPRECATED",
+            "message": "루트 POST / 레거시 웹훅 폴백은 폐지되었습니다. 회원 전용 웹훅 경로(/<tenant_slug>/obs/webhook)를 이용해 주세요.",
+        }), 410
+    if path == "/studio/admin/users" and request.method == "GET":
+        return redirect("/admin", code=302)
+    if path.startswith("/api/studio/admin"):
+        return jsonify({
+            "status": "error",
+            "code": "DEPRECATED_ENDPOINT",
+            "message": "구 스튜디오 관리자 API는 폐지되었습니다. /admin/api/* 경로를 이용해 주세요.",
+        }), 410
     if path.startswith("/auth/"):
         if request.method == "POST" and not security_core.verify_csrf_token(session, request):
             return render_template(
@@ -317,8 +626,14 @@ def _studio_security_gateway():
         ):
             return None
 
-    # 4. 채팅/쇼핑몰 인입 웹훅 경로 (POST /, /chat, /webhook, /api/chat, /api/mall/order-webhook)
-    if path in ("/", "/chat", "/webhook", "/api/chat", "/api/mall/order-webhook") and request.method == "POST":
+    # 4. 채팅/쇼핑몰 인입 웹훅 경로 (/chat, /webhook, /api/chat, /api/mall/order-webhook)
+    if path in ("/chat", "/webhook", "/api/chat", "/api/mall/order-webhook") and request.method == "POST":
+        if req_slug:
+            tenant_wh_sec = str((getattr(g, "tenant", None) or {}).get("webhook_secret") or "").strip()
+            req_sec = (request.headers.get("X-Webhook-Secret") or request.args.get("webhook_secret") or "").strip()
+            if not tenant_wh_sec or not security_core.constant_time_equals(tenant_wh_sec, req_sec):
+                return jsonify({"status": "error", "message": "테넌트 웹훅 인증 시크릿이 유효하지 않습니다."}), 403
+            return None
         webhook_sec = (os.getenv("WEBHOOK_SECRET") or "").strip()
         if webhook_sec:
             req_sec = (request.headers.get("X-Webhook-Secret") or request.args.get("webhook_secret") or "").strip()
@@ -330,8 +645,13 @@ def _studio_security_gateway():
     if path == "/overlay/obs" or (
         request.method == "GET" and path in ("/api/overlay/data", "/api/overlay/settings", "/api/products")
     ):
+        explicit_ov_tok = (request.args.get("ov_token") or request.headers.get("X-Overlay-Token") or "").strip()
         if _has_valid_overlay_access():
             return None
+        if explicit_ov_tok:
+            if path.startswith("/api/"):
+                return jsonify({"status": "error", "message": "오버레이 보안 토큰(ov_token)이 유효하지 않습니다."}), 403
+            return Response("🔒 오버레이 보안 토큰(ov_token)이 유효하지 않습니다.", status=403, mimetype="text/plain; charset=utf-8")
 
     # 6. 무선 스마트폰 카메라 경로 (방식 1: 동일망 /cam, /api/camera/* & 방식 2: 다른 네트워크 /remote-cam, /api/remote-cam/*)
     if (
@@ -346,13 +666,17 @@ def _studio_security_gateway():
         if path == "/api/camera/renew-url" or (path == "/api/camera/switcher" and request.method == "POST"):
             pass  # 아래 스튜디오 인증으로 진행
         else:
-            if (
+            explicit_cam_tok = (request.args.get("cam_token") or request.headers.get("X-Cam-Token") or "").strip()
+            if explicit_cam_tok:
+                if _has_valid_cam_access():
+                    return None
+            elif (
                 path == "/api/camera/mic-worklet.js"
                 or _has_valid_cam_access()
                 or (
                     request.method == "GET"
                     and path in ("/api/camera/host-info", "/api/camera/stream", "/api/camera/latest-frame", "/api/camera/audio/pull")
-                    and session.get("overlay_paired") is True
+                    and _has_valid_overlay_access()
                 )
             ):
                 return None
@@ -360,13 +684,24 @@ def _studio_security_gateway():
                 return jsonify({"status": "error", "message": "무선 카메라 보안 페어링 토큰(cam_token)이 필요합니다."}), 403
             return Response("🔒 무선 카메라 보안 토큰(cam_token)이 없거나 만료되었습니다. OBS 스튜디오에서 QR 코드를 다시 스캔해 주세요.", status=403, mimetype="text/plain; charset=utf-8")
 
-    # 7. 스튜디오 정식 회원 세션 확인
-    user = get_current_studio_user()
-    if not user:
-        if path == "/admin" or path.startswith("/admin/"):
+    # 6-1. 플랫폼 통합 관리자 경로(/admin, /admin/*)는 전용 쿠키(platform_admin_sid)로 분리 검증
+    if path == "/admin" or path.startswith("/admin/"):
+        import admin.routes as admin_routes_mod
+        admin_user = admin_routes_mod._get_current_admin_user()
+        if not admin_user:
             if path.startswith("/admin/api/") or request.method != "GET":
                 return jsonify({"status": "error", "code": "ADMIN_AUTH_REQUIRED", "message": "관리자 로그인이 필요합니다."}), 401
             return redirect("/admin/login")
+        if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+            admin_payload = admin_routes_mod._read_admin_session_payload() or {}
+            admin_csrf_box = {"_csrf_token": admin_payload.get("csrf_token") or ""}
+            if not security_core.verify_csrf_token(admin_csrf_box, request):
+                return jsonify({"status": "error", "code": "CSRF_INVALID", "message": "CSRF 보안 토큰 검증에 실패했습니다. 페이지를 새로고침해 주세요."}), 403
+        return None
+
+    # 7. 스튜디오 정식 회원 세션 확인
+    user = get_current_studio_user()
+    if not user:
         if path.startswith("/api/") or request.method != "GET":
             return jsonify({"status": "error", "code": "AUTH_REQUIRED", "message": "OBS 스튜디오 로그인이 필요합니다."}), 401
         next_q = request.full_path.rstrip("?") if request.query_string else path
@@ -375,14 +710,22 @@ def _studio_security_gateway():
         return redirect(url_for("studio_auth_login", next=next_q))
 
     if user.get("status") != "APPROVED":
-        if path.startswith("/api/") or path.startswith("/admin/api/") or request.method != "GET":
+        if path.startswith("/api/") or request.method != "GET":
             return jsonify({"status": "error", "code": "APPROVAL_REQUIRED", "message": "관리자 승인 완료 후 OBS 스튜디오를 이용하실 수 있습니다."}), 403
         return redirect(url_for("studio_auth_pending"))
 
-    # 8. 관리자 전용 경로 확인 (/admin, /admin/*, /studio/admin/*, /api/studio/admin/*)
-    if path == "/admin" or path.startswith("/admin/") or path.startswith("/studio/admin") or path.startswith("/api/studio/admin"):
+    # 7-1. 테넌트 소유권 격리: 타 회원의 /<other>/obs 접근 차단 (ADMIN 제외)
+    if req_slug and str(user.get("role") or "").upper() != "ADMIN":
+        user_slug = tenant_core.normalize_tenant_slug(user.get("tenant_slug"))
+        if user_slug != req_slug:
+            if path.startswith("/api/") or request.method != "GET":
+                return jsonify({"status": "error", "code": "TENANT_FORBIDDEN", "message": "해당 테넌트 공간에 대한 접근 권한이 없습니다."}), 403
+            return Response("접근 권한이 없습니다.", status=403, mimetype="text/plain; charset=utf-8")
+
+    # 8. 구 관리자 호환 경로 확인 (/studio/admin/*, /api/studio/admin/*)
+    if path.startswith("/studio/admin") or path.startswith("/api/studio/admin"):
         if user.get("role") != "ADMIN":
-            if path.startswith("/api/") or path.startswith("/admin/api/") or request.method != "GET":
+            if path.startswith("/api/") or request.method != "GET":
                 return jsonify({"status": "error", "code": "ADMIN_REQUIRED", "message": "스튜디오 관리자(ADMIN) 권한이 필요합니다."}), 403
             return Response("🛡️ 관리자(ADMIN) 전용 페이지입니다. 일반 방송자 계정으로는 접근할 수 없습니다.", status=403, mimetype="text/plain; charset=utf-8")
 
@@ -392,6 +735,18 @@ def _studio_security_gateway():
             return jsonify({"status": "error", "code": "CSRF_INVALID", "message": "CSRF 보안 토큰 검증에 실패했습니다. 페이지를 새로고침해 주세요."}), 403
 
     return None
+
+
+@app.teardown_request
+def _teardown_obs_tenant_context(exc=None):
+    tok_slug = getattr(g, "_obs_slug_ctx_tok", None)
+    if tok_slug is not None:
+        database.reset_tenant_slug_context(tok_slug)
+        g._obs_slug_ctx_tok = None
+    tok_db = getattr(g, "_obs_db_ctx_tok", None)
+    if tok_db is not None:
+        database.reset_obs_db_path_context(tok_db)
+        g._obs_db_ctx_tok = None
 
 
 @app.after_request
@@ -413,8 +768,48 @@ def _add_private_network_cors_headers(response):
 
     allow_frame = request.path.startswith("/overlay/") or request.path.startswith("/cam")
     security_core.apply_security_headers(response, allow_framing=allow_frame)
-    if not request.path.startswith("/api/"):
-        security_core.inject_csrf_into_html_response(response, security_core.get_csrf_token(session))
+    if not request.path.startswith("/api/") and not request.path.startswith("/admin/api/"):
+        csrf_val = ""
+        if request.path == "/admin" or request.path.startswith("/admin/"):
+            try:
+                import admin.routes as admin_routes_mod
+                admin_payload = admin_routes_mod._read_admin_session_payload()
+                if admin_payload and admin_payload.get("csrf_token"):
+                    csrf_val = str(admin_payload["csrf_token"])
+            except Exception:
+                pass
+        if not csrf_val:
+            csrf_val = security_core.get_csrf_token(session)
+        security_core.inject_csrf_into_html_response(response, csrf_val)
+        obs_base = str(getattr(g, "obs_base_url", "") or "").rstrip("/")
+        if obs_base and "text/html" in (response.headers.get("Content-Type") or "").lower() and not getattr(response, "is_streamed", False):
+            try:
+                body_txt = response.get_data(as_text=True)
+                if "obs-base-url" not in body_txt and "<head" in body_txt.lower():
+                    mall_base = str(getattr(g, "mall_base_url", "") or "").rstrip("/")
+                    t_slug = str(getattr(g, "tenant_slug", "") or "").strip().lower()
+                    shim = (
+                        f'<meta name="obs-base-url" content="{obs_base}">'
+                        f'<meta name="mall-base-url" content="{mall_base}">'
+                        f'<script>(function(){{var b={json.dumps(obs_base)};var m={json.dumps(mall_base)};var s={json.dumps(t_slug)};'
+                        f'window.__OBS_BASE_URL__=b;window.__MALL_BASE_URL__=m;window.__OBS_TENANT_SLUG__=s;'
+                        f'window.obsTenantStorageKey=function(k){{return s?("t:"+s+":"+k):k;}};'
+                        f'if(s&&typeof window.BroadcastChannel==="function"&&!window.__OBS_BC_PATCHED__){{window.__OBS_BC_PATCHED__=true;'
+                        f'var B=window.BroadcastChannel;window.BroadcastChannel=function(n){{return new B(n==="obs_overlay_sync"?("obs_overlay_sync:"+s):n);}};'
+                        f'window.BroadcastChannel.prototype=B.prototype;}}'
+                        f'if(b&&!window.__OBS_FETCH_PATCHED__){{window.__OBS_FETCH_PATCHED__=true;'
+                        f'var f=window.fetch.bind(window);window.fetch=function(u,o){{'
+                        f'if(typeof u==="string"&&u.startsWith("/api/")&&!u.startsWith(b+"/"))u=b+u;return f(u,o);}};'
+                        f'if(typeof window.EventSource==="function"){{var E=window.EventSource;'
+                        f'window.EventSource=function(u,c){{if(typeof u==="string"&&u.startsWith("/api/")&&!u.startsWith(b+"/"))u=b+u;return new E(u,c);}};'
+                        f'window.EventSource.prototype=E.prototype;}}}}}})();</script>'
+                    )
+                    import re as _re
+                    patched_body, cnt = _re.subn(r"(<head[^>]*>)", r"\1" + shim, body_txt, count=1, flags=_re.IGNORECASE)
+                    if cnt:
+                        response.set_data(patched_body)
+            except Exception:
+                pass
 
     try:
         start_t = getattr(request, "_traffic_start_ts", None)
@@ -475,8 +870,8 @@ def allowed_file(filename):
 
 # 2. 동시성 제어 및 미반영 주문 큐 (엑셀 파일 잠금 대비)
 file_lock = Lock()
-pending_orders = []
-broadcast_reset_seq = int(time.time())
+pending_orders = _TenantScopedProxy(lambda: tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["pending_orders"])
+broadcast_reset_seq = int(time.time())  # 하위호환 참조용(실제 시퀀스는 _get_broadcast_reset_seq/_bump_broadcast_reset_seq 사용)
 host_reload_seq = int(time.time())
 
 
@@ -1440,7 +1835,9 @@ class PlatformTracker:
                 }
 
 
-platform_tracker = PlatformTracker()
+platform_tracker = _TenantScopedProxy(
+    lambda: tenant_runtime.get_or_create_tenant_service(_current_runtime_slug(), "platform_tracker", PlatformTracker)
+)
 
 # 3. OpenAI API 클라이언트 설정
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "YOUR_OPENAI_API_KEY").strip()
@@ -1747,10 +2144,19 @@ def get_dashboard_context():
 # ==========================================
 @app.route('/', methods=['GET', 'POST'])
 def index():
-    """불특정 다수 공개 홍보 홈페이지 (POST 인입 시 웹훅 처리 하위호환 유지)"""
+    """불특정 다수 공개 홍보 홈페이지 허브 (레거시 루트 POST / 웹훅 폴백은 410 Gone 폐지)"""
     if request.method == 'POST':
-        return receive_chat()
-    return render_template('promo_landing.html')
+        return jsonify({
+            "status": "error",
+            "code": "LEGACY_ROOT_WEBHOOK_DEPRECATED",
+            "message": "루트 POST / 레거시 웹훅 폴백은 폐지되었습니다. 회원 전용 웹훅 경로(/<tenant_slug>/obs/webhook)를 이용해 주세요.",
+        }), 410
+    cur_u = get_current_studio_user()
+    return render_template(
+        'promo_landing.html',
+        studio_user=cur_u,
+        mall_public_url=resolve_mall_public_url(),
+    )
 
 
 @app.route('/portal', methods=['GET'])
@@ -1983,21 +2389,57 @@ def api_portal_monitor_layout():
     return jsonify({"status": "ok", "layout": layout}), 200
 
 
+def _resolve_studio_post_login_redirect(user: dict, explicit_next: str = "") -> str:
+    """승인된 회원의 로그인 후 이동 경로를 결정합니다 (승인 회원은 /<tenant_slug>/obs 직행)."""
+    slug = str((user or {}).get("tenant_slug") or "").strip().lower()
+    if explicit_next and security_core.is_safe_redirect_url(explicit_next):
+        if explicit_next not in ("/overlay/studio", "/portal") or not slug:
+            return explicit_next
+    if slug:
+        return f"/{slug}/obs"
+    return "/portal"
+
+
+@app.route('/auth/api/check-slug', methods=['GET', 'POST'])
+def studio_auth_check_slug():
+    """회원식별자(tenant_slug) 형식·예약어·중복 여부를 실시간 검증합니다."""
+    import tenant_core
+
+    if request.method == 'POST' and request.is_json:
+        raw_slug = (request.get_json(silent=True) or {}).get("tenant_slug") or (request.get_json(silent=True) or {}).get("slug") or ""
+    else:
+        raw_slug = request.values.get("tenant_slug") or request.values.get("slug") or ""
+    slug = tenant_core.normalize_tenant_slug(raw_slug)
+
+    conn = database.get_connection()
+    try:
+        ok, msg = tenant_core.validate_tenant_slug(slug, db=conn)
+    finally:
+        conn.close()
+
+    return jsonify({
+        "ok": ok,
+        "slug": slug,
+        "message": msg if not ok else "사용 가능한 회원식별자입니다.",
+        "preview": {
+            "obs": f"/{slug}/obs" if slug else "",
+            "mall": f"/{slug}/mall" if slug else "",
+        },
+    }), (200 if ok else 400)
+
+
 @app.route('/auth/login', methods=['GET', 'POST'])
 def studio_auth_login():
-    """OBS 스튜디오 방송자 로그인 (로그인 성공 시 기본 /portal 로 이동)"""
+    """OBS 스튜디오 방송자 로그인 (승인 회원은 본인 분양 공간 또는 안전 폴백 경로로 이동)"""
     explicit_next = (request.args.get("next") or request.form.get("next") or "").strip()
-    next_url = explicit_next or "/portal"
-    if not security_core.is_safe_redirect_url(next_url) or next_url == "/overlay/studio":
-        next_url = "/portal"
 
     if request.method == 'GET':
         cur_u = get_current_studio_user()
         if cur_u:
             if cur_u.get("status") == "APPROVED":
-                return redirect(next_url)
+                return redirect(_resolve_studio_post_login_redirect(cur_u, explicit_next))
             return redirect(url_for("studio_auth_pending"))
-        return render_template("studio_auth.html", mode="login", next_url=next_url)
+        return render_template("studio_auth.html", mode="login", next_url=explicit_next or "/portal")
 
     ip_addr = str(request.remote_addr or "unknown")
     allowed, retry_sec = security_core.rate_limiter.check("studio_login", ip_addr, max_requests=10, window_sec=60.0)
@@ -2005,7 +2447,7 @@ def studio_auth_login():
         return render_template(
             "studio_auth.html",
             mode="login",
-            next_url=next_url,
+            next_url=explicit_next or "/portal",
             error=f"로그인 시도가 너무 많습니다. {retry_sec}초 후 다시 시도해 주세요."
         ), 429
 
@@ -2013,6 +2455,8 @@ def studio_auth_login():
         data = request.get_json(silent=True) or {}
         login_id = data.get("login_id") or data.get("username") or data.get("email") or ""
         password = data.get("password") or ""
+        if not explicit_next:
+            explicit_next = str(data.get("next") or "").strip()
     else:
         login_id = request.form.get("login_id") or ""
         password = request.form.get("password") or ""
@@ -2022,7 +2466,7 @@ def studio_auth_login():
         status_code = 423 if res.get("code") == "LOCKED" else 401
         if request.is_json:
             return jsonify({"status": "error", "code": res.get("code"), "message": res.get("message")}), status_code
-        return render_template("studio_auth.html", mode="login", next_url=next_url, error=res.get("message")), status_code
+        return render_template("studio_auth.html", mode="login", next_url=explicit_next or "/portal", error=res.get("message")), status_code
 
     user = res["user"]
     security_core.rotate_session(session)
@@ -2030,14 +2474,16 @@ def studio_auth_login():
     session["studio_user_id"] = user["id"]
     session["studio_role"] = user["role"]
 
-    target_after_login = next_url
+    target_after_login = _resolve_studio_post_login_redirect(user, explicit_next)
+    slug = str(user.get("tenant_slug") or "").strip().lower()
 
     if request.is_json:
         return jsonify({
             "status": "ok",
             "user": user,
             "csrf_token": security_core.get_csrf_token(session),
-            "redirect": target_after_login if user.get("status") == "APPROVED" else "/auth/pending"
+            "redirect": target_after_login if user.get("status") == "APPROVED" else "/auth/pending",
+            "tenant_urls": {"obs": f"/{slug}/obs", "mall": f"/{slug}/mall"} if slug else {},
         }), 200
 
     if user.get("status") != "APPROVED":
@@ -2047,7 +2493,7 @@ def studio_auth_login():
 
 @app.route('/auth/register', methods=['GET', 'POST'])
 def studio_auth_register():
-    """OBS 스튜디오 별도 방송자 회원가입 신청"""
+    """OBS 스튜디오 별도 방송자 회원가입 신청 (회원식별자 tenant_slug 포함)"""
     if request.method == 'GET':
         return render_template("studio_auth.html", mode="register", form_data={})
 
@@ -2068,10 +2514,18 @@ def studio_auth_register():
             "username": request.form.get("username", ""),
             "email": request.form.get("email", ""),
             "display_name": request.form.get("display_name", ""),
+            "tenant_slug": request.form.get("tenant_slug", ""),
             "phone": request.form.get("phone", ""),
             "password": request.form.get("password", ""),
+            "password_confirm": request.form.get("password_confirm", ""),
             "invite_code": request.form.get("invite_code", "")
         }
+
+    if str(form_data.get("password") or "") != str(form_data.get("password_confirm") or ""):
+        err_msg = "비밀번호와 비밀번호 확인이 일치하지 않습니다."
+        if request.is_json:
+            return jsonify({"status": "error", "message": err_msg}), 400
+        return render_template("studio_auth.html", mode="register", form_data=form_data, error=err_msg), 400
 
     res = database.create_studio_user(
         username=form_data.get("username", ""),
@@ -2080,7 +2534,9 @@ def studio_auth_register():
         display_name=form_data.get("display_name", ""),
         phone=form_data.get("phone", ""),
         invite_code=form_data.get("invite_code", ""),
-        ip_address=ip_addr
+        ip_address=ip_addr,
+        tenant_slug=form_data.get("tenant_slug", ""),
+        require_slug=True,
     )
     if not res.get("ok"):
         if request.is_json:
@@ -2092,23 +2548,29 @@ def studio_auth_register():
     session["studio_user_id"] = res["user_id"]
     session["studio_role"] = res["role"]
 
+    target_url = _resolve_studio_post_login_redirect(res) if res["status"] == "APPROVED" else "/auth/pending"
+    slug = str(res.get("tenant_slug") or "").strip().lower()
+
     if request.is_json:
         return jsonify({
             "status": "ok",
             "user_status": res["status"],
+            "tenant_slug": slug,
             "csrf_token": security_core.get_csrf_token(session),
-            "redirect": "/portal" if res["status"] == "APPROVED" else "/auth/pending"
+            "redirect": target_url,
+            "tenant_urls": {"obs": f"/{slug}/obs", "mall": f"/{slug}/mall"} if slug else {},
         }), 200
 
     if res["status"] == "APPROVED":
-        return redirect("/portal")
+        return redirect(target_url)
     return redirect(url_for("studio_auth_pending"))
 
 
 @app.route('/auth/pending', methods=['GET'])
 def studio_auth_pending():
-    """가입 승인 대기 / 정지 상태 안내 화면"""
-    return render_template("studio_auth.html", mode="pending")
+    """가입 승인 대기 / 반려 / 정지 / 해지 상태 안내 화면"""
+    cur_u = get_current_studio_user()
+    return render_template("studio_auth.html", mode="pending", studio_user=cur_u)
 
 
 @app.route('/auth/logout', methods=['GET', 'POST'])
@@ -2125,45 +2587,18 @@ def studio_auth_logout():
 
 @app.route('/studio/admin/users', methods=['GET'])
 def studio_admin_users_view():
-    """기존 경로 호환: 전용 관리자 콘솔(/admin)로 리다이렉트"""
-    return redirect("/admin")
+    """구 경로 호환: 플랫폼 통합 관리자 콘솔(/admin)로 리다이렉트(302)"""
+    return redirect("/admin", code=302)
 
 
-@app.route('/api/studio/admin/user-status', methods=['POST'])
-def api_studio_admin_user_status():
-    data = request.get_json(silent=True) or {}
-    uid = data.get("user_id")
-    new_st = data.get("status")
-    new_role = data.get("role")
-    cur_u = get_current_studio_user() or {}
-    ok = database.update_studio_user_status(
-        user_id=uid,
-        new_status=new_st,
-        new_role=new_role,
-        actor_id=cur_u.get("username", "admin"),
-        ip_address=str(request.remote_addr or "")
-    )
-    return jsonify({"status": "ok" if ok else "error"}), (200 if ok else 400)
-
-
-@app.route('/api/studio/admin/invite-code', methods=['POST'])
-def api_studio_admin_create_invite():
-    data = request.get_json(silent=True) or {}
-    cur_u = get_current_studio_user() or {}
-    res = database.create_studio_invite_code(
-        code=data.get("code", ""),
-        memo=data.get("memo", ""),
-        max_uses=data.get("max_uses", 10),
-        created_by=cur_u.get("username", "ADMIN")
-    )
-    return jsonify({"status": "ok" if res.get("ok") else "error", **res}), (200 if res.get("ok") else 400)
-
-
-@app.route('/api/studio/admin/invite-toggle', methods=['POST'])
-def api_studio_admin_toggle_invite():
-    data = request.get_json(silent=True) or {}
-    ok = database.toggle_studio_invite_code(data.get("code_id"), bool(data.get("is_active")))
-    return jsonify({"status": "ok" if ok else "error"}), (200 if ok else 400)
+@app.route('/api/studio/admin/<path:subpath>', methods=['GET', 'POST', 'PUT', 'DELETE', 'PATCH'])
+def api_studio_admin_deprecated(subpath):
+    """구 스튜디오 관리자 API 폐지 (/admin/api/* 일원화)"""
+    return jsonify({
+        "status": "error",
+        "code": "DEPRECATED_ENDPOINT",
+        "message": "구 스튜디오 관리자 API는 폐지되었습니다. /admin/api/* 경로를 이용해 주세요.",
+    }), 410
 
 
 # ==========================================
@@ -2177,7 +2612,9 @@ def broadcast_view():
 
 
 _dedup_lock = Lock()
-_recent_chat_fingerprints = {}  # key -> timestamp
+_recent_chat_fingerprints = _TenantScopedProxy(
+    lambda: tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["recent_chat_fingerprints"]
+)  # key -> timestamp
 
 
 def process_chat_payload(data):
@@ -2439,9 +2876,16 @@ def api_upload_image():
         import uuid
         ext = filename.rsplit('.', 1)[1].lower()
         unique_name = f"prod_{int(datetime.now().timestamp())}_{uuid.uuid4().hex[:8]}.{ext}"
-        save_path = os.path.join(UPLOAD_FOLDER, unique_name)
+        req_slug = _current_tenant_slug()
+        if req_slug:
+            target_dir = os.path.join(app.root_path, "static", "uploads", "tenants", req_slug, "products")
+            os.makedirs(target_dir, exist_ok=True)
+            save_path = os.path.join(target_dir, unique_name)
+            img_url = f"/static/uploads/tenants/{req_slug}/products/{unique_name}"
+        else:
+            save_path = os.path.join(UPLOAD_FOLDER, unique_name)
+            img_url = f"/static/uploads/products/{unique_name}"
         file.save(save_path)
-        img_url = f"/static/uploads/products/{unique_name}"
         return jsonify({"status": "ok", "url": img_url}), 200
     return jsonify({"status": "error", "message": "지원하지 않는 파일 형식입니다. (jpg, jfif, png, webp 가능)"}), 400
 
@@ -2522,7 +2966,7 @@ def api_cs_list():
     stats = cs_manager.get_stats()
     return jsonify({
         "status": "ok",
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "questions": questions,
         "stats": stats
     }), 200
@@ -2830,7 +3274,7 @@ def api_dashboard_summary():
 
     return jsonify({
         "status": "online",
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "timestamp": datetime.now().strftime("%H:%M:%S"),
         "platforms": platform_tracker.get_summary(),
         "stats": platform_tracker.get_stats(),
@@ -2860,7 +3304,7 @@ def api_chat_verify_sync():
     integrity = platform_tracker.verify_and_sync_with_db(limit=limit)
     return jsonify({
         "status": "ok",
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "chat_integrity": integrity,
         "stats": platform_tracker.get_stats(),
         "recent_chats": platform_tracker.get_recent_chats(limit),
@@ -2873,7 +3317,7 @@ def api_youtube_viewers():
     """유튜브 실시간 동시 시청자 수 및 접속 회원(아이디) 목록 반환 API"""
     return jsonify({
         "status": "ok",
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "youtube_viewers": platform_tracker.get_youtube_viewers_summary(),
         "tiktok_viewers": platform_tracker.get_tiktok_viewers_summary(),
         "instagram_viewers": platform_tracker.get_instagram_viewers_summary()
@@ -2885,7 +3329,7 @@ def api_tiktok_viewers():
     """틱톡 실시간 동시 시청자 수 및 접속 회원(아이디) 목록 반환 API"""
     return jsonify({
         "status": "ok",
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "tiktok_viewers": platform_tracker.get_tiktok_viewers_summary(),
         "youtube_viewers": platform_tracker.get_youtube_viewers_summary(),
         "instagram_viewers": platform_tracker.get_instagram_viewers_summary()
@@ -2897,7 +3341,7 @@ def api_instagram_viewers():
     """인스타그램 실시간 동시 시청자 수 및 접속 회원(아이디) 목록 반환 API"""
     return jsonify({
         "status": "ok",
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "instagram_viewers": platform_tracker.get_instagram_viewers_summary(),
         "youtube_viewers": platform_tracker.get_youtube_viewers_summary(),
         "tiktok_viewers": platform_tracker.get_tiktok_viewers_summary()
@@ -3051,7 +3495,8 @@ def api_chat_send():
 
     # 관제탑 실시간 채팅 입력창 연속 Enter / IME 중복 이벤트로 인한 2초 이내 동일 발송 중복 가드
     now_ts = time.time()
-    send_dedup_key = f"send_api:{platform_raw}:{mode}:{sender.strip().lower()}:{re.sub(r'\\s+', ' ', message).strip()}"
+    _norm_msg = re.sub(r'\s+', ' ', message).strip()
+    send_dedup_key = f"send_api:{platform_raw}:{mode}:{sender.strip().lower()}:{_norm_msg}"
     with _dedup_lock:
         prev_send_ts = _recent_chat_fingerprints.get(send_dedup_key)
         if isinstance(prev_send_ts, (int, float)) and (now_ts - float(prev_send_ts)) < 2.0:
@@ -3189,7 +3634,7 @@ def api_clear_mock():
 def api_clear_all():
     """사용자가 명시적으로 [초기화] 버튼을 눌렀을 때만 모든 채팅 및 통계를 0으로 초기화합니다."""
     global broadcast_reset_seq
-    broadcast_reset_seq += 1
+    _bump_broadcast_reset_seq()
     platform_tracker.clear_all()
     database.clear_all_chats()
     with _dedup_lock:
@@ -3202,7 +3647,7 @@ def api_clear_all():
         pass
     return jsonify({
         "status": "ok",
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "message": "모든 채팅 및 통계가 초기화되었습니다."
     }), 200
 
@@ -3221,7 +3666,7 @@ def api_broadcast_current_summary():
     sessions = database.get_broadcast_sessions(limit=50)
     return jsonify({
         "status": "ok",
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "is_restored_session": restored_info["is_restored"],
         "restored_session_id": restored_info["session_id"],
         "restored_session_title": restored_info["title"],
@@ -3283,7 +3728,7 @@ def finalize_and_archive_broadcast_session(title=None, save_empty=True, force_sa
     2) 채팅창, 주문 큐, 오버레이 핀 상품/타이머/자막을 초기 상태로 리셋하며 (등록된 상품 products는 100% 보존),
     3) 모든 열린 화면(스튜디오, 관제탑, 호스트, 오버레이)에 리셋 시퀀스(broadcast_reset_seq)를 브로드캐스트합니다.
     """
-    global pending_orders, broadcast_reset_seq
+    global pending_orders
     eff_title = str(title or "").strip()
     if not eff_title:
         try:
@@ -3296,7 +3741,7 @@ def finalize_and_archive_broadcast_session(title=None, save_empty=True, force_sa
         save_empty=save_empty,
         force_save=force_save
     )
-    broadcast_reset_seq += 1
+    _bump_broadcast_reset_seq()
     try:
         host_left_view_state["mode"] = "MONITOR"
         host_left_view_state["sub_mode"] = "LIVE"
@@ -3338,7 +3783,7 @@ def finalize_and_archive_broadcast_session(title=None, save_empty=True, force_sa
     except Exception:
         pass
     return {
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "archive": archive_res,
         "welcome_ticker": welcome_msg,
         "sessions": sessions,
@@ -3420,7 +3865,7 @@ def api_broadcast_restore_session(session_id):
     if not res.get("success"):
         return jsonify({"status": "error", "message": res.get("message", "복원 실패")}), 404
 
-    broadcast_reset_seq += 1
+    _bump_broadcast_reset_seq()
 
     # 메모리 트래커도 DB에서 다시 로드하여 즉시 동기화
     platform_tracker.clear_all()
@@ -3430,7 +3875,7 @@ def api_broadcast_restore_session(session_id):
 
     return jsonify({
         "status": "ok",
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "message": f"'{res.get('title')}' 방송 데이터를 성공적으로 불러왔습니다.",
         "restored": res
     }), 200
@@ -3453,8 +3898,12 @@ def api_broadcast_delete_session(session_id):
 
 @app.route('/api/broadcast/history/<int:session_id>/excel', methods=['GET'])
 def api_broadcast_history_excel(session_id):
-    """저장된 이전 방송의 주문 내역을 엑셀(.xlsx) 파일로 다운로드합니다."""
-    archive_dir = os.path.join(app.root_path, "static", "uploads", "archives")
+    """저장된 이전 방송의 주문 내역을 비공개 아카이브 경로에서 엑셀(.xlsx) 파일로 다운로드합니다."""
+    req_slug = _current_tenant_slug()
+    if req_slug:
+        archive_dir = os.path.join(app.root_path, "data", "tenants", req_slug, "archives")
+    else:
+        archive_dir = os.path.join(app.root_path, "data", "archives")
     os.makedirs(archive_dir, exist_ok=True)
     excel_path = os.path.join(archive_dir, f"broadcast_session_{session_id}.xlsx")
     ok = database.export_session_orders_to_excel(session_id, excel_path)
@@ -3563,10 +4012,17 @@ def api_overlay_upload_image():
 
     ext = file.filename.rsplit('.', 1)[1].lower()
     safe_name = f"overlay_{int(time.time())}_{uuid.uuid4().hex[:8]}.{ext}"
-    save_path = os.path.join(OVERLAY_UPLOAD_FOLDER, safe_name)
+    req_slug = _current_tenant_slug()
+    if req_slug:
+        target_dir = os.path.join(app.root_path, "static", "uploads", "tenants", req_slug, "overlays")
+        os.makedirs(target_dir, exist_ok=True)
+        save_path = os.path.join(target_dir, safe_name)
+        image_url = f"/static/uploads/tenants/{req_slug}/overlays/{safe_name}"
+    else:
+        save_path = os.path.join(OVERLAY_UPLOAD_FOLDER, safe_name)
+        image_url = f"/static/uploads/overlays/{safe_name}"
     try:
         file.save(save_path)
-        image_url = f"/static/uploads/overlays/{safe_name}"
         return jsonify({"status": "ok", "url": image_url, "filename": safe_name}), 200
     except Exception as e:
         return jsonify({"status": "error", "message": f"파일 저장 실패: {str(e)}"}), 500
@@ -3655,7 +4111,7 @@ def api_overlay_data():
 
     return jsonify({
         "status": "ok",
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "pinned_product": pinned_product,
         "timer": flash_timer,
         "recent_orders": recent_orders,
@@ -3889,11 +4345,13 @@ def pull_and_apply_pending_mall_orders(mall_url=None, sync_secret=None):
 
 class CloudMallSyncWorker:
     """
-    방송자 PC 로컬 라이브 에이전트 ↔ 외부 클라우드 CSR 쇼핑몰 간 경량 Outbound 동기화 워커
+    방송자 PC 로컬 라이브 에이전트 ↔ 외부 클라우드/분양 CSR 쇼핑몰 간 경량 Outbound 동기화 워커
     - 영상 데이터 전송 없이 오직 상태 변화, 5초 주기 라이브 하트비트, 신규 주문 증분 Pull만 수행합니다.
     """
-    def __init__(self):
+    def __init__(self, tenant_slug: str = ""):
+        self.tenant_slug = tenant_core.normalize_tenant_slug(tenant_slug)
         self._started = False
+        self._stop_event = threading.Event()
         self._lock = Lock()
         self._last_pushed_sig = None
         self._last_hb_ts = 0.0
@@ -3903,33 +4361,63 @@ class CloudMallSyncWorker:
             if self._started:
                 return
             self._started = True
-        threading.Thread(target=self._loop, daemon=True, name="CloudMallSyncWorker").start()
+            self._stop_event.clear()
+        threading.Thread(
+            target=self._loop,
+            daemon=True,
+            name=f"CloudMallSyncWorker:{self.tenant_slug or '__hq__'}",
+        ).start()
+
+    def stop(self):
+        with self._lock:
+            self._started = False
+            self._stop_event.set()
+
+    def _run_once(self):
+        snap = _collect_current_live_sync_snapshot()
+        sig_obj = {k: v for k, v in snap.items() if k != "heartbeat"}
+        sig = json.dumps(sig_obj, sort_keys=True, ensure_ascii=False)
+        now = time.time()
+
+        if sig != self._last_pushed_sig:
+            database.sync_to_shopping_mall("live_state", snap)
+            self._last_pushed_sig = sig
+            self._last_hb_ts = now
+        elif snap["is_live"] and (now - self._last_hb_ts) >= 5.0:
+            database.sync_to_shopping_mall("heartbeat", {"is_live": True, "heartbeat": True})
+            self._last_hb_ts = now
+
+        cfg = database.get_cloud_mall_config(tenant_slug=self.tenant_slug or None)
+        if cfg["is_remote"] or cfg["agent_only_mode"]:
+            pull_and_apply_pending_mall_orders(cfg["mall_url"], cfg["sync_secret"])
 
     def _loop(self):
-        while True:
+        while not self._stop_event.is_set():
             try:
-                snap = _collect_current_live_sync_snapshot()
-                sig_obj = {k: v for k, v in snap.items() if k != "heartbeat"}
-                sig = json.dumps(sig_obj, sort_keys=True, ensure_ascii=False)
-                now = time.time()
-
-                if sig != self._last_pushed_sig:
-                    database.sync_to_shopping_mall("live_state", snap)
-                    self._last_pushed_sig = sig
-                    self._last_hb_ts = now
-                elif snap["is_live"] and (now - self._last_hb_ts) >= 5.0:
-                    database.sync_to_shopping_mall("heartbeat", {"is_live": True, "heartbeat": True})
-                    self._last_hb_ts = now
-
-                cfg = database.get_cloud_mall_config()
-                if cfg["is_remote"] or cfg["agent_only_mode"]:
-                    pull_and_apply_pending_mall_orders(cfg["mall_url"], cfg["sync_secret"])
+                if self.tenant_slug:
+                    t_row = database.get_tenant_by_slug(self.tenant_slug)
+                    if not t_row or str(t_row.get("status") or "").upper() != "APPROVED":
+                        time.sleep(2.0)
+                        continue
+                    obs_db = str(t_row.get("obs_db_path") or "").strip() or os.path.join(
+                        app.root_path, "data", "tenants", self.tenant_slug, "obs.db"
+                    )
+                    with database.tenant_obs_db_context(obs_db, tenant_slug=self.tenant_slug):
+                        self._run_once()
+                else:
+                    self._run_once()
             except Exception:
                 pass
             time.sleep(2.0)
 
 
-cloud_mall_sync_worker = CloudMallSyncWorker()
+cloud_mall_sync_worker = _TenantScopedProxy(
+    lambda: tenant_runtime.get_or_create_tenant_service(
+        _current_runtime_slug(),
+        "cloud_mall_sync_worker",
+        lambda s=_current_runtime_slug(): CloudMallSyncWorker(tenant_slug=s),
+    )
+)
 
 
 @app.route('/api/agent/health', methods=['GET', 'OPTIONS'])
@@ -4082,48 +4570,19 @@ public_tunnel_renew_event = threading.Event()
 _public_tunnel_thread_started = False
 bridged_wifi_ip = None
 webrtc_lock = Lock()
-webrtc_sessions = {}  # peer_id -> {"offer": dict, "answer": dict|None, "created_at": float, "answered": bool, "cam": int}
+webrtc_sessions = _TenantScopedProxy(
+    lambda: tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["webrtc_sessions"]
+)  # peer_id -> {"offer": dict, "answer": dict|None, "created_at": float, "answered": bool, "cam": int}
 
 # 🎥 듀얼 카메라(CAM 1 / CAM 2) 채널별 프레임·타임스탬프·시퀀스·WebRTC·클라이언트 진단 상태
-camera_channels = {
-    1: {
-        "frame": None,
-        "timestamp": 0.0,
-        "seq": 0,
-        "source": "none",
-        "intervals_ms": [],
-        "webrtc_heartbeat": 0.0,
-        "client_state": "idle",
-        "client_message": "",
-        "client_ip": "",
-        "client_updated_at": 0.0,
-    },
-    2: {
-        "frame": None,
-        "timestamp": 0.0,
-        "seq": 0,
-        "source": "none",
-        "intervals_ms": [],
-        "webrtc_heartbeat": 0.0,
-        "client_state": "idle",
-        "client_message": "",
-        "client_ip": "",
-        "client_updated_at": 0.0,
-    },
-}
+camera_channels = _TenantScopedProxy(
+    lambda: tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["camera_channels"]
+)
 
 camera_switcher_lock = Lock()
-camera_switcher_state = {
-    "active_main_cam": 1,            # 1 (CAM 1) | 2 (CAM 2)
-    "layout_mode": "single",         # "single" (단독) | "pip" (PIP 동시화면) | "split_v" (상하 2분할) | "split_h" (좌우 2분할)
-    "pip_position": "bottom-right",  # "bottom-right" | "top-right" | "bottom-left" | "top-left"
-    "pip_scale": 0.32,               # 0.22 ~ 0.45
-    "cam1_label": "CAM 1 (메인/정면)",
-    "cam2_label": "CAM 2 (서브/디테일)",
-    "cam1_mirrored": False,
-    "cam2_mirrored": False,
-    "updated_at": 0.0,
-}
+camera_switcher_state = _TenantScopedProxy(
+    lambda: tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["camera_switcher_state"]
+)
 _camera_switcher_loaded = False
 
 
@@ -4138,10 +4597,10 @@ def _parse_cam_slot(raw_val, default_slot=1):
 
 
 def get_camera_switcher_state():
-    global _camera_switcher_loaded
+    rt_state = tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())
     with camera_switcher_lock:
-        if not _camera_switcher_loaded:
-            _camera_switcher_loaded = True
+        if not rt_state.get("camera_switcher_loaded"):
+            rt_state["camera_switcher_loaded"] = True
             try:
                 saved_main = database.get_overlay_state("cam_switcher_active_main", 1)
                 saved_layout = database.get_overlay_state("cam_switcher_layout_mode", "single")
@@ -7065,7 +7524,7 @@ def api_host_data():
     return jsonify({
         "status": "ok",
         "is_live": any_live,
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "host_reload_seq": host_reload_seq,
         "broadcast_started_at": started_at_str,
         "broadcast_started_ms": started_ms,
@@ -11292,8 +11751,12 @@ class YouTubeDirectStreamer:
             }
 
 
-youtube_chat_poller = YouTubeDirectChatPoller()
-youtube_direct_streamer = YouTubeDirectStreamer()
+youtube_chat_poller = _TenantScopedProxy(
+    lambda: tenant_runtime.get_or_create_tenant_service(_current_runtime_slug(), "youtube_chat_poller", YouTubeDirectChatPoller)
+)
+youtube_direct_streamer = _TenantScopedProxy(
+    lambda: tenant_runtime.get_or_create_tenant_service(_current_runtime_slug(), "youtube_direct_streamer", YouTubeDirectStreamer)
+)
 
 
 class TikTokDirectChatPoller:
@@ -11485,7 +11948,9 @@ class TikTokDirectChatPoller:
         if not msg_text:
             return
         dedup_key = str(msg_id or f"tt_{author}_{msg_text}")
-        norm_content_key = f"tt_norm_{re.sub(r'\\s+', ' ', author).strip().lower()}_{re.sub(r'\\s+', ' ', msg_text).strip()}"
+        _tt_author_norm = re.sub(r'\s+', ' ', author).strip().lower()
+        _tt_msg_norm = re.sub(r'\s+', ' ', msg_text).strip()
+        norm_content_key = f"tt_norm_{_tt_author_norm}_{_tt_msg_norm}"
         with self.lock:
             if dedup_key in self.seen_ids or norm_content_key in self.seen_ids:
                 return
@@ -12055,8 +12520,18 @@ class TikTokDirectStreamer(YouTubeDirectStreamer):
             }
 
 
-tiktok_chat_poller = TikTokDirectChatPoller()
-tiktok_direct_streamer = TikTokDirectStreamer(master_streamer=youtube_direct_streamer)
+tiktok_chat_poller = _TenantScopedProxy(
+    lambda: tenant_runtime.get_or_create_tenant_service(_current_runtime_slug(), "tiktok_chat_poller", TikTokDirectChatPoller)
+)
+tiktok_direct_streamer = _TenantScopedProxy(
+    lambda: tenant_runtime.get_or_create_tenant_service(
+        _current_runtime_slug(),
+        "tiktok_direct_streamer",
+        lambda s=_current_runtime_slug(): TikTokDirectStreamer(
+            master_streamer=tenant_runtime.get_or_create_tenant_service(s, "youtube_direct_streamer", YouTubeDirectStreamer)
+        ),
+    )
+)
 
 
 class InstagramDirectChatPoller:
@@ -12168,7 +12643,9 @@ class InstagramDirectChatPoller:
         if not msg_text:
             return
         dedup_key = str(msg_id or f"ig_{author}_{msg_text}")
-        norm_content_key = f"ig_norm_{re.sub(r'\\s+', ' ', author).strip().lower()}_{re.sub(r'\\s+', ' ', msg_text).strip()}"
+        _ig_author_norm = re.sub(r'\s+', ' ', author).strip().lower()
+        _ig_msg_norm = re.sub(r'\s+', ' ', msg_text).strip()
+        norm_content_key = f"ig_norm_{_ig_author_norm}_{_ig_msg_norm}"
         with self.lock:
             if dedup_key in self.seen_ids or norm_content_key in self.seen_ids:
                 return
@@ -12739,10 +13216,18 @@ class InstagramDirectStreamer(YouTubeDirectStreamer):
             }
 
 
-instagram_chat_poller = InstagramDirectChatPoller()
-instagram_direct_streamer = InstagramDirectStreamer(
-    master_streamer=youtube_direct_streamer,
-    secondary_master=tiktok_direct_streamer
+instagram_chat_poller = _TenantScopedProxy(
+    lambda: tenant_runtime.get_or_create_tenant_service(_current_runtime_slug(), "instagram_chat_poller", InstagramDirectChatPoller)
+)
+instagram_direct_streamer = _TenantScopedProxy(
+    lambda: tenant_runtime.get_or_create_tenant_service(
+        _current_runtime_slug(),
+        "instagram_direct_streamer",
+        lambda s=_current_runtime_slug(): InstagramDirectStreamer(
+            master_streamer=tenant_runtime.get_or_create_tenant_service(s, "youtube_direct_streamer", YouTubeDirectStreamer),
+            secondary_master=tenant_runtime.get_or_create_tenant_service(s, "tiktok_direct_streamer", TikTokDirectStreamer),
+        ),
+    )
 )
 youtube_direct_streamer._secondary_streamers = [tiktok_direct_streamer, instagram_direct_streamer]
 
@@ -12836,7 +13321,7 @@ def api_youtube_status():
     return jsonify({
         "status": "ok",
         "broadcast_active": bool(yt_state.get("active") or tt_state.get("active") or ig_state.get("active")),
-        "broadcast_reset_seq": broadcast_reset_seq,
+        "broadcast_reset_seq": _get_broadcast_reset_seq(),
         "chat": youtube_chat_poller.get_state(),
         "rtmp": yt_state,
         "tiktok_chat": tiktok_chat_poller.get_state(),
@@ -15389,7 +15874,9 @@ def run_ninja_ws_listener():
                             c_name = inner.get('chatname') or inner.get('username') or inner.get('author') or '익명'
                             c_msg = inner.get('chatmessage') or inner.get('message') or inner.get('text') or ''
                             msg_id = str(inner.get("id") or f"{c_name}_{c_msg}")
-                            norm_sig = f"sig:{re.sub(r'\\s+', ' ', str(c_name)).strip().lower()}:{re.sub(r'\\s+', ' ', str(c_msg)).strip()}"
+                            _sig_name = re.sub(r'\s+', ' ', str(c_name)).strip().lower()
+                            _sig_msg = re.sub(r'\s+', ' ', str(c_msg)).strip()
+                            norm_sig = f"sig:{_sig_name}:{_sig_msg}"
                             with seen_lock:
                                 if msg_id in seen_ids or norm_sig in seen_ids:
                                     continue
@@ -15930,6 +16417,142 @@ def run_local_to_cloud_camera_bridge():
             time.sleep(1.5)
 
 
+def _teardown_live_server_runtime_for_tenant(tenant_slug: str, reason: str = "") -> dict:
+    """SUSPENDED / TERMINATED 전환 시 활성 FFmpeg/Playwright/채팅폴러/에이전트/토큰을 즉시 종료·무효화합니다."""
+    stopped = []
+    slug = tenant_core.normalize_tenant_slug(tenant_slug)
+    _cached_tenant_cam_tokens.pop(slug, None)
+    _cached_tenant_ov_tokens.pop(slug, None)
+    stopped.append("tenant_token_caches")
+
+    for streamer_name in ("youtube_direct_streamer", "tiktok_direct_streamer", "instagram_direct_streamer"):
+        obj = globals().get(streamer_name)
+        if obj is not None:
+            try:
+                st = obj.get_state() if hasattr(obj, "get_state") else {}
+                obj_slug = tenant_core.normalize_tenant_slug((st or {}).get("tenant_slug") or "")
+                if not obj_slug or obj_slug == slug:
+                    if hasattr(obj, "stop"):
+                        obj.stop()
+                        stopped.append(streamer_name)
+            except Exception:
+                pass
+
+    for poller_name in ("youtube_chat_poller", "tiktok_chat_poller", "instagram_chat_poller"):
+        obj = globals().get(poller_name)
+        if obj is not None and getattr(obj, "active", False):
+            try:
+                obj.disconnect()
+                stopped.append(poller_name)
+            except Exception:
+                pass
+
+    bridge_obj = globals().get("simulcast_automation_bridge")
+    if bridge_obj is not None:
+        try:
+            bridge_obj.stop_all(close_browsers=True)
+            stopped.append("simulcast_automation_bridge")
+        except Exception:
+            pass
+
+    mirror_obj = globals().get("host_site_mirror")
+    if mirror_obj is not None:
+        try:
+            mirror_obj.stop()
+            stopped.append("host_site_mirror")
+        except Exception:
+            pass
+
+    try:
+        if remote_bridged_local_host_info.get("local_ip"):
+            remote_bridged_local_host_info["local_ip"] = ""
+            remote_bridged_local_host_info["pc_ip"] = ""
+            remote_bridged_local_host_info["cameras"] = {}
+            remote_bridged_local_host_info["updated_at"] = 0.0
+            stopped.append("remote_bridged_local_host_info")
+    except Exception:
+        pass
+
+    return {"stopped": stopped}
+
+
+tenant_runtime.register_tenant_teardown_hook(_teardown_live_server_runtime_for_tenant)
+
+
+class TenantGatewayMiddleware:
+    """
+    /<tenant_slug>/obs/* 및 /<tenant_slug>/mall/* 동적 프리픽스 라우팅 미들웨어.
+    1차 경로 세그먼트가 시스템 예약어(RESERVED_SLUGS / WINDOWS_RESERVED_DEVICE_NAMES)면 공용 영역으로 최우선 라우팅합니다.
+    """
+
+    _OBS_SUBPATH_ALIASES = {
+        "": "/portal",
+        "/": "/portal",
+        "/studio": "/overlay/studio",
+        "/overlay": "/overlay/obs",
+    }
+
+    def __init__(self, obs_wsgi_app):
+        self.obs_wsgi_app = obs_wsgi_app
+        self._mall_wsgi_app = None
+        self._mall_lock = threading.Lock()
+
+    def _get_mall_wsgi_app(self):
+        if self._mall_wsgi_app is not None:
+            return self._mall_wsgi_app
+        with self._mall_lock:
+            if self._mall_wsgi_app is not None:
+                return self._mall_wsgi_app
+            mall_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shopping_mall")
+            if mall_dir not in sys.path:
+                sys.path.insert(0, mall_dir)
+            import importlib
+            mall_mod = importlib.import_module("shopping_mall.app")
+            self._mall_wsgi_app = mall_mod.app.wsgi_app
+            return self._mall_wsgi_app
+
+    def __call__(self, environ, start_response):
+        path = environ.get("PATH_INFO") or "/"
+        parts = [p for p in path.split("/") if p]
+        if not parts:
+            return self.obs_wsgi_app(environ, start_response)
+
+        seg1 = parts[0].lower()
+        if seg1 in tenant_core.RESERVED_SLUGS or seg1 in tenant_core.WINDOWS_RESERVED_DEVICE_NAMES:
+            return self.obs_wsgi_app(environ, start_response)
+
+        if len(parts) >= 2 and parts[1].lower() in ("obs", "mall"):
+            slug = seg1
+            area = parts[1].lower()
+            sub_parts = parts[2:]
+            subpath = ("/" + "/".join(sub_parts)) if sub_parts else ""
+            if path.endswith("/") and subpath and not subpath.endswith("/"):
+                subpath += "/"
+
+            environ = dict(environ)
+            environ["live.tenant_slug"] = slug
+            environ["live.tenant_area"] = area
+            environ["live.obs_base_url"] = f"/{slug}/obs"
+            environ["live.mall_base_url"] = f"/{slug}/mall"
+
+            if area == "obs":
+                mapped = self._OBS_SUBPATH_ALIASES.get(subpath, subpath or "/portal")
+                environ["PATH_INFO"] = mapped
+                return self.obs_wsgi_app(environ, start_response)
+
+            # area == "mall"
+            mapped_mall = subpath or "/"
+            environ["SCRIPT_NAME"] = f"/{slug}/mall"
+            environ["PATH_INFO"] = mapped_mall
+            mall_wsgi = self._get_mall_wsgi_app()
+            return mall_wsgi(environ, start_response)
+
+        return self.obs_wsgi_app(environ, start_response)
+
+
+app.wsgi_app = TenantGatewayMiddleware(app.wsgi_app)
+
+
 if __name__ == '__main__':
     port = int(os.getenv("SERVER_PORT", 5000))
     https_port = int(os.getenv("HTTPS_PORT", 5443))
@@ -15947,22 +16570,20 @@ if __name__ == '__main__':
 
     init_excel()
 
-    # 저장된 유튜브 채널 핸들이 CP949 인코딩 깨짐(@???-0313) 상태인 경우 자동 복원 및 자동 연결
-    try:
-        saved_yt_ch = database.get_overlay_state("youtube_channel_input", "")
-        if "???" in str(saved_yt_ch) or not str(saved_yt_ch).strip():
-            saved_yt_ch = "@더바인-0313"
-            database.set_overlay_state("youtube_channel_input", saved_yt_ch)
-        if saved_yt_ch and not youtube_chat_poller.active:
-            youtube_chat_poller.connect(saved_yt_ch)
-        saved_tt_ch = str(database.get_overlay_state("tiktok_channel_input", "") or "").strip()
-        if saved_tt_ch and not tiktok_chat_poller.active:
-            tiktok_chat_poller.connect(saved_tt_ch)
-        saved_ig_ch = str(database.get_overlay_state("instagram_channel_input", "") or "").strip()
-        if saved_ig_ch and not instagram_chat_poller.active:
-            instagram_chat_poller.connect(saved_ig_ch)
-    except Exception:
-        pass
+    # Phase 1: 부팅 시 하드코딩 고정 채널(@더바인-0313 등) 및 자동 챗 폴러 연결 기본 비활성화
+    if os.getenv("ENABLE_LEGACY_BOOT_CHAT_POLLER", "0").strip() in ("1", "true", "True", "yes"):
+        try:
+            saved_yt_ch = str(database.get_overlay_state("youtube_channel_input", "") or "").strip()
+            if saved_yt_ch and "???" not in saved_yt_ch and not youtube_chat_poller.active:
+                youtube_chat_poller.connect(saved_yt_ch)
+            saved_tt_ch = str(database.get_overlay_state("tiktok_channel_input", "") or "").strip()
+            if saved_tt_ch and not tiktok_chat_poller.active:
+                tiktok_chat_poller.connect(saved_tt_ch)
+            saved_ig_ch = str(database.get_overlay_state("instagram_channel_input", "") or "").strip()
+            if saved_ig_ch and not instagram_chat_poller.active:
+                instagram_chat_poller.connect(saved_ig_ch)
+        except Exception:
+            pass
 
     # 네트워크 & RTMP 자가 복구 워치독 가동
     start_network_self_healing_watchdog()
@@ -15996,15 +16617,18 @@ if __name__ == '__main__':
         tunnel_thread = threading.Thread(target=run_public_https_tunnel, args=(port,), daemon=True)
         tunnel_thread.start()
 
-    # 클라우드/독립 쇼핑몰 Outbound 동기화 워커 가동 및 모드별 쇼핑몰 자동 기동 제어
+    # Phase 1: 부팅 시 전역 자동 동기화 차단 및 본사 6001 쇼핑몰 프로세스 기동 제어(AUTO_START_HQ_MALL)
     try:
         mall_cfg = database.get_cloud_mall_config()
-        database.sync_all_products_to_shopping_mall(is_live=False)
-        cloud_mall_sync_worker.start()
+        if os.getenv("AUTO_SYNC_MALL_ON_BOOT", "0").strip() in ("1", "true", "True", "yes"):
+            database.sync_all_products_to_shopping_mall(is_live=False)
+            cloud_mall_sync_worker.start()
+        elif mall_cfg["agent_only_mode"]:
+            cloud_mall_sync_worker.start()
 
         if mall_cfg["agent_only_mode"]:
             print(f"☁️ [로컬 라이브 에이전트 단독 모드] 외부 쇼핑몰 Outbound 연동 활성: {mall_cfg['mall_url']}", flush=True)
-        else:
+        elif os.getenv("AUTO_START_HQ_MALL", "1").strip() not in ("0", "false", "False", "no"):
             mall_app_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shopping_mall", "app.py")
             if os.path.exists(mall_app_path):
                 import socket

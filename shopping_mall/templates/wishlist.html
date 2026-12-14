@@ -14,7 +14,7 @@
         </div>
 
         <div class="ax-admin-controls">
-            <a href="/" class="ax-btn ax-btn-secondary">스토어 홈 둘러보기</a>
+            <a href="{{ mall_base_url or '/' }}" class="ax-btn ax-btn-secondary">스토어 홈 둘러보기</a>
             <button type="button" id="btnClearWishlist" onclick="clearMallWishlist()" class="ax-btn ax-btn-danger-soft ax-is-hidden">전체 비우기</button>
         </div>
     </div>
@@ -56,7 +56,7 @@
                     <h3 style="font-size:1.125rem; font-weight:800; color:var(--ax-text-primary);">찜한 상품이 없습니다</h3>
                     <p style="color:var(--ax-text-secondary); margin-top:6px; font-size:0.875rem;">스토어 홈 또는 상품 상세 화면에서 하트 버튼을 눌러 관심 상품을 담아보세요.</p>
                     <div style="margin-top:18px;">
-                        <a href="/" class="ax-btn ax-btn-primary">상품 구경하러 가기</a>
+                        <a href="${window.__mallUrl('/')}" class="ax-btn ax-btn-primary">상품 구경하러 가기</a>
                     </div>
                 </div>`;
             return;
@@ -76,7 +76,7 @@
             return `
                 <article class="ax-kpi-card ax-product-card" data-wishlist-card-num="${num}">
                     <div class="ax-product-thumb-wrap">
-                        <a href="/product/${num}" class="ax-product-thumb">
+                        <a href="${window.__mallUrl('/product/' + num)}" class="ax-product-thumb">
                             ${thumbMedia}
                         </a>
                         <button type="button"
@@ -93,7 +93,7 @@
                         <div data-csr-stock-num="${num}" data-csr-cat="${window.mallEscapeHtml(catName)}" class="ax-product-meta ax-num">
                             ${window.mallEscapeHtml(catName)} · 잔여 ${Number(p.total_stock || 0)}개
                         </div>
-                        <a href="/product/${num}" class="ax-product-title">${window.mallEscapeHtml(p.name || '')}</a>
+                        <a href="${window.__mallUrl('/product/' + num)}" class="ax-product-title">${window.mallEscapeHtml(p.name || '')}</a>
                         <div style="margin-top:auto;">
                             <div class="ax-price-row">
                                 ${activeDisc > 0 ? `<span class="ax-discount-pct ax-num">${activeDisc}%</span>` : ''}
@@ -101,7 +101,7 @@
                                 ${consumerPrice > activePrice ? `<span class="ax-price-strike ax-num">${consumerPrice.toLocaleString()}원</span>` : ''}
                             </div>
                             <div class="ax-product-actions">
-                                <a href="/product/${num}" class="ax-btn ax-btn-secondary ax-btn-sm" style="flex:0.8;">상세</a>
+                                <a href="${window.__mallUrl('/product/' + num)}" class="ax-btn ax-btn-secondary ax-btn-sm" style="flex:0.8;">상세</a>
                                 <button type="button" data-product-num="${num}" onclick="wishlistAddCart(Number(this.dataset.productNum))" class="ax-btn ax-btn-outline-charcoal ax-btn-sm" style="flex:0.95;">담기</button>
                                 <button type="button" data-product-num="${num}" onclick="wishlistQuickBuy(Number(this.dataset.productNum))" class="ax-btn ax-btn-primary ax-btn-sm" style="flex:1.25;">바로구매</button>
                             </div>

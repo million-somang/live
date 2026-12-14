@@ -15,15 +15,15 @@
         <p class="ax-page-sub">{{ store_info.company_name }}({{ store_info.brand_name }}) 공식 온라인 스토어의 약관 및 소비자 보호 기준 안내입니다. · 시행일: <span class="ax-num">{{ store_info.effective_date }}</span></p>
     </div>
     <div class="ax-toolbar-actions">
-        <a href="/" class="ax-btn ax-btn-secondary">스토어 홈으로</a>
-        <a href="/orders" class="ax-btn ax-btn-primary">주문/배송 조회</a>
+        <a href="{{ mall_base_url or '/' }}" class="ax-btn ax-btn-secondary">스토어 홈으로</a>
+        <a href="{{ mall_base_url }}/orders" class="ax-btn ax-btn-primary">주문/배송 조회</a>
     </div>
 </div>
 
 <nav class="ax-segmented-bar" style="margin-bottom:18px;" aria-label="스토어 약관 문서 전환">
-    <a href="/policy/terms" class="ax-tab-btn {% if doc_type == 'terms' %}active{% endif %}">이용약관</a>
-    <a href="/policy/privacy" class="ax-tab-btn {% if doc_type == 'privacy' %}active{% endif %}">개인정보처리방침</a>
-    <a href="/policy/guide" class="ax-tab-btn {% if doc_type == 'guide' %}active{% endif %}">교환·반품·배송 안내</a>
+    <a href="{{ mall_base_url }}/policy/terms" class="ax-tab-btn {% if doc_type == 'terms' %}active{% endif %}">이용약관</a>
+    <a href="{{ mall_base_url }}/policy/privacy" class="ax-tab-btn {% if doc_type == 'privacy' %}active{% endif %}">개인정보처리방침</a>
+    <a href="{{ mall_base_url }}/policy/guide" class="ax-tab-btn {% if doc_type == 'guide' %}active{% endif %}">교환·반품·배송 안내</a>
 </nav>
 
 {% if doc_type == 'terms' %}

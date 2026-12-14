@@ -13,15 +13,15 @@
 
 {% block content %}
 <div class="ax-breadcrumb-bar">
-    <a href="/" class="ax-btn ax-btn-secondary ax-btn-sm">
+    <a href="{{ mall_base_url or '/' }}" class="ax-btn ax-btn-secondary ax-btn-sm">
         <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
         <span>전체 상품 목록</span>
     </a>
     <nav id="pdCategoryBreadcrumb" class="ax-cat-breadcrumb" aria-label="상품 카테고리 경로">
-        <a href="/" class="ax-cat-crumb-link">홈</a>
+        <a href="{{ mall_base_url or '/' }}" class="ax-cat-crumb-link">홈</a>
         {% for crumb in (product_category_path or []) %}
         <span class="ax-cat-crumb-sep" aria-hidden="true">&gt;</span>
-        <a href="/?category={{ crumb.code | urlencode }}" class="ax-cat-crumb-link {% if loop.last %}is-current{% endif %}">{{ crumb.name }}</a>
+        <a href="{{ mall_base_url or '/' }}?category={{ crumb.code | urlencode }}" class="ax-cat-crumb-link {% if loop.last %}is-current{% endif %}">{{ crumb.name }}</a>
         {% endfor %}
     </nav>
 </div>
@@ -304,7 +304,7 @@
             <div style="font-size:0.92rem; font-weight:800; color:var(--ax-text-primary);">로그인한 회원만 리뷰를 작성할 수 있습니다</div>
             <div style="font-size:0.8125rem; color:var(--ax-text-secondary); margin-top:3px;">로그인하시면 현재 보고 계신 상품 페이지로 돌아와 바로 후기를 등록하실 수 있습니다.</div>
         </div>
-        <a href="/auth/login?next=/product/{{ product.num }}" class="ax-btn ax-btn-primary ax-btn-sm">로그인하고 리뷰 작성하기</a>
+        <a href="{{ mall_base_url }}/auth/login?next={{ mall_base_url }}/product/{{ product.num }}" class="ax-btn ax-btn-primary ax-btn-sm">로그인하고 리뷰 작성하기</a>
     </div>
     {% endif %}
 
@@ -391,7 +391,7 @@
             <div class="ax-section-title">로그인한 회원만 상품 문의를 등록할 수 있습니다</div>
             <p class="ax-page-sub">비밀글을 포함한 상품 Q&amp;A 작성 및 본인 글 확인은 로그인 후 이용하실 수 있습니다.</p>
         </div>
-        <a href="/auth/login?next=/product/{{ product.num }}" class="ax-btn ax-btn-primary ax-btn-sm">로그인하고 Q&amp;A 작성하기</a>
+        <a href="{{ mall_base_url }}/auth/login?next={{ mall_base_url }}/product/{{ product.num }}" class="ax-btn ax-btn-primary ax-btn-sm">로그인하고 Q&amp;A 작성하기</a>
     </div>
     {% endif %}
 
@@ -445,7 +445,7 @@
         {% set wish_active_cls = 'is-active' if rp.num in (user_wishlist_nums or []) else '' %}
         <article class="ax-kpi-card ax-product-card">
             <div class="ax-product-thumb-wrap">
-                <a href="/product/{{ rp.num }}" class="ax-product-thumb">
+                <a href="{{ mall_base_url }}/product/{{ rp.num }}" class="ax-product-thumb">
                     {% if rp.image_url %}
                     <img src="{{ rp.image_url }}" alt="{{ rp.name }}" loading="lazy">
                     {% else %}
@@ -466,7 +466,7 @@
                 <div data-csr-stock-num="{{ rp.num }}" data-csr-cat="{{ rp_cat }}" class="ax-product-meta ax-num">
                     {{ rp_cat }} · 잔여 {{ rp.total_stock }}개
                 </div>
-                <a href="/product/{{ rp.num }}" class="ax-product-title">
+                <a href="{{ mall_base_url }}/product/{{ rp.num }}" class="ax-product-title">
                     {{ rp.name }}
                 </a>
                 <div style="margin-top:auto;">
@@ -482,7 +482,7 @@
                         {% endif %}
                     </div>
                     <div class="ax-product-actions">
-                        <a href="/product/{{ rp.num }}" class="ax-btn ax-btn-secondary ax-btn-sm" style="flex:0.8;">
+                        <a href="{{ mall_base_url }}/product/{{ rp.num }}" class="ax-btn ax-btn-secondary ax-btn-sm" style="flex:0.8;">
                             상세
                         </a>
                         <button type="button" data-product-num="{{ rp.num }}" onclick="relatedCartByNum(Number(this.dataset.productNum))" class="ax-btn ax-btn-outline-charcoal ax-btn-sm" style="flex:0.95;">
@@ -1017,7 +1017,7 @@
             const data = await res.json();
             if (res.status === 401) {
                 alert(data.message || '로그인한 회원만 리뷰를 작성할 수 있습니다.');
-                window.location.href = `/auth/login?next=/product/${pdProduct.num}`;
+                window.location.href = window.__mallUrl('/auth/login?next=' + encodeURIComponent(window.__mallUrl('/product/' + pdProduct.num)));
                 return;
             }
             if (!res.ok || data.status !== 'ok') {
@@ -1103,7 +1103,7 @@
             const data = await res.json();
             if (res.status === 401) {
                 alert(data.message || '로그인한 회원만 상품 문의를 작성할 수 있습니다.');
-                window.location.href = '/auth/login?next=/product/' + Number(pdProduct.num);
+                window.location.href = window.__mallUrl('/auth/login?next=' + encodeURIComponent(window.__mallUrl('/product/' + Number(pdProduct.num))));
                 return;
             }
             if (!res.ok || data.status !== 'ok') {

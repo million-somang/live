@@ -23,7 +23,7 @@
         <div id="coAddressBookBar" class="ax-address-picker-bar ax-is-hidden">
             <div class="ax-address-picker-head">
                 <label class="ax-label" for="coAddressBookSelect">저장된 배송지 선택</label>
-                <a href="/mypage" class="ax-auth-link-accent">배송지 주소록 관리</a>
+                <a href="{{ mall_base_url }}/mypage" class="ax-auth-link-accent">배송지 주소록 관리</a>
             </div>
             <select id="coAddressBookSelect" class="ax-select ax-select-compact"></select>
         </div>
@@ -502,7 +502,7 @@
     function initCheckoutPage() {
         __coTargetItems = _getCheckoutTargetItems();
         if (__coTargetItems.length === 0) {
-            window.location.href = '/cart';
+            window.location.href = window.__mallUrl('/cart');
             return;
         }
         _renderCheckoutItemsSummary(__coTargetItems);
@@ -512,7 +512,7 @@
                 loadCheckoutAddressBook();
                 loadCheckoutCoupons();
             } else {
-                const savedBuyer = JSON.parse(localStorage.getItem('mall_last_buyer_v1') || '{}');
+                const savedBuyer = JSON.parse(localStorage.getItem(window.tenantStorageKey ? window.tenantStorageKey('mall_last_buyer_v1') : 'mall_last_buyer_v1') || '{}');
                 if (savedBuyer.name && !document.getElementById('coBuyerName').value) document.getElementById('coBuyerName').value = savedBuyer.name;
                 if (savedBuyer.phone && !document.getElementById('coBuyerPhone').value) document.getElementById('coBuyerPhone').value = savedBuyer.phone;
                 const zipEl = document.getElementById('coZipcode');
@@ -594,7 +594,7 @@
         }
 
         try {
-            localStorage.setItem('mall_last_buyer_v1', JSON.stringify({
+            localStorage.setItem(window.tenantStorageKey ? window.tenantStorageKey('mall_last_buyer_v1') : 'mall_last_buyer_v1', JSON.stringify({
                 name: buyer_name, phone: buyer_phone, zipcode: zipcode, address: address, address_detail: address_detail
             }));
         } catch (err) {}
@@ -646,14 +646,14 @@
             try { sessionStorage.removeItem(MALL_CHECKOUT_ITEMS_KEY); } catch (e) {}
             try {
                 if (!window.__MALL_USER_LOGGED_IN__) {
-                    sessionStorage.setItem('mall_last_guest_lookup_v1', JSON.stringify({
+                    sessionStorage.setItem(window.tenantStorageKey ? window.tenantStorageKey('mall_last_guest_lookup_v1') : 'mall_last_guest_lookup_v1', JSON.stringify({
                         order_code: data.order.order_code,
                         buyer_phone: buyer_phone,
                         guest_password: guest_password
                     }));
                 }
             } catch (e) {}
-            window.location.href = data.redirect_url || ('/order-complete/' + encodeURIComponent(data.order.order_code));
+            window.location.href = window.__mallUrl(data.redirect_url || ('/order-complete/' + encodeURIComponent(data.order.order_code)));
         } catch (err) {
             alert('오류: ' + err.message);
         } finally {

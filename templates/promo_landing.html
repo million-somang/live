@@ -345,25 +345,37 @@
             </a>
 
             <nav class="three-pillars-nav" aria-label="3대 서비스 영역">
-                <a href="#obs-guide" class="pillar-tab active">① 홍보 홈페이지 (OBS 안내)</a>
-                <a href="{{ mall_public_url }}" target="_blank" rel="noopener" class="pillar-tab mall-link">② 독립 쇼핑몰 · 라이브관 ↗</a>
-                <a href="/portal" class="pillar-tab studio-link">③ OBS 스튜디오 (방송자 전용)</a>
+                <a href="#obs-guide" class="pillar-tab active">① 홍보 홈페이지 (서비스 안내)</a>
+                <a href="{{ mall_public_url }}" target="_blank" rel="noopener" class="pillar-tab mall-link">② 본사 공식 쇼핑몰 ↗</a>
+                {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
+                    <a href="/{{ studio_user.tenant_slug }}/obs" class="pillar-tab studio-link">③ 내 OBS 스튜디오</a>
+                    <a href="/{{ studio_user.tenant_slug }}/mall" class="pillar-tab mall-link">내 분양 쇼핑몰</a>
+                {% elif studio_user %}
+                    <a href="/auth/pending" class="pillar-tab studio-link">③ 상태 확인 ({{ studio_user.status }})</a>
+                {% else %}
+                    <a href="/auth/register" class="pillar-tab studio-link">③ 분양 가입 신청</a>
+                {% endif %}
             </nav>
 
             <div class="auth-actions">
                 {% if studio_user %}
-                    <span style="font-size:0.86rem; color:#a5b4fc; font-weight:700;">
+                    <span style="font-size:0.86rem; color:#334155; font-weight:700;">
                         👤 {{ studio_user.display_name }} ({{ studio_user.status }})
                     </span>
-                    <a href="/portal" class="btn-sm primary">관제 포털 입장</a>
+                    {% if studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
+                        <a href="/{{ studio_user.tenant_slug }}/obs" class="btn-sm primary">내 OBS 스튜디오</a>
+                        <a href="/{{ studio_user.tenant_slug }}/mall" class="btn-sm" style="border-color:#fecdd3; color:#be123c; background:#fff1f2;">내 분양 쇼핑몰</a>
+                    {% else %}
+                        <a href="/auth/pending" class="btn-sm primary">상태 확인</a>
+                    {% endif %}
                     {% if studio_user.role == 'ADMIN' %}
-                        <a href="/admin" class="btn-sm" style="border-color:rgba(16,185,129,0.5); color:#6ee7b7; font-weight:800;">🛡️ 관리자 콘솔 (/admin)</a>
+                        <a href="/admin" class="btn-sm" style="border-color:#a7f3d0; color:#047857; font-weight:800;">🛡️ 관리자 콘솔 (/admin)</a>
                     {% endif %}
                     <a href="/auth/logout" class="btn-sm">로그아웃</a>
                 {% else %}
-                    <a href="/admin/login" class="btn-sm" style="border-color:rgba(16,185,129,0.45); color:#6ee7b7;">🛡️ 관리자 (/admin)</a>
-                    <a href="/auth/login" class="btn-sm">방송자 로그인</a>
-                    <a href="/auth/register" class="btn-sm primary">OBS 스튜디오 회원가입</a>
+                    <a href="/admin/login" class="btn-sm" style="border-color:#a7f3d0; color:#047857;">🛡️ 관리자 (/admin)</a>
+                    <a href="/auth/login" class="btn-sm">로그인</a>
+                    <a href="/auth/register" class="btn-sm primary">분양 가입 신청</a>
                 {% endif %}
             </div>
         </div>
@@ -405,13 +417,13 @@
                 <a href="#obs-guide" class="zone-cta">📖 아래에서 OBS 상세 설명 보기</a>
             </article>
 
-            <!-- 영역 2: 독립 쇼핑몰 & 라이브커머스 -->
+            <!-- 영역 2: 본사 공식 쇼핑몰 & 라이브커머스 -->
             <article class="zone-card mall">
                 <div>
-                    <span class="zone-badge">ZONE 02 · 도메인 2 (독립 쇼핑몰 도메인)</span>
-                    <h2>② 쇼핑몰 & 실시간 라이브커머스</h2>
+                    <span class="zone-badge">ZONE 02 · 본사 공식 쇼핑몰 (독립 도메인)</span>
+                    <h2>② 본사 공식 쇼핑몰 & 라이브커머스</h2>
                     <p>
-                        별도 도메인({{ mall_public_url }})으로 분리 운영되는 커머스 스토어입니다.
+                        별도 도메인({{ mall_public_url }})으로 분리 운영되는 본사 공식 커머스 스토어입니다.
                         <strong>일반 쇼핑몰 전 상품과 라이브커머스 전용관(/live) 모두 비회원 즉시 구매(바로구매·장바구니 결제)</strong> 및 회원 쇼핑을 지원합니다.
                     </p>
                 </div>
@@ -420,36 +432,47 @@
                     <li>✔ 라이브커머스(/live): 비회원 실시간 시청·바로구매 및 간편 가입 지원</li>
                 </ul>
                 <div style="display:flex; gap:8px;">
-                    <a href="{{ mall_public_url }}" target="_blank" rel="noopener" class="zone-cta" style="flex:1;">🛍️ 쇼핑몰 홈 이동 ↗</a>
-                    <a href="{{ mall_public_url }}/live" target="_blank" rel="noopener" class="zone-cta" style="flex:1; background:#be123c;">🔴 라이브 바로가기 ↗</a>
+                    <a href="{{ mall_public_url }}" target="_blank" rel="noopener" class="zone-cta" style="flex:1;">🛍️ 본사 쇼핑몰 홈 ↗</a>
+                    <a href="{{ mall_public_url }}/live" target="_blank" rel="noopener" class="zone-cta" style="flex:1; background:#be123c;">🔴 본사 라이브관 ↗</a>
                 </div>
             </article>
 
-            <!-- 영역 3: OBS 스튜디오 -->
+            <!-- 영역 3: 회원별 독립 분양 공간 -->
             <article class="zone-card studio">
                 <div>
-                    <span class="zone-badge">ZONE 03 · 도메인 1 (방송자 회원 전용)</span>
-                    <h2>③ 웹 OBS 스튜디오 & 방송 관제탑</h2>
+                    <span class="zone-badge">ZONE 03 · 회원별 독립 분양 공간</span>
+                    <h2>③ 내 전용 OBS 스튜디오 & 분양 쇼핑몰</h2>
                     <p>
-                        방송자 전용 회원가입 후 관리자 승인(또는 초대코드 인증)을 거친 셀러·PD만 사용할 수 있는
-                        실시간 영상 믹서, 상품 Pin 오버레이, AI 주문/CS 통합 관제 시스템입니다.
+                        분양 가입 신청 후 관리자 승인(또는 초대코드 인증)을 완료한 회원에게
+                        고유 URL(<code>/&lt;tenant_slug&gt;/obs</code>, <code>/&lt;tenant_slug&gt;/mall</code>) 기반의 독립 스튜디오와 쇼핑몰이 자동 개설됩니다.
                     </p>
                 </div>
                 <ul class="zone-meta">
-                    <li>✔ 접근 권한: 도메인 1 별도 회원가입 + 승인 완료 계정 전용</li>
-                    <li>✔ 보안 정책: 세션 격리, CSRF 방어, 카메라·오버레이 서명 토큰 적용</li>
+                    <li>✔ 접근 권한: 분양 가입 신청 + 관리자 승인 완료 계정 전용</li>
+                    <li>✔ 보안 정책: 테넌트 완전 격리, CSRF 방어, 서명 토큰 적용</li>
                 </ul>
-                {% if studio_user and studio_user.status == 'APPROVED' %}
-                    <div style="display:flex; gap:8px;">
-                        <a href="/overlay/studio" class="zone-cta" style="flex:1;">🖥️ OBS 스튜디오 열기</a>
-                        <a href="/portal" class="zone-cta" style="flex:1; background:#059669; color:#fff;">🏢 관제 포털 입장</a>
+                {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <a href="/{{ studio_user.tenant_slug }}/obs" class="zone-cta" style="flex:1;">🖥️ 내 OBS 스튜디오 (/{{ studio_user.tenant_slug }}/obs)</a>
+                        <a href="/{{ studio_user.tenant_slug }}/mall" class="zone-cta" style="flex:1; background:#e11d48; color:#ffffff;">🛍️ 내 분양 쇼핑몰 (/{{ studio_user.tenant_slug }}/mall)</a>
                     </div>
                 {% elif studio_user %}
-                    <a href="/auth/pending" class="zone-cta">⏳ 가입 승인 대기 상태 확인</a>
+                    <div style="padding:10px 12px; border-radius:10px; background:#fef3c7; border:1px solid #fde68a; color:#92400e; font-size:0.86rem; font-weight:700;">
+                        {% if studio_user.status == 'PENDING' %}
+                            ⏳ 현재 가입 승인 대기 중(PENDING)입니다. 관리자 승인 완료 후 전용 공간이 열립니다.
+                        {% elif studio_user.status == 'REJECTED' %}
+                            ❌ 가입 신청이 반려(REJECTED)되었습니다. 상세 사유를 확인해 주세요.
+                        {% elif studio_user.status == 'SUSPENDED' %}
+                            ⚠️ 현재 계정이 일시 정지(SUSPENDED) 상태입니다. 상세 안내를 확인해 주세요.
+                        {% else %}
+                            ℹ️ 현재 계정 상태({{ studio_user.status }})를 확인해 주세요.
+                        {% endif %}
+                    </div>
+                    <a href="/auth/pending" class="zone-cta">⏳ 가입 · 운영 상태 확인 (/auth/pending)</a>
                 {% else %}
                     <div style="display:flex; gap:8px;">
-                        <a href="/auth/login?next=/portal" class="zone-cta" style="flex:1;">🔐 스튜디오 로그인</a>
-                        <a href="/auth/register" class="zone-cta" style="flex:1; background:rgba(16,185,129,0.2); color:#6ee7b7; border:1px solid rgba(16,185,129,0.45);">✨ 방송자 가입 신청</a>
+                        <a href="/auth/login" class="zone-cta" style="flex:1;">🔐 로그인</a>
+                        <a href="/auth/register" class="zone-cta" style="flex:1; background:#059669; color:#ffffff;">✨ 분양 가입 신청</a>
                     </div>
                 {% endif %}
             </article>

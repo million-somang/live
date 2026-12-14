@@ -15,9 +15,9 @@
     </div>
     {% endif %}
 
-    <form method="POST" action="/auth/register">
+    <form method="POST" action="{{ mall_base_url }}/auth/register">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="next" value="{{ next_url or '/' }}">
+        <input type="hidden" name="next" value="{{ next_url or (mall_base_url or '/') }}">
 
         <div class="ax-field">
             <label class="ax-label" for="regEmail">이메일 주소 (로그인 ID) *</label>
@@ -61,14 +61,14 @@
                     <input type="checkbox" id="regAgreeTerms" name="agree_terms" value="on" required>
                     <span><strong>[필수]</strong> 전자상거래 이용약관 동의</span>
                 </label>
-                <a href="/policy/terms" target="_blank" rel="noopener" class="ax-agree-view-link">전문 보기</a>
+                <a href="{{ mall_base_url }}/policy/terms" target="_blank" rel="noopener" class="ax-agree-view-link">전문 보기</a>
             </div>
             <div class="ax-agree-row">
                 <label class="ax-agree-check-label" for="regAgreePrivacy">
                     <input type="checkbox" id="regAgreePrivacy" name="agree_privacy" value="on" required>
                     <span><strong>[필수]</strong> 개인정보 수집 및 이용 동의</span>
                 </label>
-                <a href="/policy/privacy" target="_blank" rel="noopener" class="ax-agree-view-link">전문 보기</a>
+                <a href="{{ mall_base_url }}/policy/privacy" target="_blank" rel="noopener" class="ax-agree-view-link">전문 보기</a>
             </div>
         </div>
 
@@ -79,7 +79,7 @@
 
     <div style="margin-top:18px; padding-top:14px; border-top:1px solid var(--ax-border-subtle); text-align:center; font-size:0.86rem; color:var(--ax-text-secondary);">
         이미 계정이 있으신가요?
-        <a href="/auth/login?next={{ next_url or '/' }}" style="color:var(--ax-accent-primary); font-weight:700; margin-left:6px;">로그인하기</a>
+        <a href="{{ mall_base_url }}/auth/login?next={{ next_url or (mall_base_url or '/') }}" style="color:var(--ax-accent-primary); font-weight:700; margin-left:6px;">로그인하기</a>
     </div>
 </div>
 {% endblock %}

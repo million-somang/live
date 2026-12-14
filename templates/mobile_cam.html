@@ -545,7 +545,7 @@
                 window.history.replaceState({}, '', url.toString());
             } catch (e) {}
             try {
-                const savedMicMute = localStorage.getItem(`live_cam_mic_muted_cam${currentCamId}`);
+                const savedMicMute = localStorage.getItem(window.obsTenantStorageKey ? window.obsTenantStorageKey(`live_cam_mic_muted_cam${currentCamId}`) : `live_cam_mic_muted_cam${currentCamId}`);
                 if (currentCamId === 2) {
                     isMicMuted = (savedMicMute === '0') ? false : true;
                 } else {
@@ -656,11 +656,11 @@
 
             // 이전에 설정했던 화질/프레임/카메라 방향/마이크 상태 복원
             try {
-                const savedFps = Number(localStorage.getItem('live_cam_fps'));
-                const savedRes = Number(localStorage.getItem('live_cam_res'));
-                const savedQual = Number(localStorage.getItem('live_cam_qual'));
-                const savedFacing = localStorage.getItem('live_cam_facing');
-                const savedMicMute = localStorage.getItem(`live_cam_mic_muted_cam${currentCamId}`);
+                const savedFps = Number(localStorage.getItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_fps') : 'live_cam_fps'));
+                const savedRes = Number(localStorage.getItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_res') : 'live_cam_res'));
+                const savedQual = Number(localStorage.getItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_qual') : 'live_cam_qual'));
+                const savedFacing = localStorage.getItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_facing') : 'live_cam_facing');
+                const savedMicMute = localStorage.getItem(window.obsTenantStorageKey ? window.obsTenantStorageKey(`live_cam_mic_muted_cam${currentCamId}`) : `live_cam_mic_muted_cam${currentCamId}`);
                 if (!IS_TUNNEL_HOST && savedFps && [15, 24, 30, 60].includes(savedFps)) {
                     targetFps = savedFps;
                     document.querySelectorAll('#fpsChipsGroup .perf-chip').forEach(btn => {
@@ -694,7 +694,7 @@
                 } else if (savedMicMute === '1') {
                     isMicMuted = true;
                 }
-                const savedMicMode = localStorage.getItem('live_cam_mic_mode');
+                const savedMicMode = localStorage.getItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_mic_mode') : 'live_cam_mic_mode');
                 if (savedMicMode === 'broadcast' || savedMicMode === 'denoise') {
                     micPickupMode = savedMicMode;
                     document.querySelectorAll('#micModeChipsGroup .perf-chip').forEach(btn => {
@@ -715,7 +715,7 @@
         // 1. 프레임 수(FPS) 실시간 변경
         async function setTargetFps(fpsVal) {
             targetFps = Number(fpsVal) || 30;
-            try { localStorage.setItem('live_cam_fps', String(targetFps)); } catch (e) {}
+            try { localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_fps') : 'live_cam_fps', String(targetFps)); } catch (e) {}
             document.querySelectorAll('#fpsChipsGroup .perf-chip').forEach(btn => {
                 btn.classList.toggle('active', Number(btn.dataset.fps) === targetFps);
             });
@@ -735,8 +735,8 @@
             targetResHeight = Number(resH) || 720;
             targetJpegQuality = Number(quality) || 0.74;
             try {
-                localStorage.setItem('live_cam_res', String(targetResHeight));
-                localStorage.setItem('live_cam_qual', String(targetJpegQuality));
+                localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_res') : 'live_cam_res', String(targetResHeight));
+                localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_qual') : 'live_cam_qual', String(targetJpegQuality));
             } catch (e) {}
             document.querySelectorAll('#resChipsGroup .perf-chip').forEach(btn => {
                 btn.classList.toggle('active', Number(btn.dataset.res) === targetResHeight);
@@ -759,7 +759,7 @@
 
         async function setMicPickupMode(mode) {
             micPickupMode = (mode === 'denoise') ? 'denoise' : 'broadcast';
-            try { localStorage.setItem('live_cam_mic_mode', micPickupMode); } catch (e) {}
+            try { localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_mic_mode') : 'live_cam_mic_mode', micPickupMode); } catch (e) {}
             document.querySelectorAll('#micModeChipsGroup .perf-chip').forEach(btn => {
                 btn.classList.toggle('active', btn.dataset.micmode === micPickupMode);
             });
@@ -819,7 +819,7 @@
                 return;
             }
             isMicMuted = !isMicMuted;
-            try { localStorage.setItem(`live_cam_mic_muted_cam${currentCamId}`, isMicMuted ? '1' : '0'); } catch (e) {}
+            try { localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey(`live_cam_mic_muted_cam${currentCamId}`) : `live_cam_mic_muted_cam${currentCamId}`, isMicMuted ? '1' : '0'); } catch (e) {}
             if (!isMicMuted && !hasAudioTrack && currentStream) {
                 await startCamera(currentFacing, true);
                 return;
@@ -1556,7 +1556,7 @@
 
         async function switchCamera() {
             currentFacing = currentFacing === 'environment' ? 'user' : 'environment';
-            try { localStorage.setItem('live_cam_facing', currentFacing); } catch (e) {}
+            try { localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_facing') : 'live_cam_facing', currentFacing); } catch (e) {}
             await startCamera(currentFacing);
         }
 

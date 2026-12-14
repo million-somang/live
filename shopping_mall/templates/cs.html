@@ -11,7 +11,7 @@
         <p class="ax-page-sub">공지사항, 자주 묻는 질문(FAQ), 회원 1:1 문의를 한곳에서 빠르게 확인하고 접수하실 수 있습니다.</p>
     </div>
     <div>
-        <a href="/orders" class="ax-btn ax-btn-secondary">주문/배송 조회</a>
+        <a href="{{ mall_base_url }}/orders" class="ax-btn ax-btn-secondary">주문/배송 조회</a>
     </div>
 </div>
 
@@ -171,7 +171,7 @@
                 <div class="ax-section-title">로그인 후 1:1 문의를 작성·조회할 수 있습니다</div>
                 <p class="ax-page-sub">개인정보 및 주문 보호를 위해 1:1 문의는 로그인한 회원 본인만 작성·열람할 수 있습니다.</p>
             </div>
-            <a href="/auth/login?next=/cs" class="ax-btn ax-btn-primary ax-btn-sm">로그인하고 1:1 문의하기</a>
+            <a href="{{ mall_base_url }}/auth/login?next={{ mall_base_url }}/cs" class="ax-btn ax-btn-primary ax-btn-sm">로그인하고 1:1 문의하기</a>
         </div>
         {% endif %}
     </section>

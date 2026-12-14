@@ -92,6 +92,50 @@
             background: #be123c;
         }
 
+        .hero-actions {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .quick-mall-btn,
+        .quick-mall-admin-btn {
+            text-decoration: none;
+            padding: 12px 18px;
+            border-radius: 12px;
+            font-weight: 700;
+            font-size: 0.95rem;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: transform 0.2s, background 0.2s, border-color 0.2s;
+        }
+
+        .quick-mall-btn {
+            background: #4f46e5;
+            color: #ffffff;
+            box-shadow: 0 4px 12px rgba(79, 70, 229, 0.22);
+        }
+
+        .quick-mall-btn:hover {
+            transform: translateY(-1px);
+            background: #4338ca;
+        }
+
+        .quick-mall-admin-btn {
+            background: #ffffff;
+            color: #0f172a;
+            border: 1px solid #cbd5e1;
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+        }
+
+        .quick-mall-admin-btn:hover {
+            transform: translateY(-1px);
+            background: #f8fafc;
+            border-color: #94a3b8;
+        }
+
         /* KPI 메트릭 그리드 */
         .kpi-grid {
             display: grid;
@@ -663,10 +707,22 @@
                 <h2>오늘의 라이브 커머스 비즈니스 관제 센터</h2>
                 <p>3사(유튜브·인스타·틱톡) 실시간 방송, 주문 자동 접수, 재고 차감 및 AI CS가 정상 연동 중입니다.</p>
             </div>
-            <a href="javascript:void(0)" class="quick-live-btn" onclick="openControlTowerWindows(event)">
-                <span>📡 실시간 방송 관제탑 열기 (새창)</span>
-                <span>➔</span>
-            </a>
+            <div class="hero-actions">
+                {% if mall_base_url %}
+                <a href="{{ mall_base_url }}" target="_blank" rel="noopener" class="quick-mall-btn">
+                    <span>🛍️ 내 독립 쇼핑몰 열기</span>
+                    <span>↗</span>
+                </a>
+                <a href="{{ mall_base_url }}/admin" target="_blank" rel="noopener" class="quick-mall-admin-btn">
+                    <span>⚙️ 몰 관리자</span>
+                    <span>↗</span>
+                </a>
+                {% endif %}
+                <a href="javascript:void(0)" class="quick-live-btn" onclick="openControlTowerWindows(event)">
+                    <span>📡 실시간 방송 관제탑 열기 (새창)</span>
+                    <span>➔</span>
+                </a>
+            </div>
         </div>
 
         <!-- 다중 모니터 검색 & 창 자동 배치 설정 패널 -->
@@ -775,7 +831,7 @@
             </a>
 
             <!-- 2. OBS 방송 그래픽 오버레이 스튜디오 -->
-            <a href="/overlay/studio" target="_blank" class="service-card" style="--service-color: #6366f1; --service-glow: rgba(99, 102, 241, 0.2);">
+            <a href="{{ (obs_base_url + '/studio') if obs_base_url else '/overlay/studio' }}" target="_blank" class="service-card" style="--service-color: #6366f1; --service-glow: rgba(99, 102, 241, 0.2);">
                 <div class="service-icon">🎛️</div>
                 <div class="service-title">OBS 오버레이 스튜디오</div>
                 <div class="service-desc">실제 방송 화면 캡처, 웹캠/폰카메라 연동 및 16:9 라이브 모니터와 함께 실시간 구매 토스트, 핀 상품, 타임세일 타이머를 제어합니다.</div>
@@ -783,7 +839,7 @@
             </a>
 
             <!-- 3. 쇼호스트 전용 모바일 프롬프터 -->
-            <a href="/host" target="_blank" class="service-card" style="--service-color: #ec4899; --service-glow: rgba(236, 72, 153, 0.2);">
+            <a href="{{ obs_base_url }}/host" target="_blank" class="service-card" style="--service-color: #ec4899; --service-glow: rgba(236, 72, 153, 0.2);">
                 <div class="service-icon">📱</div>
                 <div class="service-title">쇼호스트 인이어 프롬프터</div>
                 <div class="service-desc">쇼호스트가 스마트폰이나 태블릿 거치대에서 PD의 긴급 큐 멘트, 소개 상품 가격/특징, 실시간 질문 댓글을 한눈에 확인합니다.</div>
@@ -791,7 +847,7 @@
             </a>
 
             <!-- 4. 재고 관리 -->
-            <a href="/inventory" class="service-card" style="--service-color: #10b981; --service-glow: rgba(16, 185, 129, 0.2);">
+            <a href="{{ obs_base_url }}/inventory" class="service-card" style="--service-color: #10b981; --service-glow: rgba(16, 185, 129, 0.2);">
                 <div class="service-icon">📦</div>
                 <div class="service-title">실시간 재고 관리</div>
                 <div class="service-desc">상품/옵션별 잔여 재고 현황을 실시간 확인하고, 주문 발생 시 자동 차감 및 입고 수량을 조정합니다.</div>
@@ -799,7 +855,7 @@
             </a>
 
             <!-- 5. CS 관리 -->
-            <a href="/cs" class="service-card" style="--service-color: #06b6d4; --service-glow: rgba(6, 182, 212, 0.2);">
+            <a href="{{ obs_base_url }}/cs" class="service-card" style="--service-color: #06b6d4; --service-glow: rgba(6, 182, 212, 0.2);">
                 <div class="service-icon">💬</div>
                 <div class="service-title">CS 및 문의 관리</div>
                 <div class="service-desc">방송 중 인입된 시청자 문의(사이즈, 배송, 교환 등)와 AI 자동 답변 내역을 유형별로 관리합니다.</div>
@@ -807,12 +863,30 @@
             </a>
 
             <!-- 6. 판매량 분석 -->
-            <a href="/analytics" class="service-card" style="--service-color: #8b5cf6; --service-glow: rgba(139, 92, 246, 0.2);">
+            <a href="{{ obs_base_url }}/analytics" class="service-card" style="--service-color: #8b5cf6; --service-glow: rgba(139, 92, 246, 0.2);">
                 <div class="service-icon">📊</div>
                 <div class="service-title">판매량 및 통계 분석</div>
                 <div class="service-desc">플랫폼별 매출 비중, 상품별 판매 랭킹, 시간대별 주문 추이를 차트로 확인하고 엑셀을 다운로드합니다.</div>
                 <div class="service-arrow">분석 리포트 보기 ➔</div>
             </a>
+
+            {% if mall_base_url %}
+            <!-- 7. 독립 분양 쇼핑몰 -->
+            <a href="{{ mall_base_url }}" target="_blank" rel="noopener" class="service-card" style="--service-color: #4f46e5; --service-glow: rgba(79, 70, 229, 0.18);">
+                <div class="service-icon">🛍️</div>
+                <div class="service-title">독립 분양 쇼핑몰</div>
+                <div class="service-desc">내 스토어 홈과 실시간 라이브관({{ mall_base_url }}/live)을 열어 고객에게 노출되는 쇼핑몰 화면을 확인합니다.</div>
+                <div class="service-arrow">내 쇼핑몰 열기 ↗</div>
+            </a>
+
+            <!-- 8. 독립 쇼핑몰 관리자 -->
+            <a href="{{ mall_base_url }}/admin" target="_blank" rel="noopener" class="service-card" style="--service-color: #0f766e; --service-glow: rgba(15, 118, 110, 0.18);">
+                <div class="service-icon">⚙️</div>
+                <div class="service-title">독립 쇼핑몰 관리자</div>
+                <div class="service-desc">독립 분양 쇼핑몰의 상품 등록, 옵션·재고, 주문/배송, 결제 및 라이브관 설정을 통합 관리합니다.</div>
+                <div class="service-arrow">몰 관리자 열기 ↗</div>
+            </a>
+            {% endif %}
         </div>
 
         <!-- 하단: 판매 상품 퀵뷰 & 최근 주문 요약 -->
@@ -820,7 +894,7 @@
             <div class="box">
                 <div class="box-header">
                     <span class="box-title">🏷️ 오늘의 라이브 판매 상품</span>
-                    <a href="/inventory" style="font-size:0.8rem; color:var(--primary); text-decoration:none;">재고 상세 ➔</a>
+                    <a href="{{ obs_base_url }}/inventory" style="font-size:0.8rem; color:var(--primary); text-decoration:none;">재고 상세 ➔</a>
                 </div>
                 <div class="item-list">
                     {% if inventory_items and inventory_items|length > 0 %}
@@ -843,7 +917,7 @@
                         <div style="text-align:center; padding:30px 20px; color:var(--text-muted); font-size:0.88rem;">
                             <span style="font-size:1.6rem; display:block; margin-bottom:6px;">📦</span>
                             등록된 라이브 판매 상품이 없습니다.<br>
-                            <a href="/inventory" style="color:var(--primary); font-weight:700; text-decoration:none; margin-top:8px; display:inline-block;">[재고 관리에서 상품 등록하기 ➔]</a>
+                            <a href="{{ obs_base_url }}/inventory" style="color:var(--primary); font-weight:700; text-decoration:none; margin-top:8px; display:inline-block;">[재고 관리에서 상품 등록하기 ➔]</a>
                         </div>
                     {% endif %}
                 </div>
@@ -852,7 +926,7 @@
             <div class="box">
                 <div class="box-header">
                     <span class="box-title">🛒 최근 접수된 실시간 주문</span>
-                    <a href="/analytics" style="font-size:0.8rem; color:var(--primary); text-decoration:none;">주문 전체보기 ➔</a>
+                    <a href="{{ obs_base_url }}/analytics" style="font-size:0.8rem; color:var(--primary); text-decoration:none;">주문 전체보기 ➔</a>
                 </div>
                 <div class="item-list">
                     {% if recent_orders and recent_orders|length > 0 %}
@@ -906,12 +980,12 @@
             const features = `width=${width},height=${height},left=0,top=0,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes`;
 
             // 클릭 즉시 동기 실행하여 팝업 차단 방지 및 새창 생성
-            const win = window.open('/broadcast?mode=window', '_blank', features);
+            const win = window.open((window.__OBS_BASE_URL__ || '') + '/broadcast?mode=window', '_blank', features);
             if (win) {
                 win.focus();
             } else {
                 // 팝업이 차단된 경우 일반 새 탭으로 즉시 열기
-                window.open('/broadcast?mode=window', '_blank');
+                window.open((window.__OBS_BASE_URL__ || '') + '/broadcast?mode=window', '_blank');
             }
         }
 

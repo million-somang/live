@@ -100,28 +100,28 @@
 
         {% if trail_items %}
         <nav class="ax-cat-trail" id="homeCategoryTrail" aria-label="선택된 카테고리 경로">
-            <a href="/?category=ALL{{ filter_suffix }}" class="ax-cat-trail-link">전체</a>
+            <a href="{{ mall_base_url or '/' }}?category=ALL{{ filter_suffix }}" class="ax-cat-trail-link">전체</a>
             {% for crumb in trail_items %}
             <svg class="ax-icon-sm ax-cat-trail-sep" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
-            <a href="/?category={{ crumb.code | urlencode }}{{ filter_suffix }}" class="ax-cat-trail-link {% if loop.last %}is-current{% endif %}">{{ crumb.name }}</a>
+            <a href="{{ mall_base_url or '/' }}?category={{ crumb.code | urlencode }}{{ filter_suffix }}" class="ax-cat-trail-link {% if loop.last %}is-current{% endif %}">{{ crumb.name }}</a>
             {% endfor %}
         </nav>
         <svg class="ax-icon-sm ax-cat-row-sep" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
         {% endif %}
 
         <nav class="ax-segmented-bar ax-cat-chip-bar" id="homeCategoryBar" data-depth="{{ disp_depth }}" aria-label="{{ disp_depth }}차 상품 카테고리">
-            <a href="/?category={{ all_code | urlencode }}{{ filter_suffix }}" class="ax-tab-btn {% if active_chip == all_code %}active{% endif %}" aria-label="{{ all_aria }}">{{ all_label }}</a>
+            <a href="{{ mall_base_url or '/' }}?category={{ all_code | urlencode }}{{ filter_suffix }}" class="ax-tab-btn {% if active_chip == all_code %}active{% endif %}" aria-label="{{ all_aria }}">{{ all_label }}</a>
             {% for cat in chip_list %}
-            <a href="/?category={{ cat.code | urlencode }}{{ filter_suffix }}" class="ax-tab-btn {% if active_chip == cat.code %}active{% endif %}">{{ cat.name }}</a>
+            <a href="{{ mall_base_url or '/' }}?category={{ cat.code | urlencode }}{{ filter_suffix }}" class="ax-tab-btn {% if active_chip == cat.code %}active{% endif %}">{{ cat.name }}</a>
             {% endfor %}
             {% if disp_depth == 1 and (has_etc_products or current_category == 'ETC') %}
-            <a href="/?category=ETC{{ filter_suffix }}" class="ax-tab-btn {% if active_chip == 'ETC' %}active{% endif %}">기타</a>
+            <a href="{{ mall_base_url or '/' }}?category=ETC{{ filter_suffix }}" class="ax-tab-btn {% if active_chip == 'ETC' %}active{% endif %}">기타</a>
             {% endif %}
         </nav>
     </div>
 
     <div class="ax-toolbar-filter-row">
-        <form id="homeFilterForm" method="GET" action="/" class="ax-filter-form">
+        <form id="homeFilterForm" method="GET" action="{{ mall_base_url or '/' }}" class="ax-filter-form">
             <input type="hidden" name="category" value="{{ current_category }}">
             {% if search_query %}<input type="hidden" name="q" value="{{ search_query }}">{% endif %}
             {% if pp_raw %}<input type="hidden" name="per_page" value="{{ pp_raw }}">{% endif %}
@@ -149,7 +149,7 @@
                     {% if current_sort == 'price_desc' %}<option value="price_desc" selected>높은가격순</option>{% else %}<option value="price_desc">높은가격순</option>{% endif %}
                 </select>
                 {% if has_active_filters %}
-                <a href="/?category={{ current_category | urlencode }}{{ q_suffix }}{{ pp_suffix }}" id="btnResetHomeFilters" class="ax-btn ax-btn-secondary ax-btn-sm">초기화</a>
+                <a href="{{ mall_base_url or '/' }}?category={{ current_category | urlencode }}{{ q_suffix }}{{ pp_suffix }}" id="btnResetHomeFilters" class="ax-btn ax-btn-secondary ax-btn-sm">초기화</a>
                 {% endif %}
             </div>
         </form>
@@ -162,7 +162,7 @@
         <span class="ax-badge ax-badge-indigo" style="margin-right:6px;">검색 결과</span>
         <strong>'{{ search_query }}'</strong> 검색 상품 <span class="ax-num">({{ total_matched }}건)</span>
     </div>
-    <a href="/?category={{ current_category | urlencode }}{{ s_suffix }}{{ ex_suffix }}{{ min_suffix }}{{ max_suffix }}{{ pp_suffix }}" class="ax-btn ax-btn-secondary ax-btn-sm">검색 초기화</a>
+    <a href="{{ mall_base_url or '/' }}?category={{ current_category | urlencode }}{{ s_suffix }}{{ ex_suffix }}{{ min_suffix }}{{ max_suffix }}{{ pp_suffix }}" class="ax-btn ax-btn-secondary ax-btn-sm">검색 초기화</a>
 </div>
 {% endif %}
 
@@ -172,7 +172,7 @@
     {% for p in products %}
     <article class="ax-kpi-card ax-product-card">
         <div class="ax-product-thumb-wrap">
-            <a href="/product/{{ p.num }}" class="ax-product-thumb">
+            <a href="{{ mall_base_url }}/product/{{ p.num }}" class="ax-product-thumb">
                 {% if p.image_url %}
                 <img src="{{ p.image_url }}" alt="{{ p.name }}" loading="lazy">
                 {% else %}
@@ -194,7 +194,7 @@
             <div data-csr-stock-num="{{ p.num }}" data-csr-cat="{{ cat_disp }}" title="{{ cat_disp }}" class="ax-product-meta ax-num">
                 {{ cat_disp }} · 잔여 {{ p.total_stock }}개
             </div>
-            <a href="/product/{{ p.num }}" class="ax-product-title">
+            <a href="{{ mall_base_url }}/product/{{ p.num }}" class="ax-product-title">
                 {{ p.name }}
             </a>
             <div style="margin-top:auto;">
@@ -210,7 +210,7 @@
                     {% endif %}
                 </div>
                 <div class="ax-product-actions">
-                    <a href="/product/{{ p.num }}" class="ax-btn ax-btn-secondary ax-btn-sm" style="flex:0.8;">
+                    <a href="{{ mall_base_url }}/product/{{ p.num }}" class="ax-btn ax-btn-secondary ax-btn-sm" style="flex:0.8;">
                         상세
                     </a>
                     <button type="button" data-product-num="{{ p.num }}" onclick="quickCartByNum(Number(this.dataset.productNum))" class="ax-btn ax-btn-outline-charcoal ax-btn-sm" style="flex:0.95;">
@@ -228,15 +228,15 @@
 {% if pagination is defined and pagination.total_pages > 1 %}
 <nav id="homePaginationBar" class="ax-pagination" aria-label="상품 페이지네이션">
     {% if pagination.has_prev %}
-    <a href="/?category={{ current_category | urlencode }}{{ filter_suffix }}&page={{ pagination.page - 1 }}" class="ax-page-btn" aria-label="이전 페이지">이전</a>
+    <a href="{{ mall_base_url or '/' }}?category={{ current_category | urlencode }}{{ filter_suffix }}&page={{ pagination.page - 1 }}" class="ax-page-btn" aria-label="이전 페이지">이전</a>
     {% else %}
     <span class="ax-page-btn is-disabled" aria-disabled="true">이전</span>
     {% endif %}
     {% for pno in range(1, pagination.total_pages + 1) %}
-    <a href="/?category={{ current_category | urlencode }}{{ filter_suffix }}&page={{ pno }}" class="ax-page-btn ax-num {% if pno == pagination.page %}active{% endif %}">{{ pno }}</a>
+    <a href="{{ mall_base_url or '/' }}?category={{ current_category | urlencode }}{{ filter_suffix }}&page={{ pno }}" class="ax-page-btn ax-num {% if pno == pagination.page %}active{% endif %}">{{ pno }}</a>
     {% endfor %}
     {% if pagination.has_next %}
-    <a href="/?category={{ current_category | urlencode }}{{ filter_suffix }}&page={{ pagination.page + 1 }}" class="ax-page-btn" aria-label="다음 페이지">다음</a>
+    <a href="{{ mall_base_url or '/' }}?category={{ current_category | urlencode }}{{ filter_suffix }}&page={{ pagination.page + 1 }}" class="ax-page-btn" aria-label="다음 페이지">다음</a>
     {% else %}
     <span class="ax-page-btn is-disabled" aria-disabled="true">다음</span>
     {% endif %}

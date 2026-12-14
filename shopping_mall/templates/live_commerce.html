@@ -427,7 +427,7 @@
                         <div style="font-size:0.84rem; color:var(--ax-text-secondary); font-weight:600;">
                             상품 리뷰 작성은 로그인한 회원만 이용하실 수 있습니다.
                         </div>
-                        <a href="/auth/login?next=/live" class="ax-btn ax-btn-primary ax-btn-sm">로그인하고 리뷰 작성하기</a>
+                        <a href="{{ mall_base_url }}/auth/login?next={{ mall_base_url }}/live" class="ax-btn ax-btn-primary ax-btn-sm">로그인하고 리뷰 작성하기</a>
                     </div>
                     {% endif %}
                     <div id="detailReviewsList" style="display:flex; flex-direction:column; gap:8px;"></div>
@@ -882,7 +882,7 @@
             const data = await res.json();
             if (res.status === 401) {
                 alert(data.message || '로그인한 회원만 리뷰를 작성할 수 있습니다.');
-                window.location.href = '/auth/login?next=/live';
+                window.location.href = window.__mallUrl('/auth/login?next=' + encodeURIComponent(window.__mallUrl('/live')));
                 return;
             }
             if (!res.ok || data.status !== 'ok') {

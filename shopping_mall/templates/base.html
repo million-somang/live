@@ -4,6 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="mall-base-url" content="{{ mall_base_url }}">
     <title>{% block title %}골라방 LIVE — 공식 온라인 스토어{% endblock %}</title>
     {% block og_meta %}
     <meta property="og:type" content="website">
@@ -16,7 +17,43 @@
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link rel="stylesheet"
         href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-    <link rel="stylesheet" href="/static/css/astryx_mall.css?v=20261126m5">
+    <link rel="stylesheet" href="{{ mall_base_url }}/static/css/astryx_mall.css?v=20261126m5">
+    <script>
+        (function () {
+            var meta = document.querySelector('meta[name="mall-base-url"]');
+            var mallBase = (meta ? String(meta.getAttribute('content') || '') : '').replace(/\/+$/, '');
+            window.__MALL_BASE_URL__ = mallBase;
+            window.__mallUrl = function (path) {
+                var p = String(path || '/');
+                if (!p.startsWith('/')) return p;
+                if (p === '/') return mallBase || '/';
+                if (mallBase && !p.startsWith(mallBase + '/') && p !== mallBase && !p.startsWith('/static/')) {
+                    return mallBase + p;
+                }
+                return p;
+            };
+            if (mallBase && !window.__MALL_FETCH_PATCHED__) {
+                window.__MALL_FETCH_PATCHED__ = true;
+                var origFetch = window.fetch.bind(window);
+                window.fetch = function (input, init) {
+                    if (typeof input === 'string' && input.startsWith('/api/') && !input.startsWith(mallBase + '/')) {
+                        input = mallBase + input;
+                    }
+                    return origFetch(input, init);
+                };
+                if (typeof window.EventSource === 'function') {
+                    var OrigES = window.EventSource;
+                    window.EventSource = function (url, cfg) {
+                        if (typeof url === 'string' && url.startsWith('/api/') && !url.startsWith(mallBase + '/')) {
+                            url = mallBase + url;
+                        }
+                        return new OrigES(url, cfg);
+                    };
+                    window.EventSource.prototype = OrigES.prototype;
+                }
+            }
+        })();
+    </script>
     {% block extra_head %}{% endblock %}
 </head>
 
@@ -24,13 +61,13 @@
     <!-- 1단 슬림 Astryx 헤더 -->
     <header class="ax-header">
         <div class="ax-container ax-header-inner">
-            <a href="/" class="ax-brand">
+            <a href="{{ mall_base_url or '/' }}" class="ax-brand">
                 <span class="ax-logo-mark">G</span>
                 <span>골라방 <span class="ax-brand-accent">LIVE</span></span>
             </a>
 
             <nav class="ax-nav" aria-label="주 메뉴">
-                <a href="/" class="ax-nav-link {% if active_nav == 'home' %}active{% endif %}">
+                <a href="{{ mall_base_url or '/' }}" class="ax-nav-link {% if active_nav == 'home' %}active{% endif %}">
                     <svg class="ax-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                         stroke-linecap="round" stroke-linejoin="round">
                         <path d="M3 10.5 12 3l9 7.5" />
@@ -40,7 +77,7 @@
                 </a>
                 <span id="mallNavLiveSlot" data-active-nav="{{ active_nav or '' }}" style="display:inline-flex;">
                     {% if live_state and live_state.is_live %}
-                    <a href="/live" class="ax-nav-link ax-nav-live {% if active_nav == 'live' %}active{% endif %}">
+                    <a href="{{ mall_base_url }}/live" class="ax-nav-link ax-nav-live {% if active_nav == 'live' %}active{% endif %}">
                         <span class="ax-live-dot"></span>
                         <span>라이브 커머스</span>
                         <span class="ax-nav-status-tag">방송중</span>
@@ -57,7 +94,7 @@
                     </span>
                     {% endif %}
                 </span>
-                <a href="/orders" class="ax-nav-link {% if active_nav == 'orders' %}active{% endif %}">
+                <a href="{{ mall_base_url }}/orders" class="ax-nav-link {% if active_nav == 'orders' %}active{% endif %}">
                     <svg class="ax-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                         stroke-linecap="round" stroke-linejoin="round">
                         <path
@@ -69,7 +106,7 @@
                 </a>
             </nav>
 
-            <form id="headerSearchForm" class="ax-header-search" method="GET" action="/" role="search"
+            <form id="headerSearchForm" class="ax-header-search" method="GET" action="{{ mall_base_url or '/' }}" role="search"
                 autocomplete="off">
                 <div class="ax-search-wrap ax-header-search-wrap">
                     <svg class="ax-icon-sm ax-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -103,7 +140,7 @@
             </form>
 
             <div class="ax-header-actions">
-                <a href="/wishlist"
+                <a href="{{ mall_base_url }}/wishlist"
                     class="ax-util-btn ax-hide-mobile-tab {% if active_nav == 'wishlist' %}ax-util-btn-active{% endif %}"
                     title="찜한 상품">
                     <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
@@ -115,7 +152,7 @@
                     <span class="ax-cart-badge ax-wish-badge" id="navWishlistBadge">{{ (user_wishlist_nums or [])|length
                         }}</span>
                 </a>
-                <a href="/cart"
+                <a href="{{ mall_base_url }}/cart"
                     class="ax-util-btn ax-hide-mobile-tab {% if active_nav == 'cart' %}ax-util-btn-active{% endif %}">
                     <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                         stroke-linecap="round" stroke-linejoin="round">
@@ -128,9 +165,9 @@
                 </a>
                 {% if current_mall_user %}
                 {% if active_nav == 'mypage' %}
-                <a href="/mypage" id="navMyPageLink" class="ax-util-btn ax-util-btn-active ax-nav-user-pill" title="마이페이지">
+                <a href="{{ mall_base_url }}/mypage" id="navMyPageLink" class="ax-util-btn ax-util-btn-active ax-nav-user-pill" title="마이페이지">
                 {% else %}
-                <a href="/mypage" id="navMyPageLink" class="ax-util-btn ax-nav-user-pill" title="마이페이지">
+                <a href="{{ mall_base_url }}/mypage" id="navMyPageLink" class="ax-util-btn ax-nav-user-pill" title="마이페이지">
                 {% endif %}
                     <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                         stroke-linecap="round" stroke-linejoin="round">
@@ -140,7 +177,7 @@
                     <span class="ax-nav-user-name">{{ current_mall_user.name }}님</span>
                 </a>
                 {% if current_mall_user.role == 'ADMIN' %}
-                <a href="/admin" class="ax-util-btn ax-util-btn-indigo" title="쇼핑몰 관리자">
+                <a href="{{ mall_base_url }}/admin" class="ax-util-btn ax-util-btn-indigo" title="쇼핑몰 관리자">
                     <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                         stroke-linecap="round" stroke-linejoin="round">
                         <path d="M12 20h9" />
@@ -149,10 +186,10 @@
                     <span>관리자</span>
                 </a>
                 {% endif %}
-                <a href="/auth/logout" class="ax-util-btn ax-util-btn-muted">로그아웃</a>
+                <a href="{{ mall_base_url }}/auth/logout" class="ax-util-btn ax-util-btn-muted">로그아웃</a>
                 {% else %}
-                <a href="/auth/login" class="ax-util-btn">로그인</a>
-                <a href="/auth/register" class="ax-util-btn ax-util-btn-primary">회원가입</a>
+                <a href="{{ mall_base_url }}/auth/login" class="ax-util-btn">로그인</a>
+                <a href="{{ mall_base_url }}/auth/register" class="ax-util-btn ax-util-btn-primary">회원가입</a>
                 {% endif %}
             </div>
         </div>
@@ -216,7 +253,7 @@
                 <div id="ibAddressBookBar" class="ax-address-picker-bar ax-is-hidden">
                     <div class="ax-address-picker-head">
                         <label class="ax-label" for="ibAddressBookSelect">저장된 배송지 불러오기</label>
-                        <a href="/mypage" class="ax-auth-link-accent">배송지 관리</a>
+                        <a href="{{ mall_base_url }}/mypage" class="ax-auth-link-accent">배송지 관리</a>
                     </div>
                     <select id="ibAddressBookSelect" class="ax-select ax-select-compact"></select>
                 </div>
@@ -342,17 +379,17 @@
         <div class="ax-container">
             <div class="ax-footer-top">
                 <nav class="ax-footer-policy-links" aria-label="법정 약관 및 정책">
-                    <a href="/policy/terms">이용약관</a>
-                    <a href="/policy/privacy" class="ax-footer-policy-strong">개인정보처리방침</a>
-                    <a href="/policy/guide">교환·반품·배송 안내</a>
+                    <a href="{{ mall_base_url }}/policy/terms">이용약관</a>
+                    <a href="{{ mall_base_url }}/policy/privacy" class="ax-footer-policy-strong">개인정보처리방침</a>
+                    <a href="{{ mall_base_url }}/policy/guide">교환·반품·배송 안내</a>
                 </nav>
                 <div class="ax-footer-links" aria-label="스토어 바로가기">
-                    <a href="/">스토어 홈</a>
-                    <a href="/orders">주문/배송 조회</a>
-                    <a href="/cs">고객센터 (Q&amp;A·공지·FAQ)</a>
-                    <a href="/wishlist">찜목록</a>
-                    <a href="/cart">장바구니</a>
-                    <a href="/admin">스토어 어드민</a>
+                    <a href="{{ mall_base_url or '/' }}">스토어 홈</a>
+                    <a href="{{ mall_base_url }}/orders">주문/배송 조회</a>
+                    <a href="{{ mall_base_url }}/cs">고객센터 (Q&amp;A·공지·FAQ)</a>
+                    <a href="{{ mall_base_url }}/wishlist">찜목록</a>
+                    <a href="{{ mall_base_url }}/cart">장바구니</a>
+                    <a href="{{ mall_base_url }}/admin">스토어 어드민</a>
                 </div>
             </div>
 
@@ -391,9 +428,9 @@
                     <div class="ax-footer-cs-phone ax-num">{{ store_info.cs_phone }}</div>
                     <div class="ax-footer-cs-hours">{{ store_info.cs_hours }}</div>
                     <div class="ax-footer-cs-actions">
-                        <a href="/orders" class="ax-btn ax-btn-secondary ax-btn-sm">주문/배송 · 교환·반품 조회</a>
-                        <a href="/cs" class="ax-btn ax-btn-primary ax-btn-sm">고객센터 · 1:1 문의</a>
-                        <a href="/policy/guide" class="ax-btn ax-btn-secondary ax-btn-sm">이용·배송 안내</a>
+                        <a href="{{ mall_base_url }}/orders" class="ax-btn ax-btn-secondary ax-btn-sm">주문/배송 · 교환·반품 조회</a>
+                        <a href="{{ mall_base_url }}/cs" class="ax-btn ax-btn-primary ax-btn-sm">고객센터 · 1:1 문의</a>
+                        <a href="{{ mall_base_url }}/policy/guide" class="ax-btn ax-btn-secondary ax-btn-sm">이용·배송 안내</a>
                     </div>
                 </div>
 
@@ -421,7 +458,7 @@
 
     <!-- 모바일 전용 하단 고정 탭바 (<= 768px; 상세/라이브 구매 바 우선 시 자동 숨김) -->
     <nav id="mallMobileBottomNav" class="ax-mobile-bottom-nav" aria-label="모바일 하단 메뉴">
-        <a href="/" class="ax-mobile-tab-item {% if active_nav == 'home' %}active{% endif %}">
+        <a href="{{ mall_base_url or '/' }}" class="ax-mobile-tab-item {% if active_nav == 'home' %}active{% endif %}">
             <svg class="ax-mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                 stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 10.5 12 3l9 7.5" />
@@ -431,7 +468,7 @@
         </a>
         <span id="mallMobileLiveSlot" class="ax-mobile-tab-slot" data-active-nav="{{ active_nav or '' }}">
             {% if live_state and live_state.is_live %}
-            <a href="/live"
+            <a href="{{ mall_base_url }}/live"
                 class="ax-mobile-tab-item ax-mobile-tab-live {% if active_nav == 'live' %}active{% endif %}">
                 <span class="ax-mobile-tab-live-wrap">
                     <svg class="ax-mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -454,7 +491,7 @@
             </span>
             {% endif %}
         </span>
-        <a href="/wishlist" class="ax-mobile-tab-item {% if active_nav == 'wishlist' %}active{% endif %}">
+        <a href="{{ mall_base_url }}/wishlist" class="ax-mobile-tab-item {% if active_nav == 'wishlist' %}active{% endif %}">
             <span class="ax-mobile-tab-icon-wrap">
                 <svg class="ax-mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                     stroke-linecap="round" stroke-linejoin="round">
@@ -467,7 +504,7 @@
             </span>
             <span>찜</span>
         </a>
-        <a href="/orders" class="ax-mobile-tab-item {% if active_nav == 'orders' %}active{% endif %}">
+        <a href="{{ mall_base_url }}/orders" class="ax-mobile-tab-item {% if active_nav == 'orders' %}active{% endif %}">
             <svg class="ax-mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                 stroke-linecap="round" stroke-linejoin="round">
                 <path
@@ -477,7 +514,7 @@
             </svg>
             <span>주문</span>
         </a>
-        <a href="/cart" class="ax-mobile-tab-item {% if active_nav == 'cart' %}active{% endif %}">
+        <a href="{{ mall_base_url }}/cart" class="ax-mobile-tab-item {% if active_nav == 'cart' %}active{% endif %}">
             <span class="ax-mobile-tab-icon-wrap">
                 <svg class="ax-mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
                     stroke-linecap="round" stroke-linejoin="round">
@@ -505,10 +542,15 @@
         data-free-shipping-threshold="{{ (store_info.free_shipping_threshold if store_info.free_shipping_threshold is defined and store_info.free_shipping_threshold is not none else 0) | int | tojson | forceescape }}"></div>
 
     <script>
-        const MALL_CART_KEY = 'gollabang_mall_cart_v1';
-        const MALL_CHECKOUT_ITEMS_KEY = 'gollabang_mall_checkout_items_v1';
-        const MALL_RECENT_KEY = 'gollabang_mall_recent_v1';
-        const MALL_WISHLIST_KEY = 'golabang_mall_wishlist_v1';
+        window.MALL_TENANT_SLUG = {{ (tenant_slug or '') | tojson }};
+        window.tenantStorageKey = function(baseKey) {
+            const slug = String(window.MALL_TENANT_SLUG || '').trim().toLowerCase();
+            return slug ? ('t:' + slug + ':' + baseKey) : baseKey;
+        };
+        const MALL_CART_KEY = window.tenantStorageKey('gollabang_mall_cart_v1');
+        const MALL_CHECKOUT_ITEMS_KEY = window.tenantStorageKey('gollabang_mall_checkout_items_v1');
+        const MALL_RECENT_KEY = window.tenantStorageKey('gollabang_mall_recent_v1');
+        const MALL_WISHLIST_KEY = window.tenantStorageKey('golabang_mall_wishlist_v1');
         const __baseBootEl = document.getElementById('mallBaseBootstrap');
         window.__MALL_USER_LOGGED_IN__ = __baseBootEl ? JSON.parse(__baseBootEl.dataset.loggedIn || 'false') : false;
         window.__MALL_USER_POINTS__ = __baseBootEl ? Math.max(0, Number(JSON.parse(__baseBootEl.dataset.pointsBalance || '0')) || 0) : 0;
@@ -975,7 +1017,7 @@
                     ? `<img src="${esc(safeImg)}" alt="" class="ax-recent-item-thumb">`
                     : `<span class="ax-recent-item-thumb ax-recent-item-thumb-empty"><svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/></svg></span>`;
                 return `
-                    <a href="/product/${safeNum}" class="ax-recent-item">
+                    <a href="${window.__mallUrl('/product/' + safeNum)}" class="ax-recent-item">
                         ${thumbHtml}
                         <div class="ax-recent-item-info">
                             <div class="ax-recent-item-name">${esc(it.name || '')}</div>
@@ -1080,8 +1122,8 @@
         async function openQuickGuestBuyAnyWhere(sourcePage = 'MALL') {
             try {
                 const cart = getMallCart();
-                if (Array.isArray(cart) && cart.length > 0 && window.location.pathname.startsWith('/auth/')) {
-                    window.location.href = '/checkout';
+                if (Array.isArray(cart) && cart.length > 0 && window.location.pathname.startsWith(window.__mallUrl('/auth/'))) {
+                    window.location.href = window.__mallUrl('/checkout');
                     return;
                 }
                 if (!__instantBuyCatalogCache__) {
@@ -1090,7 +1132,7 @@
                     __instantBuyCatalogCache__ = (data && Array.isArray(data.products)) ? data.products : [];
                 }
                 if (!__instantBuyCatalogCache__ || __instantBuyCatalogCache__.length === 0) {
-                    window.location.href = '/';
+                    window.location.href = window.__mallUrl('/');
                     return;
                 }
                 const firstProd = __instantBuyCatalogCache__[0];
@@ -1122,7 +1164,7 @@
                     options: opts
                 }, sourcePage);
             } catch (e) {
-                window.location.href = '/';
+                window.location.href = window.__mallUrl('/');
             }
         }
 
@@ -1229,7 +1271,7 @@
                 if (window.__MALL_USER_LOGGED_IN__) {
                     loadInstantBuyAddresses();
                 } else {
-                    const savedBuyer = JSON.parse(localStorage.getItem('mall_last_buyer_v1') || '{}');
+                    const savedBuyer = JSON.parse(localStorage.getItem(window.tenantStorageKey('mall_last_buyer_v1')) || '{}');
                     if (savedBuyer.name) document.getElementById('ibBuyerName').value = savedBuyer.name;
                     if (savedBuyer.phone) document.getElementById('ibBuyerPhone').value = savedBuyer.phone;
                     if (savedBuyer.zipcode) {
@@ -1317,7 +1359,7 @@
             }
 
             try {
-                localStorage.setItem('mall_last_buyer_v1', JSON.stringify({
+                localStorage.setItem(window.tenantStorageKey('mall_last_buyer_v1'), JSON.stringify({
                     name: buyer_name, phone: buyer_phone, zipcode: zipcode, address: address, address_detail: address_detail
                 }));
             } catch (err) { }
@@ -1363,7 +1405,7 @@
                 closeInstantBuyModal();
                 try {
                     if (!window.__MALL_USER_LOGGED_IN__) {
-                        sessionStorage.setItem('mall_last_guest_lookup_v1', JSON.stringify({
+                        sessionStorage.setItem(window.tenantStorageKey('mall_last_guest_lookup_v1'), JSON.stringify({
                             order_code: data.order.order_code,
                             buyer_phone: buyer_phone,
                             guest_password: guest_password
@@ -1374,7 +1416,7 @@
                 if (typeof onLiveOrderCompleted === 'function') {
                     onLiveOrderCompleted(data.order);
                 } else if (orderSrc !== 'LIVE') {
-                    const nextUrl = data.redirect_url || ('/order-complete/' + encodeURIComponent(data.order.order_code));
+                    const nextUrl = window.__mallUrl(data.redirect_url || ('/order-complete/' + encodeURIComponent(data.order.order_code)));
                     setTimeout(() => {
                         window.location.href = nextUrl;
                     }, 900);
@@ -1398,7 +1440,7 @@
             if (navSlot && isLive !== __mallLastIsLive) {
                 const isLiveNav = navSlot.getAttribute('data-active-nav') === 'live';
                 if (isLive) {
-                    navSlot.innerHTML = `<a href="/live" class="ax-nav-link ax-nav-live ${isLiveNav ? 'active' : ''}"><span class="ax-live-dot"></span><span>라이브 커머스</span><span class="ax-nav-status-tag">방송중</span></a>`;
+                    navSlot.innerHTML = `<a href="${window.__mallUrl('/live')}" class="ax-nav-link ax-nav-live ${isLiveNav ? 'active' : ''}"><span class="ax-live-dot"></span><span>라이브 커머스</span><span class="ax-nav-status-tag">방송중</span></a>`;
                 } else {
                     navSlot.innerHTML = `<span class="ax-nav-link ax-nav-disabled" role="link" aria-disabled="true" title="현재 진행 중인 라이브가 없습니다"><svg class="ax-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="5" rx="2"/><path d="m10 9 5 3-5 3Z"/></svg><span>라이브 커머스</span></span>`;
                 }
@@ -1407,7 +1449,7 @@
             if (mobLiveSlot && isLive !== __mallLastIsLive) {
                 const isMobLive = mobLiveSlot.getAttribute('data-active-nav') === 'live';
                 if (isLive) {
-                    mobLiveSlot.innerHTML = `<a href="/live" class="ax-mobile-tab-item ax-mobile-tab-live ${isMobLive ? 'active' : ''}"><span class="ax-mobile-tab-live-wrap"><svg class="ax-mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="5" rx="2"/><path d="m10 9 5 3-5 3Z"/></svg><span class="ax-live-dot ax-mobile-tab-dot"></span></span><span>라이브</span></a>`;
+                    mobLiveSlot.innerHTML = `<a href="${window.__mallUrl('/live')}" class="ax-mobile-tab-item ax-mobile-tab-live ${isMobLive ? 'active' : ''}"><span class="ax-mobile-tab-live-wrap"><svg class="ax-mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="5" rx="2"/><path d="m10 9 5 3-5 3Z"/></svg><span class="ax-live-dot ax-mobile-tab-dot"></span></span><span>라이브</span></a>`;
                 } else {
                     mobLiveSlot.innerHTML = `<span class="ax-mobile-tab-item is-disabled" role="link" aria-disabled="true" title="현재 진행 중인 라이브가 없습니다"><svg class="ax-mobile-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="14" x="3" y="5" rx="2"/><path d="m10 9 5 3-5 3Z"/></svg><span>라이브</span></span>`;
                 }
@@ -1551,8 +1593,9 @@
                     const discBadge = Number(it.discount_rate) > 0
                         ? `<span class="ax-discount-pct ax-num" style="font-size:0.74rem;">${Number(it.discount_rate)}%</span>`
                         : '';
+                    const prodHref = window.__mallUrl('/product/' + Number(it.num));
                     return `
-                        <a href="/product/${Number(it.num)}" class="ax-search-suggest-item" role="option" data-suggest-href="/product/${Number(it.num)}" data-suggest-idx="${idx}">
+                        <a href="${prodHref}" class="ax-search-suggest-item" role="option" data-suggest-href="${prodHref}" data-suggest-idx="${idx}">
                             ${thumb}
                             <div class="ax-search-suggest-info">
                                 <div class="ax-search-suggest-meta ax-num">#${Number(it.num)} · ${esc(it.category_label)}</div>
@@ -1564,7 +1607,7 @@
                             </div>
                         </a>`;
                 }).join('');
-                const allHref = '/?q=' + encodeURIComponent(queryText);
+                const allHref = window.__mallUrl('/?q=' + encodeURIComponent(queryText));
                 dropEl.innerHTML = `${listHtml}<a href="${allHref}" class="ax-search-suggest-footer" data-suggest-href="${allHref}">'<strong>${esc(queryText)}</strong>' 전체 검색 결과 보기 (<span class="ax-num">${total}</span>건)</a>`;
                 dropEl.classList.remove('ax-is-hidden');
                 activeIdx = -1;
@@ -1640,8 +1683,9 @@
                 if (!q) {
                     ev.preventDefault();
                     hideDropdown();
-                    if (window.location.pathname === '/' && new URLSearchParams(window.location.search).get('q')) {
-                        window.location.href = '/';
+                    const homePath = window.__mallUrl('/');
+                    if ((window.location.pathname === homePath || window.location.pathname === homePath + '/') && new URLSearchParams(window.location.search).get('q')) {
+                        window.location.href = homePath;
                     } else {
                         inputEl.focus();
                     }
@@ -1656,7 +1700,7 @@
                     syncClearBtn();
                     hideDropdown();
                     if (new URLSearchParams(window.location.search).get('q')) {
-                        window.location.href = '/';
+                        window.location.href = window.__mallUrl('/');
                         return;
                     }
                     inputEl.focus();

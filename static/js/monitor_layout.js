@@ -5,15 +5,28 @@
 (function (global) {
     'use strict';
 
+    function getObsBaseUrl() {
+        if (typeof global.__OBS_BASE_URL__ === 'string' && global.__OBS_BASE_URL__) {
+            return global.__OBS_BASE_URL__.replace(/\/+$/, '');
+        }
+        const meta = document.querySelector('meta[name="obs-base-url"]');
+        if (meta) {
+            const c = String(meta.getAttribute('content') || '').trim().replace(/\/+$/, '');
+            if (c) return c;
+        }
+        const m = String(global.location && global.location.pathname || '').match(/^\/([^/]+)\/obs(?:\/|$)/i);
+        return m ? `/${m[1]}/obs` : '';
+    }
+
     const STORAGE_KEY_PREFIX = 'live_os_monitor_layout_v1';
-    const API_ENDPOINT = '/api/portal/monitor-layout';
+    const API_ENDPOINT = `${getObsBaseUrl()}/api/portal/monitor-layout`;
 
     const PROGRAMS = [
         {
             id: 'obs_studio',
             name: 'OBS 스튜디오',
             subtitle: '/overlay/studio · 송출 오버레이·카메라 스튜디오',
-            url: '/overlay/studio',
+            url: `${getObsBaseUrl()}${getObsBaseUrl() ? '/studio' : '/overlay/studio'}`,
             windowName: 'live_os_obs_studio',
             selectId: 'selectMonitorObsStudio',
             badgeId: 'badgeObsStudio',
@@ -23,7 +36,7 @@
             id: 'broadcast_chat',
             name: '채팅관리',
             subtitle: '/broadcast?mode=window · 실시간 웹방송 관제탑',
-            url: '/broadcast',
+            url: `${getObsBaseUrl()}/broadcast`,
             windowName: 'live_os_broadcast_chat',
             selectId: 'selectMonitorBroadcastChat',
             badgeId: 'badgeBroadcastChat',
@@ -33,7 +46,7 @@
             id: 'host_prompter',
             name: '호스트 프롬프트 창',
             subtitle: '/host · 쇼호스트 텔레프롬프터',
-            url: '/host',
+            url: `${getObsBaseUrl()}/host`,
             windowName: 'live_os_host_prompter',
             selectId: 'selectMonitorHostPrompter',
             badgeId: 'badgeHostPrompter',

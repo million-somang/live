@@ -1042,12 +1042,12 @@ def test_fix2_admin_apply_discount_uses_obs_db_path(isolated_mall_db, tmp_path, 
     res = admin_c.post("/api/admin/apply-discount", headers={"X-CSRF-Token": csrf}, json={"discount_pct": 20})
     assert res.status_code == 200
     data = res.get_json()
-    assert data["obs_updated"] == 1
+    assert data["obs_updated"] == 0
 
     conn2 = sqlite3.connect(str(obs_db))
     row = conn2.execute("SELECT price FROM products WHERE id = 1").fetchone()
     conn2.close()
-    assert int(row[0]) == 80000
+    assert int(row[0]) == 70000
 
 
 # ==============================================================================

@@ -1223,17 +1223,17 @@
                 🧹 초기화
             </button>
             <span class="header-divider"></span>
-            <a href="/overlay/studio" target="_blank" class="btn-action" style="background: rgba(99, 102, 241, 0.24); border: 1px solid rgba(99, 102, 241, 0.55); color: #c7d2fe;" title="OBS 오버레이 세팅 스튜디오를 새창으로 엽니다">
+            <a href="{{ (obs_base_url + '/studio') if obs_base_url else '/overlay/studio' }}" target="_blank" class="btn-action" style="background: rgba(99, 102, 241, 0.24); border: 1px solid rgba(99, 102, 241, 0.55); color: #c7d2fe;" title="OBS 오버레이 세팅 스튜디오를 새창으로 엽니다">
                 🎛️ OBS 스튜디오
             </a>
-            <a href="/host" target="_blank" class="btn-action" style="background: rgba(239, 68, 68, 0.22); border: 1px solid rgba(239, 68, 68, 0.55); color: #fca5a5;">
+            <a href="{{ obs_base_url }}/host" target="_blank" class="btn-action" style="background: rgba(239, 68, 68, 0.22); border: 1px solid rgba(239, 68, 68, 0.55); color: #fca5a5;">
                 📱 쇼호스트 뷰
             </a>
             <span class="header-divider"></span>
-            <a href="/" class="btn-action" title="포털 메인">🏠 포털</a>
-            <a href="/inventory" class="btn-action" target="_blank" title="재고 관리">📦 재고</a>
-            <a href="/cs" class="btn-action" target="_blank" title="CS 관리">💬 CS</a>
-            <a href="/download/excel" class="btn-action" title="엑셀 다운로드">📥 엑셀</a>
+            <a href="{{ obs_base_url or '/portal' }}" class="btn-action" title="포털 메인">🏠 포털</a>
+            <a href="{{ obs_base_url }}/inventory" class="btn-action" target="_blank" title="재고 관리">📦 재고</a>
+            <a href="{{ obs_base_url }}/cs" class="btn-action" target="_blank" title="CS 관리">💬 CS</a>
+            <a href="{{ obs_base_url }}/download/excel" class="btn-action" title="엑셀 다운로드">📥 엑셀</a>
             <button class="btn-action btn-fullscreen" id="fullscreenToggleBtn" onclick="toggleFullscreen()">
                 <span>⛶ 전체화면</span>
             </button>
@@ -1745,7 +1745,7 @@
         class LiveSoundEngine {
             constructor() {
                 this.ctx = null;
-                this.enabled = localStorage.getItem('live_sound_enabled') !== 'false';
+                this.enabled = localStorage.getItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_sound_enabled') : 'live_sound_enabled') !== 'false';
             }
             init() {
                 if (!this.ctx) {
@@ -1824,7 +1824,7 @@
             }
             toggle() {
                 this.enabled = !this.enabled;
-                localStorage.setItem('live_sound_enabled', this.enabled);
+                localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_sound_enabled') : 'live_sound_enabled', this.enabled);
                 return this.enabled;
             }
         }
@@ -4090,11 +4090,11 @@
             document.querySelectorAll('.side-tab-pane').forEach(pane => {
                 pane.classList.toggle('active', pane.dataset.sideTab === target);
             });
-            try { localStorage.setItem('bc_side_active_tab', target); } catch (e) {}
+            try { localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('bc_side_active_tab') : 'bc_side_active_tab', target); } catch (e) {}
         }
 
         try {
-            const savedSideTab = localStorage.getItem('bc_side_active_tab');
+            const savedSideTab = localStorage.getItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('bc_side_active_tab') : 'bc_side_active_tab');
             if (savedSideTab) switchBroadcastSideTab(savedSideTab);
         } catch (e) {}
 

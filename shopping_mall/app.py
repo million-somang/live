@@ -23,9 +23,9 @@ import urllib.request
 from datetime import datetime, timedelta
 from typing import Optional
 from xml.sax.saxutils import escape as _xml_escape
-from flask import Flask, Response, request, jsonify, render_template, send_from_directory, redirect, url_for, session, has_request_context
+from flask import Flask, Response, request, jsonify, render_template, send_from_directory, redirect, url_for, session, has_request_context, g
 from markupsafe import Markup
-from flask.sessions import session_json_serializer
+from flask.sessions import SecureCookieSessionInterface, session_json_serializer
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from flask_cors import CORS
 
@@ -65,6 +65,11 @@ _MAX_PRODUCT_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 def _get_upload_products_dir() -> str:
+    if has_request_context() and getattr(g, "tenant_slug", None):
+        slug = str(g.tenant_slug).strip().lower()
+        tenant_dir = os.path.abspath(os.path.join(BASE_DIR, "..", "static", "uploads", "tenants", slug, "products"))
+        os.makedirs(tenant_dir, exist_ok=True)
+        return tenant_dir
     if UPLOAD_PRODUCTS_DIR != os.path.abspath(_DEFAULT_UPLOAD_PRODUCTS_DIR):
         return UPLOAD_PRODUCTS_DIR
     env_dir = os.getenv("MALL_PRODUCT_UPLOAD_DIR", "").strip()
@@ -115,11 +120,15 @@ def build_mall_absolute_url(path_or_url: str) -> str:
     base = resolve_mall_public_url().rstrip("/")
     raw = str(path_or_url or "").strip()
     if not raw:
-        return f"{base}/static/og-default.png"
+        raw = "/static/og-default.png"
     if raw.startswith("http://") or raw.startswith("https://"):
         return raw
     if not raw.startswith("/"):
         raw = "/" + raw
+    if has_request_context():
+        mall_base = str(getattr(g, "mall_base_url", "") or "").rstrip("/")
+        if mall_base and not raw.startswith(mall_base + "/") and raw != mall_base:
+            raw = f"{mall_base}{raw}"
     return f"{base}{raw}"
 
 
@@ -133,14 +142,16 @@ def resolve_studio_public_url() -> str:
 
 
 def _get_sync_secret():
+    if has_request_context() and getattr(g, "tenant_slug", None):
+        return str((getattr(g, "tenant", None) or {}).get("sync_secret") or "").strip()
     return os.getenv("MALL_SYNC_SECRET", MALL_SYNC_SECRET).strip()
 
 
 def _is_obs_pull_enabled():
-    """클라우드 단독 운영 모드(MALL_MODE=cloud 또는 OBS_PULL_ENABLED=0)일 때는 역방향 OBS HTTP Pull을 수행하지 않습니다."""
+    """Phase 1: 기본값 OBS_PULL_ENABLED=0 (명시적으로 1/true 설정 시에만 역방향 OBS HTTP Pull 수행)."""
     if os.getenv("MALL_MODE", "").strip().lower() == "cloud":
         return False
-    if os.getenv("OBS_PULL_ENABLED", "1").strip() in ("0", "false", "False", "no"):
+    if os.getenv("OBS_PULL_ENABLED", "0").strip().lower() not in ("1", "true", "yes", "on"):
         return False
     return bool(OBS_SERVER_URL)
 
@@ -176,6 +187,8 @@ def maybe_start_mall_scheduler() -> bool:
 def _verify_sync_secret(data=None):
     sec = _get_sync_secret()
     if not sec:
+        if has_request_context() and getattr(g, "tenant_slug", None):
+            return False
         if os.getenv("MALL_MODE", "").strip().lower() == "cloud":
             return False
         return True
@@ -201,6 +214,19 @@ app.config["SESSION_COOKIE_NAME"] = "mall_sid"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=12)
+
+
+class _TenantScopedSessionInterface(SecureCookieSessionInterface):
+    """분양 몰(/<slug>/mall)과 본사 몰(/) 간 세션 쿠키 Path를 격리합니다."""
+
+    def get_cookie_path(self, app_obj):
+        slug = str(getattr(g, "tenant_slug", "") or "").strip().lower()
+        if slug:
+            return f"/{slug}/mall"
+        return super().get_cookie_path(app_obj)
+
+
+app.session_interface = _TenantScopedSessionInterface()
 CORS(app)
 
 mall_database.init_mall_db()
@@ -248,29 +274,7 @@ def _get_studio_secret_key() -> str:
 
 
 def _get_obs_cloud_sync_secret() -> str:
-    if os.getenv("MALL_MODE", "").strip().lower() == "cloud":
-        return ""
-    obs_db_path = _get_obs_db_path()
-    if not obs_db_path or not os.path.exists(obs_db_path):
-        return ""
-    conn = None
-    try:
-        conn = sqlite3.connect(obs_db_path, timeout=3.0)
-        cur = conn.cursor()
-        cur.execute("SELECT value FROM overlay_state WHERE key = 'cloud_mall_config'")
-        row = cur.fetchone()
-        if row and row[0]:
-            cfg = json.loads(row[0])
-            if isinstance(cfg, dict):
-                return str(cfg.get("sync_secret") or "").strip()
-    except Exception:
-        return ""
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+    """Phase 1: 교차 DB(live_commerce.db) 직접 조회 차단."""
     return ""
 
 
@@ -278,78 +282,17 @@ def _get_sso_signing_secret() -> str:
     sync_sec = _get_sync_secret()
     if sync_sec:
         return sync_sec
-    if os.getenv("MALL_MODE", "").strip().lower() == "cloud":
-        return ""
-    obs_sec = _get_obs_cloud_sync_secret()
-    if obs_sec:
-        return obs_sec
-    return _get_studio_secret_key()
+    return ""
 
 
 def _query_approved_studio_admin(studio_uid: int) -> Optional[dict]:
-    obs_db_path = _get_obs_db_path()
-    if not obs_db_path or not os.path.exists(obs_db_path):
-        return None
-    conn = None
-    try:
-        conn = sqlite3.connect(obs_db_path, timeout=3.0)
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT id, username, display_name, role, status FROM studio_users WHERE id = ?",
-            (int(studio_uid),),
-        )
-        row = cur.fetchone()
-        if not row:
-            return None
-        if row["role"] != "ADMIN" or row["status"] != "APPROVED":
-            return None
-        username = str(row["username"] or "")
-        display_name = str(row["display_name"] or username or "최고 관리자")
-        return {
-            "id": int(row["id"]),
-            "username": username,
-            "display_name": display_name,
-        }
-    except Exception:
-        return None
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+    """Phase 1: 교차 DB(live_commerce.db) 직접 조회 차단."""
+    return None
 
 
 def _resolve_studio_admin_from_cookie() -> Optional[dict]:
-    if os.getenv("MALL_MODE", "").strip().lower() == "cloud":
-        return None
-    raw_cookie = (request.cookies.get("studio_sid") or "").strip()
-    if not raw_cookie:
-        return None
-    studio_secret = _get_studio_secret_key()
-    if not studio_secret:
-        return None
-    try:
-        serializer = URLSafeTimedSerializer(
-            secret_key=studio_secret,
-            salt="cookie-session",
-            serializer=session_json_serializer,
-            signer_kwargs={"key_derivation": "hmac", "digest_method": hashlib.sha1},
-        )
-        data = serializer.loads(raw_cookie, max_age=43200)
-    except (BadSignature, SignatureExpired, Exception):
-        return None
-    if not isinstance(data, dict):
-        return None
-    raw_uid = data.get("studio_user_id")
-    if not raw_uid:
-        return None
-    try:
-        studio_uid = int(raw_uid)
-    except (TypeError, ValueError):
-        return None
-    return _query_approved_studio_admin(studio_uid)
+    """Phase 1: studio_sid 쿠키 복호화 기반 자동 SSO 차단."""
+    return None
 
 
 def _establish_mall_sso_session(studio_admin: dict, auth_source: str, preserve_csrf: bool = False) -> Optional[dict]:
@@ -369,23 +312,23 @@ def _establish_mall_sso_session(studio_admin: dict, auth_source: str, preserve_c
     return user_view
 
 
+def _current_mall_session_scope() -> str:
+    return str(getattr(g, "tenant_slug", "") or "").strip().lower() or "__hq__"
+
+
+def _bind_mall_session_scope() -> None:
+    session["mall_tenant_slug"] = _current_mall_session_scope()
+
+
 def get_current_mall_user():
     auth_source = session.get("mall_auth_source")
-    if auth_source == "studio_cookie":
-        studio_admin = _resolve_studio_admin_from_cookie()
-        if not studio_admin or int(studio_admin["id"]) != int(session.get("studio_sso_user_id") or 0):
-            session.clear()
-            return None
-    elif auth_source == "studio_sso" and os.getenv("MALL_MODE", "").strip().lower() != "cloud":
-        if request.cookies.get("studio_sid"):
-            studio_admin = _resolve_studio_admin_from_cookie()
-            if not studio_admin or int(studio_admin["id"]) != int(session.get("studio_sso_user_id") or 0):
-                session.clear()
-                return None
-        elif os.path.exists(_get_obs_db_path()) and session.get("studio_sso_user_id"):
-            if not _query_approved_studio_admin(int(session["studio_sso_user_id"])):
-                session.clear()
-                return None
+    if auth_source in ("studio_cookie", "studio_sso"):
+        session.clear()
+        return None
+
+    sess_scope = str(session.get("mall_tenant_slug") or "").strip().lower()
+    if sess_scope and sess_scope != _current_mall_session_scope():
+        return None
 
     uid = session.get("mall_user_id")
     if uid:
@@ -395,26 +338,30 @@ def get_current_mall_user():
                 session,
                 preserve_keys=["_csrf_token"] if request.method in ("POST", "PUT", "DELETE", "PATCH") else None,
             )
-            session["sso_opt_out"] = True
             return None
-        if auth_source in ("studio_sso", "studio_cookie") and session.get("studio_sso_display_name"):
-            u = dict(u)
-            u["name"] = str(session["studio_sso_display_name"])
         return u
 
-    if not session.get("sso_opt_out"):
-        studio_admin = _resolve_studio_admin_from_cookie()
-        if studio_admin:
-            return _establish_mall_sso_session(
-                studio_admin,
-                auth_source="studio_cookie",
-                preserve_csrf=(request.method in ("POST", "PUT", "DELETE", "PATCH")),
-            )
     return None
 
 
+def _get_live_order_signing_secret() -> tuple[str, str]:
+    if has_request_context() and getattr(g, "tenant_slug", None):
+        slug = str(g.tenant_slug).strip().lower()
+        sec = str((getattr(g, "tenant", None) or {}).get("live_order_secret") or "").strip()
+        return sec, slug
+    return str(app.secret_key or ""), "__hq__"
+
+
 def create_live_order_token() -> str:
-    return mall_security.create_signed_token(str(app.secret_key or ""), "live_order", {"page": "LIVE"}, ttl_sec=86400)
+    sec, scope = _get_live_order_signing_secret()
+    if not sec:
+        return ""
+    return mall_security.create_signed_token(
+        sec,
+        "live_order",
+        {"page": "LIVE", "tenant_slug": scope},
+        ttl_sec=86400,
+    )
 
 
 app.config["MALL_GET_CURRENT_USER"] = get_current_mall_user
@@ -445,7 +392,54 @@ def _inject_mall_globals():
         "category_labels": mall_database.get_mall_category_label_map(),
         "user_wishlist_nums": mall_database.get_user_wishlist_nums(int(u["id"])) if u else [],
         "store_info": mall_database.get_mall_store_info(),
+        "mall_base_url": getattr(g, "mall_base_url", "") or "",
+        "obs_base_url": getattr(g, "obs_base_url", "") or "",
+        "tenant_slug": getattr(g, "tenant_slug", None),
+        "tenant": getattr(g, "tenant", None),
     }
+
+
+def _lookup_tenant_for_mall(slug: str) -> Optional[dict]:
+    norm = str(slug or "").strip().lower()
+    if not norm:
+        return None
+    try:
+        root_dir = os.path.abspath(os.path.join(BASE_DIR, ".."))
+        if root_dir not in sys.path:
+            sys.path.insert(0, root_dir)
+        import database as _platform_db
+        return _platform_db.get_tenant_by_slug(norm)
+    except Exception:
+        return None
+
+
+def _record_suspended_pg_refund_queue(slug: str, tenant_status: str, order: dict, ver: dict, provider_code: str) -> None:
+    """판매자 SUSPENDED/TERMINATED 상태에서 수신된 PG 결제 완료 웹훅을 환불/정산 대기열에 기록합니다."""
+    try:
+        root_dir = os.path.abspath(os.path.join(BASE_DIR, ".."))
+        if root_dir not in sys.path:
+            sys.path.insert(0, root_dir)
+        import database as _platform_db
+        _platform_db.log_security_audit(
+            action="PG_WEBHOOK_REFUND_QUEUED",
+            actor_id=f"pg:{provider_code}",
+            detail=(
+                f"tenant_slug={slug}, tenant_status={tenant_status}, "
+                f"order_code={order.get('order_code')}, pg_tid={ver.get('pg_tid', '')}, "
+                f"amount={order.get('total_amount', 0)}"
+            ),
+        )
+    except Exception as exc:
+        print(f"[ShoppingMall] 환불 대기열 감사로그 기록 경고: {exc}")
+    try:
+        mall_database.record_mall_audit_log(
+            actor=f"pg:{provider_code}",
+            action="PG_WEBHOOK_REFUND_QUEUED",
+            target=str(order.get("order_code") or ""),
+            detail=f"tenant={slug} ({tenant_status}), pg_tid={ver.get('pg_tid', '')}",
+        )
+    except Exception:
+        pass
 
 
 @app.before_request
@@ -454,17 +448,73 @@ def _mall_security_gateway():
         return None
     path = request.path or "/"
 
+    req_slug = str(request.environ.get("live.tenant_slug") or "").strip().lower()
+    g.tenant_slug = req_slug or None
+    g.mall_base_url = str(request.environ.get("live.mall_base_url") or "")
+    g.obs_base_url = str(request.environ.get("live.obs_base_url") or "")
+    g.tenant = _lookup_tenant_for_mall(req_slug) if req_slug else None
+    g.tenant_status = str((g.tenant or {}).get("status") or "").upper() if g.tenant else ""
+
+    # Phase 4: 몰 세션 테넌트 스코프 교차 사용 차단
+    expected_scope = req_slug or "__hq__"
+    sess_scope = str(session.get("mall_tenant_slug") or "").strip().lower()
+    if sess_scope and sess_scope != expected_scope:
+        for k in (
+            "mall_user_id",
+            "mall_role",
+            "mall_auth_source",
+            "mall_recent_guest_order_code",
+            "mall_verified_guest_orders",
+            "mall_tenant_slug",
+            "_csrf_token",
+        ):
+            session.pop(k, None)
+
+    if req_slug:
+        t_row = g.tenant
+        t_status = g.tenant_status
+
+        if not t_row or t_status in ("PENDING", "REJECTED"):
+            if path.startswith("/api/"):
+                return jsonify({"status": "error", "code": "TENANT_NOT_FOUND", "message": "존재하지 않는 스토어입니다."}), 404
+            return Response("존재하지 않는 스토어입니다.", status=404, mimetype="text/plain; charset=utf-8")
+
+        # Phase 4: 테넌트 요청 컨텍스트에 전용 mall.db 바인딩
+        mall_db_path = str((t_row or {}).get("mall_db_path") or "").strip() or os.path.join(
+            os.path.abspath(os.path.join(BASE_DIR, "..")), "data", "tenants", req_slug, "mall.db"
+        )
+        g._mall_db_ctx_tok = mall_database.set_mall_db_path_context(mall_db_path, tenant_slug=req_slug)
+
+        is_pg_webhook = path.startswith("/api/payments/webhook/")
+        if t_status == "TERMINATED" and not is_pg_webhook:
+            if path.startswith("/api/"):
+                return jsonify({"status": "error", "code": "TENANT_TERMINATED", "message": "서비스가 종료(해지)된 스토어입니다."}), 410
+            return Response("서비스가 종료된 스토어입니다.", status=410, mimetype="text/plain; charset=utf-8")
+
+        if t_status == "SUSPENDED" and not is_pg_webhook:
+            if path == "/admin" or path.startswith("/admin/") or path.startswith("/api/admin/"):
+                return jsonify({"status": "error", "code": "TENANT_SUSPENDED", "message": "일시 운영 중단된 스토어의 관리자 기능입니다."}), 403
+            if path == "/api/payments/confirm":
+                return jsonify({"status": "error", "code": "TENANT_SUSPENDED", "message": "판매자 운영 중단으로 신규 결제 확정이 거절되었습니다."}), 403
+
+            consumer_allowed = (
+                path == "/orders"
+                or path in ("/api/orders/lookup", "/api/orders/self-cancel", "/api/orders/self-claim")
+                or path.startswith("/policy/")
+                or path.startswith("/static/")
+            )
+            if not consumer_allowed:
+                if path.startswith("/api/"):
+                    return jsonify({"status": "error", "code": "STORE_SUSPENDED", "message": "일시 운영 중단된 스토어입니다."}), 503
+                return Response(
+                    "일시 운영 중단된 스토어입니다. 기존 주문 조회 및 취소/클레임은 /orders에서 이용하실 수 있습니다.",
+                    status=503,
+                    mimetype="text/plain; charset=utf-8",
+                )
+
     # 어드민 페이지 및 어드민 API 보호 (/admin, /api/admin/*)
     if path == "/admin" or path.startswith("/api/admin/"):
         u = get_current_mall_user()
-        if u and u.get("role") != "ADMIN" and not session.get("sso_opt_out"):
-            studio_admin = _resolve_studio_admin_from_cookie()
-            if studio_admin:
-                u = _establish_mall_sso_session(
-                    studio_admin,
-                    auth_source="studio_cookie",
-                    preserve_csrf=(request.method in ("POST", "PUT", "DELETE", "PATCH")),
-                )
         if not u:
             if path.startswith("/api/"):
                 return jsonify({"status": "error", "code": "AUTH_REQUIRED", "message": "쇼핑몰 관리자 로그인이 필요합니다."}), 401
@@ -478,8 +528,31 @@ def _mall_security_gateway():
     return None
 
 
+@app.teardown_request
+def _teardown_mall_tenant_context(exc=None):
+    tok = getattr(g, "_mall_db_ctx_tok", None)
+    if tok is not None:
+        mall_database.reset_mall_db_path_context(tok)
+        g._mall_db_ctx_tok = None
+
+
 @app.after_request
 def _mall_security_after_request(response):
+    mall_base = str(getattr(g, "mall_base_url", "") or "").rstrip("/")
+    if mall_base and 300 <= int(getattr(response, "status_code", 0) or 0) < 400:
+        loc = str(response.headers.get("Location") or "")
+        if loc.startswith("/") and not loc.startswith("//"):
+            obs_base = str(getattr(g, "obs_base_url", "") or "").rstrip("/")
+            already_prefixed = (
+                loc == mall_base
+                or loc.startswith(mall_base + "/")
+                or loc.startswith(mall_base + "?")
+                or loc == "/static"
+                or loc.startswith("/static/")
+                or (bool(obs_base) and (loc == obs_base or loc.startswith(obs_base + "/")))
+            )
+            if not already_prefixed:
+                response.headers["Location"] = f"{mall_base}{loc}"
     mall_security.apply_security_headers(response, allow_framing=False)
     mall_security.inject_csrf_into_html_response(response, mall_security.get_csrf_token(session))
     return response
@@ -581,6 +654,8 @@ def pull_sync_from_obs_server(force=False, force_catalog=False):
     """
     if not _is_obs_pull_enabled():
         return False
+    if (has_request_context() and getattr(g, "tenant_slug", None)) or mall_database.get_mall_tenant_slug_context():
+        return False
 
     global _last_obs_poll_ts, _last_obs_catalog_poll_ts
     now = time.time()
@@ -658,11 +733,12 @@ def pull_sync_from_obs_server(force=False, force_catalog=False):
     return synced_any
 
 
-# 초기 기동 시 OBS 상품 동기화 1회 수행
-try:
-    pull_sync_from_obs_server(force=True)
-except Exception:
-    pass
+# 초기 기동 시 OBS 상품 동기화 (OBS_PULL_ENABLED=1 명시 시에만 실행)
+if _is_obs_pull_enabled():
+    try:
+        pull_sync_from_obs_server(force=True)
+    except Exception:
+        pass
 
 
 # ==============================================================================
@@ -1004,6 +1080,7 @@ def mall_auth_login():
     session.permanent = True
     session["mall_user_id"] = u["id"]
     session["mall_role"] = u["role"]
+    _bind_mall_session_scope()
 
     if request.is_json:
         return jsonify({"status": "ok", "user": u, "csrf_token": mall_security.get_csrf_token(session), "redirect": next_url}), 200
@@ -1094,6 +1171,7 @@ def mall_auth_register():
     session.permanent = True
     session["mall_user_id"] = u["id"]
     session["mall_role"] = u["role"]
+    _bind_mall_session_scope()
 
     if request.is_json:
         return jsonify({"status": "ok", "user": u, "csrf_token": mall_security.get_csrf_token(session), "redirect": next_url}), 200
@@ -1102,27 +1180,10 @@ def mall_auth_register():
 
 @app.route("/auth/sso", methods=["GET"])
 def mall_auth_sso():
-    """Studio 최고 관리자(/admin/mall-sso)에서 전달된 1회용 서명 SSO 토큰 검증 및 자동 로그인"""
-    token = (request.args.get("token") or "").strip()
+    """Phase 1: 교차 SSO 폐지 — 본사 쇼핑몰 관리자 직접 로그인으로 일원화."""
     next_url = (request.args.get("next") or "/admin").strip()
     if not mall_security.is_safe_redirect_url(next_url):
         next_url = "/admin"
-
-    sso_secret = _get_sso_signing_secret()
-    payload = mall_security.verify_signed_token(sso_secret, "mall_admin_sso", token) if (sso_secret and token) else None
-    if (
-        isinstance(payload, dict)
-        and payload.get("studio_user_id")
-        and _consume_sso_jti(str(payload.get("jti") or ""))
-    ):
-        studio_admin = {
-            "id": int(payload["studio_user_id"]),
-            "username": str(payload.get("username") or ""),
-            "display_name": str(payload.get("display_name") or payload.get("username") or "최고 관리자"),
-        }
-        if _establish_mall_sso_session(studio_admin, auth_source="studio_sso", preserve_csrf=False):
-            return redirect(next_url)
-
     return redirect(url_for("mall_auth_login", next=next_url))
 
 
@@ -1182,6 +1243,7 @@ def mall_orders_view():
                     ]
                     verified_list.append(verified_code)
                     session["mall_verified_guest_orders"] = verified_list[-10:]
+                    _bind_mall_session_scope()
     elif user:
         orders = mall_database.get_mall_orders_by_user(user["id"], limit=50)
     else:
@@ -1364,7 +1426,8 @@ def api_mall_live_state_lite():
     if state.get("selected_product"):
         state["selected_product"] = _sanitize_public_product_detail(state["selected_product"])
     want_reviews = (request.args.get("reviews") == "1")
-    etag = f'"st-{state.get("state_version", 1)}-r{1 if want_reviews else 0}"'
+    tenant_key = str(getattr(g, "tenant_slug", "") or "").strip().lower() or "__hq__"
+    etag = f'"st-{tenant_key}-{state.get("state_version", 1)}-r{1 if want_reviews else 0}"'
     if request.headers.get("If-None-Match") == etag:
         return Response(status=304, headers={"ETag": etag})
 
@@ -1385,28 +1448,41 @@ def api_mall_live_sse_stream():
     CSR 실시간 상태 구독용 Server-Sent Events (SSE) 스트림
     - state_version 변경 또는 하트비트 만료가 발생할 때만 즉시 푸시하여 불필요한 1초 폴링 트래픽을 제거합니다.
     """
+    req_slug = str(getattr(g, "tenant_slug", "") or "").strip().lower() or None
+    tenant_key = req_slug or "__hq__"
+    tenant_db_path = mall_database.get_db_path()
+    state_cond = mall_database.get_state_cond(tenant_key)
+
     def _event_gen():
         last_sent_ver = -1
         while True:
-            pull_sync_from_obs_server(force=False)
-            state = mall_database.get_lite_live_state()
-            if state.get("selected_product"):
-                state["selected_product"] = _sanitize_public_product_detail(state["selected_product"])
-            cur_ver = state.get("state_version", 1)
-            if cur_ver != last_sent_ver:
+            if req_slug:
+                try:
+                    import tenant_runtime as _tr
+                    if not _tr.should_continue_stream(req_slug):
+                        break
+                except Exception:
+                    pass
+            with mall_database.tenant_mall_db_context(tenant_db_path, tenant_slug=req_slug):
+                pull_sync_from_obs_server(force=False)
+                state = mall_database.get_lite_live_state()
                 if state.get("selected_product"):
-                    sel_num = state["selected_product"]["num"]
-                    state["selected_product_reviews"] = mall_database.get_mall_reviews(sel_num)
-                    state["selected_product_review_summary"] = mall_database.get_mall_review_summary(sel_num)
-                state["status"] = "ok"
-                payload = json.dumps(state, ensure_ascii=False)
-                yield f"id: {cur_ver}\nevent: live_state\ndata: {payload}\n\n"
-                last_sent_ver = cur_ver
-            else:
-                yield ": ping\n\n"
+                    state["selected_product"] = _sanitize_public_product_detail(state["selected_product"])
+                cur_ver = state.get("state_version", 1)
+                if cur_ver != last_sent_ver:
+                    if state.get("selected_product"):
+                        sel_num = state["selected_product"]["num"]
+                        state["selected_product_reviews"] = mall_database.get_mall_reviews(sel_num)
+                        state["selected_product_review_summary"] = mall_database.get_mall_review_summary(sel_num)
+                    state["status"] = "ok"
+                    payload = json.dumps(state, ensure_ascii=False)
+                    yield f"id: {cur_ver}\nevent: live_state\ndata: {payload}\n\n"
+                    last_sent_ver = cur_ver
+                else:
+                    yield ": ping\n\n"
 
-            with mall_database.mall_state_cond:
-                mall_database.mall_state_cond.wait(timeout=12.0)
+            with state_cond:
+                state_cond.wait(timeout=12.0)
 
     return Response(
         _event_gen(),
@@ -1634,14 +1710,6 @@ def api_sync_pull_now():
     )
     if not has_valid_secret:
         u = get_current_mall_user()
-        if u and u.get("role") != "ADMIN" and not session.get("sso_opt_out"):
-            studio_admin = _resolve_studio_admin_from_cookie()
-            if studio_admin:
-                u = _establish_mall_sso_session(
-                    studio_admin,
-                    auth_source="studio_cookie",
-                    preserve_csrf=True,
-                )
         if not u:
             return jsonify({"status": "error", "code": "AUTH_REQUIRED", "message": "쇼핑몰 관리자 로그인이 필요합니다."}), 401
         if u.get("role") != "ADMIN":
@@ -1718,10 +1786,14 @@ def api_mall_create_order():
     source_page = str(data.get("source_page") or "MALL").strip().upper()
     user = get_current_mall_user()
 
-    # 라이브커머스(/live) 주문: live_order_token이 전달된 경우 서명 무결성 검증 (위조 토큰 차단)
+    # 라이브커머스(/live) 주문: live_order_token이 전달된 경우 서명 무결성 및 테넌트 바인딩 검증 (위조/교차 토큰 차단)
     live_tok = str(data.get("live_order_token") or "").strip()
-    if live_tok and mall_security.verify_signed_token(str(app.secret_key or ""), "live_order", live_tok) is None:
-        return jsonify({"status": "error", "code": "INVALID_LIVE_TOKEN", "message": "유효하지 않은 라이브 주문 보안 토큰입니다."}), 403
+    if live_tok:
+        lo_sec, expected_lo_scope = _get_live_order_signing_secret()
+        lo_payload = mall_security.verify_signed_token(lo_sec, "live_order", live_tok) if lo_sec else None
+        tok_scope = str((lo_payload or {}).get("tenant_slug") or "__hq__").strip().lower() if lo_payload is not None else ""
+        if lo_payload is None or tok_scope != expected_lo_scope:
+            return jsonify({"status": "error", "code": "INVALID_LIVE_TOKEN", "message": "유효하지 않은 라이브 주문 보안 토큰입니다."}), 403
 
     if user:
         if not mall_security.verify_csrf_token(session, request):
@@ -1758,6 +1830,7 @@ def api_mall_create_order():
         vlist = [str(c) for c in (session.get("mall_verified_guest_orders") or []) if str(c).strip() and str(c) != ocode]
         vlist.append(ocode)
         session["mall_verified_guest_orders"] = vlist[-10:]
+        _bind_mall_session_scope()
 
     # 로컬 동시 기동 모드일 때만 OBS 서버에 비동기로 주문 웹훅 전달 (클라우드 단독 모드에서는 에이전트가 pending-orders를 Pull)
     if _is_obs_pull_enabled():
@@ -1807,6 +1880,10 @@ def api_mall_payments_prepare():
     data, err_resp = _read_json_dict(allow_form=True)
     if err_resp:
         return err_resp
+    req_t_slug = str(data.get("tenant_slug") or "").strip().lower()
+    cur_t_slug = str(getattr(g, "tenant_slug", "") or "").strip().lower()
+    if req_t_slug and req_t_slug != (cur_t_slug or "__hq__"):
+        return jsonify({"status": "error", "code": "TENANT_MISMATCH", "message": "결제 요청 테넌트가 일치하지 않습니다."}), 403
     order, err_resp = _authorize_customer_order_mutation(data)
     if err_resp:
         return err_resp
@@ -1836,9 +1913,19 @@ def api_mall_payments_prepare():
 @app.route("/api/payments/confirm", methods=["POST"])
 def api_mall_payments_confirm():
     """PG 결제 승인/검증 확정 (주문 결제수단 일치 필수, BANK 차단, 금액 불일치 차단)"""
+    if getattr(g, "tenant_slug", None) and getattr(g, "tenant_status", "") in ("SUSPENDED", "TERMINATED"):
+        return jsonify({
+            "status": "error",
+            "code": "TENANT_SUSPENDED",
+            "message": "판매자 운영 중단 상태로 신규 결제를 확정할 수 없습니다.",
+        }), 403
     data, err_resp = _read_json_dict(allow_form=True)
     if err_resp:
         return err_resp
+    req_t_slug = str(data.get("tenant_slug") or "").strip().lower()
+    cur_t_slug = str(getattr(g, "tenant_slug", "") or "").strip().lower()
+    if req_t_slug and req_t_slug != (cur_t_slug or "__hq__"):
+        return jsonify({"status": "error", "code": "TENANT_MISMATCH", "message": "결제 확정 테넌트가 일치하지 않습니다."}), 403
     order, err_resp = _authorize_customer_order_mutation(data)
     if err_resp:
         return err_resp
@@ -1908,6 +1995,10 @@ def api_mall_payments_webhook(provider):
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         payload = {}
+    req_t_slug = str(payload.get("tenant_slug") or "").strip().lower()
+    cur_t_slug = str(getattr(g, "tenant_slug", "") or "").strip().lower()
+    if req_t_slug and req_t_slug != (cur_t_slug or "__hq__"):
+        return jsonify({"status": "error", "code": "TENANT_MISMATCH", "message": "웹훅 테넌트가 일치하지 않습니다."}), 403
 
     ver = gw.verify_webhook(raw_body, dict(request.headers), payload)
     if not ver.get("ok"):
@@ -1956,6 +2047,24 @@ def api_mall_payments_webhook(provider):
         return jsonify({"status": "error", "code": "MISSING_AMOUNT", "message": "웹훅 결제 금액이 누락되었습니다."}), 400
 
     updated_order = order
+    if getattr(g, "tenant_slug", None) and getattr(g, "tenant_status", "") in ("SUSPENDED", "TERMINATED"):
+        if pg_status in ("PAID", "DONE"):
+            _record_suspended_pg_refund_queue(
+                slug=g.tenant_slug,
+                tenant_status=g.tenant_status,
+                order=order,
+                ver=ver,
+                provider_code=gw.provider_code,
+            )
+        return jsonify({
+            "status": "ok",
+            "ok": True,
+            "refund_queued": pg_status in ("PAID", "DONE"),
+            "tenant_status": g.tenant_status,
+            "order": updated_order,
+            "message": "판매자 운영 중단 상태이므로 결제를 유실하지 않고 환불/정산 대기열에 기록했습니다.",
+        }), 200
+
     if pg_status in ("PAID", "DONE"):
         upd = mall_database.confirm_mall_order_pg_payment(
             order_code=order_code,
@@ -2020,60 +2129,8 @@ def api_mall_orders_lookup():
 
 
 def _restore_obs_stock_for_items(restored_items: list) -> int:
-    """주문취소·환불완료로 복구된 품목 수량을 동일 호스트 OBS 재고 DB(live_commerce.db)에도 반영합니다."""
-    if not restored_items:
-        return 0
-    obs_db_path = _get_obs_db_path()
-    if not obs_db_path or not os.path.exists(obs_db_path):
-        return 0
-    updated = 0
-    conn = None
-    try:
-        conn = sqlite3.connect(obs_db_path, timeout=10.0)
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='product_options'")
-        if not cur.fetchone():
-            return 0
-        for it in restored_items:
-            p_num = int(it.get("product_num") or 0)
-            color = str(it.get("color") or "-")
-            size = str(it.get("size") or "-")
-            qty = max(0, int(it.get("quantity") or 0))
-            if p_num <= 0 or qty <= 0:
-                continue
-            cur.execute("SELECT id FROM products WHERE num = ? LIMIT 1", (p_num,))
-            p_row = cur.fetchone()
-            if not p_row:
-                continue
-            obs_pid = int(p_row["id"])
-            cur.execute(
-                "UPDATE product_options SET stock = stock + ? WHERE product_id = ? AND color = ? AND size = ?",
-                (qty, obs_pid, color, size),
-            )
-            if cur.rowcount == 0:
-                cur.execute(
-                    "SELECT id FROM product_options WHERE product_id = ? ORDER BY id ASC LIMIT 1",
-                    (obs_pid,),
-                )
-                fb = cur.fetchone()
-                if fb:
-                    cur.execute(
-                        "UPDATE product_options SET stock = stock + ? WHERE id = ?",
-                        (qty, int(fb["id"])),
-                    )
-            if cur.rowcount > 0:
-                updated += 1
-        conn.commit()
-    except Exception as e:
-        print(f"[ShoppingMall] OBS DB 재고 복구 경고: {e}")
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-    return updated
+    """Phase 1: 교차 DB(live_commerce.db) 직접 재고 수정 차단."""
+    return 0
 
 
 @app.route("/api/admin/orders", methods=["GET"])
@@ -2397,35 +2454,8 @@ def api_mall_admin_apply_discount():
 
     res = mall_database.apply_mall_discount_rate(discount_pct)
 
-    # OBS 메인 DB(live_commerce.db)도 함께 갱신하여 동기화 시 할인율이 덮어써지지 않도록 유지
+    # Phase 1: 교차 DB(live_commerce.db) 직접 수정 차단 — 본사 shopping_mall.db만 갱신
     obs_updated = 0
-    obs_db_path = _get_obs_db_path()
-    if obs_db_path and os.path.exists(obs_db_path):
-        conn = None
-        try:
-            conn = sqlite3.connect(obs_db_path, timeout=10)
-            conn.row_factory = sqlite3.Row
-            cur = conn.cursor()
-            cur.execute("SELECT id, consumer_price, price FROM products")
-            for row in cur.fetchall():
-                cons_p = int(row["consumer_price"] or 0) or int(row["price"] or 0)
-                if cons_p <= 0:
-                    continue
-                new_p = int(round(cons_p * (100 - discount_pct) / 100.0))
-                cur.execute(
-                    "UPDATE products SET consumer_price = ?, price = ? WHERE id = ?",
-                    (cons_p, new_p, row["id"])
-                )
-                obs_updated += 1
-            conn.commit()
-        except Exception as e:
-            print(f"[ShoppingMall] OBS DB 할인율 동기화 경고: {e}")
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
 
     mall_ops.log_current_admin_action(
         action="BULK_DISCOUNT_APPLY",
@@ -2446,32 +2476,13 @@ def api_mall_admin_apply_discount():
 
 
 def _get_obs_db_path() -> str:
-    env_p = (os.getenv("OBS_DB_PATH") or "").strip()
-    if env_p:
-        return env_p
-    return os.path.abspath(os.path.join(BASE_DIR, "..", "live_commerce.db"))
+    """Phase 1: 교차 DB(live_commerce.db) 직접 경로 반환 차단."""
+    return ""
 
 
 def _copy_mall_image_to_obs(img_url: str):
-    if not _is_obs_pull_enabled() or os.getenv("MALL_PRODUCT_UPLOAD_DIR", "").strip():
-        return
-    if not img_url or not str(img_url).startswith("/static/uploads/products/"):
-        return
-    fname = os.path.basename(str(img_url).split("?")[0])
-    if not fname:
-        return
-    src_p = os.path.join(_get_upload_products_dir(), fname)
-    parent_static = os.path.abspath(os.path.join(BASE_DIR, "..", "static"))
-    if not (os.path.isdir(parent_static) and os.path.exists(src_p)):
-        return
-    dst_dir = os.path.join(parent_static, "uploads", "products")
-    os.makedirs(dst_dir, exist_ok=True)
-    dst_p = os.path.join(dst_dir, fname)
-    try:
-        if not os.path.exists(dst_p) or os.path.getsize(dst_p) == 0:
-            shutil.copy2(src_p, dst_p)
-    except Exception:
-        pass
+    """Phase 1: 상위 ../static/uploads/products/ 직접 파일시스템 복사 차단."""
+    return
 
 
 def _sync_mall_product_to_obs_db(
@@ -2481,145 +2492,7 @@ def _sync_mall_product_to_obs_db(
     deleted_obs_id=None,
     deleted_category=None
 ) -> bool:
-    """동일 호스트에 live_commerce.db가 존재할 경우 쇼핑몰 관리자 변경을 OBS 재고 DB에 양방향 동기화합니다."""
-    obs_db_path = _get_obs_db_path()
-    if not os.path.exists(obs_db_path):
-        return False
-
-    import sqlite3
-    try:
-        conn = sqlite3.connect(obs_db_path, timeout=10.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        cur = conn.cursor()
-        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='products'")
-        if not cur.fetchone():
-            conn.close()
-            return False
-
-        for col_name, col_def in (
-            ("category", "TEXT DEFAULT ''"),
-            ("live_price", "INTEGER DEFAULT 0"),
-            ("consumer_price", "INTEGER DEFAULT 0"),
-            ("cost_price", "INTEGER DEFAULT 0"),
-            ("detail_content", "TEXT DEFAULT ''"),
-            ("detail_images", "TEXT DEFAULT '[]'"),
-            ("shipping_info", "TEXT DEFAULT ''"),
-            ("exchange_return_info", "TEXT DEFAULT ''"),
-            ("non_returnable_info", "TEXT DEFAULT ''"),
-            ("as_info", "TEXT DEFAULT ''"),
-        ):
-            try:
-                cur.execute(f"ALTER TABLE products ADD COLUMN {col_name} {col_def}")
-            except Exception:
-                pass
-
-        if action == "upsert" and isinstance(product, dict):
-            _copy_mall_image_to_obs(str(product.get("image_url") or ""))
-            for d_u in (product.get("detail_images") or []):
-                _copy_mall_image_to_obs(str(d_u or ""))
-
-            num = int(product["num"])
-            obs_id = int(product.get("obs_product_id") or 0)
-            row = None
-            if obs_id > 0:
-                cur.execute("SELECT id, cost_price FROM products WHERE id = ?", (obs_id,))
-                row = cur.fetchone()
-            if not row:
-                cur.execute("SELECT id, cost_price FROM products WHERE num = ?", (num,))
-                row = cur.fetchone()
-
-            detail_imgs_json = json.dumps(mall_database.parse_detail_images(product.get("detail_images")), ensure_ascii=False)
-            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            if row:
-                target_obs_id = int(row["id"])
-                cur.execute("""
-                    UPDATE products
-                    SET num = ?, name = ?, category = ?, price = ?, live_price = ?, consumer_price = ?,
-                        image_url = ?, specs = ?, detail_content = ?, detail_images = ?,
-                        shipping_info = ?, exchange_return_info = ?, non_returnable_info = ?, as_info = ?
-                    WHERE id = ?
-                """, (
-                    num,
-                    str(product.get("name") or ""),
-                    str(product.get("category") or "").strip().upper(),
-                    int(product.get("price") or 0),
-                    int(product.get("live_price") or product.get("price") or 0),
-                    int(product.get("consumer_price") or product.get("price") or 0),
-                    str(product.get("image_url") or ""),
-                    str(product.get("specs") or ""),
-                    str(product.get("detail_content") or ""),
-                    detail_imgs_json,
-                    str(product.get("shipping_info") or ""),
-                    str(product.get("exchange_return_info") or ""),
-                    str(product.get("non_returnable_info") or ""),
-                    str(product.get("as_info") or ""),
-                    target_obs_id
-                ))
-            else:
-                cur.execute("""
-                    INSERT INTO products
-                    (num, name, category, price, live_price, consumer_price, cost_price,
-                     image_url, specs, detail_content, detail_images,
-                     shipping_info, exchange_return_info, non_returnable_info, as_info, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    num,
-                    str(product.get("name") or ""),
-                    str(product.get("category") or "").strip().upper(),
-                    int(product.get("price") or 0),
-                    int(product.get("live_price") or product.get("price") or 0),
-                    int(product.get("consumer_price") or product.get("price") or 0),
-                    str(product.get("image_url") or ""),
-                    str(product.get("specs") or ""),
-                    str(product.get("detail_content") or ""),
-                    detail_imgs_json,
-                    str(product.get("shipping_info") or ""),
-                    str(product.get("exchange_return_info") or ""),
-                    str(product.get("non_returnable_info") or ""),
-                    str(product.get("as_info") or ""),
-                    now_str
-                ))
-                target_obs_id = int(cur.lastrowid or 0)
-
-            cur.execute("DELETE FROM product_options WHERE product_id = ?", (target_obs_id,))
-            for opt in (product.get("options") or [{"color": "기본", "size": "FREE", "stock": 10}]):
-                cur.execute("""
-                    INSERT OR REPLACE INTO product_options (product_id, color, size, stock)
-                    VALUES (?, ?, ?, ?)
-                """, (
-                    target_obs_id,
-                    str(opt.get("color") or "-").strip() or "-",
-                    str(opt.get("size") or "-").strip() or "-",
-                    max(0, int(opt.get("stock") or 0))
-                ))
-            conn.commit()
-            conn.close()
-            if product.get("id") and int(product.get("obs_product_id") or 0) != target_obs_id:
-                mall_database.set_mall_product_obs_id(int(product["id"]), target_obs_id)
-            return True
-
-        elif action == "delete":
-            if deleted_obs_id and int(deleted_obs_id) > 0:
-                cur.execute("DELETE FROM products WHERE id = ?", (int(deleted_obs_id),))
-            elif deleted_num is not None:
-                cur.execute("DELETE FROM products WHERE num = ?", (int(deleted_num),))
-            conn.commit()
-            conn.close()
-            return True
-
-        elif action == "category_delete" and deleted_category:
-            cur.execute(
-                "UPDATE products SET category = 'ETC' WHERE UPPER(COALESCE(category, '')) = ?",
-                (str(deleted_category).strip().upper(),)
-            )
-            conn.commit()
-            conn.close()
-            return True
-
-        conn.close()
-    except Exception as sync_err:
-        print(f"[ShoppingMall] OBS DB 양방향 동기화 경고: {sync_err}")
+    """Phase 1: 교차 DB(live_commerce.db) 양방향 직접 쓰기 차단."""
     return False
 
 

@@ -1230,13 +1230,13 @@
             <button type="button" class="btn-header" onclick="openCloudMallConfigModal()" style="border-color:#38bdf8; color:#38bdf8;" title="외부 클라우드 쇼핑몰 URL 및 시크릿키 설정">
                 <span>☁️ 클라우드몰 설정</span>
             </button>
-            <a href="/overlay/obs" target="_blank" class="btn-header btn-open-clean">
+            <a href="{{ (obs_base_url + '/overlay') if obs_base_url else '/overlay/obs' }}" target="_blank" class="btn-header btn-open-clean">
                 <span>⛶ 실제 송출 창 열기 ↗</span>
             </a>
-            <a href="/broadcast" class="btn-header">
+            <a href="{{ obs_base_url }}/broadcast" class="btn-header">
                 <span>📡 방송 관제탑 ➔</span>
             </a>
-            <a href="/portal" class="btn-header" title="메인 비즈니스 관제 포털">
+            <a href="{{ obs_base_url or '/portal' }}" class="btn-header" title="메인 비즈니스 관제 포털">
                 <span>🏢 메인 포털</span>
             </a>
             <a href="/" class="btn-header" title="공개 홍보 홈페이지">
@@ -3857,7 +3857,7 @@
             if (targetPanel) targetPanel.classList.add('active');
             const activeBtn = btnEl || document.querySelector(`.yt-subtab-btn[data-subtab="${subTabId}"]`);
             if (activeBtn) activeBtn.classList.add('active');
-            try { localStorage.setItem('obs_studio_yt_subtab', subTabId); } catch (e) {}
+            try { localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('obs_studio_yt_subtab') : 'obs_studio_yt_subtab', subTabId); } catch (e) {}
         }
 
         // 3. 토스트 메시지
@@ -11104,7 +11104,7 @@
             const iframe = document.getElementById('overlayIframe');
             if (!resizer) return;
 
-            const savedWidth = localStorage.getItem('obs_studio_controls_width');
+            const savedWidth = localStorage.getItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('obs_studio_controls_width') : 'obs_studio_controls_width');
             if (savedWidth) {
                 const parsed = parseInt(savedWidth, 10);
                 if (!isNaN(parsed) && parsed >= 480 && parsed <= 920) {
@@ -11139,7 +11139,7 @@
                 if (iframe) iframe.style.pointerEvents = '';
                 const currentVal = getComputedStyle(document.documentElement).getPropertyValue('--controls-pane-width').trim();
                 if (currentVal.endsWith('px')) {
-                    localStorage.setItem('obs_studio_controls_width', parseInt(currentVal, 10));
+                    localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('obs_studio_controls_width') : 'obs_studio_controls_width', parseInt(currentVal, 10));
                 }
                 resizeMonitorViewport();
             });
@@ -11260,7 +11260,7 @@
                 return;
             }
             phoneAudioMonitorEnabled = !phoneAudioMonitorEnabled;
-            try { localStorage.setItem('obs_phone_audio_monitor_v2_enabled', phoneAudioMonitorEnabled ? '1' : '0'); } catch (e) {}
+            try { localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('obs_phone_audio_monitor_v2_enabled') : 'obs_phone_audio_monitor_v2_enabled', phoneAudioMonitorEnabled ? '1' : '0'); } catch (e) {}
             if (phoneAudioMonitorEnabled) {
                 if (ctx && ctx.state === 'suspended') {
                     try { await ctx.resume(); } catch (e) {}
@@ -11281,7 +11281,7 @@
 
         function onPhoneAudioMonitorVolInput(val) {
             phoneAudioMonitorVolPct = Math.max(0, Math.min(200, parseInt(val || '100', 10) || 0));
-            try { localStorage.setItem('obs_phone_audio_monitor_vol', String(phoneAudioMonitorVolPct)); } catch (e) {}
+            try { localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('obs_phone_audio_monitor_vol') : 'obs_phone_audio_monitor_vol', String(phoneAudioMonitorVolPct)); } catch (e) {}
             ensurePhoneMonitorAudioContext();
             updatePhoneAudioMonitorUi();
             syncChannel.postMessage({

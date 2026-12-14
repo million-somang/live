@@ -492,7 +492,7 @@ def test_f7_self_cancel_and_claim_with_stock_restore_and_idor(isolated_mall_db, 
         # CSRF missing -> 403
         assert owner_cli.post("/api/orders/self-cancel", json={"order_code": ord_cancel["order_code"]}).status_code == 403
 
-        # Valid self-cancel restores mall stock (+3 -> 8) and OBS stock (7+3=10)
+        # Valid self-cancel restores mall stock (+3 -> 8) without mutating OBS DB directly (Phase 1 isolation)
         r_c = owner_cli.post(
             "/api/orders/self-cancel",
             headers={"X-CSRF-Token": owner_csrf},
@@ -501,13 +501,13 @@ def test_f7_self_cancel_and_claim_with_stock_restore_and_idor(isolated_mall_db, 
         assert r_c.status_code == 200, r_c.get_json()
         assert r_c.get_json()["order"]["order_status"] == "주문취소"
         assert r_c.get_json()["stock_restored_now"] is True
-        assert r_c.get_json()["obs_stock_restored"] == 1
+        assert r_c.get_json()["obs_stock_restored"] == 0
         assert mall_database.get_mall_product_by_num(202)["total_stock"] == 8
 
         conn_check = sqlite3.connect(str(obs_db))
         obs_stk = conn_check.execute("SELECT stock FROM product_options WHERE id = 1").fetchone()[0]
         conn_check.close()
-        assert obs_stk == 10
+        assert obs_stk == 7
 
         # Cannot cancel again or cancel paid order
         r_c2 = owner_cli.post(

@@ -314,14 +314,13 @@
                 <section class="panel">
                     <div class="panel-head">
                         <div>
-                            <h2>🛒 쇼핑몰 구매 상품 및 주문 상세 내역 ({{ (mall_orders or [])|length }}건)</h2>
+                            <h2>🛒 본사 쇼핑몰 주문 관리 이관 안내</h2>
                             <p style="font-size:0.84rem; color:var(--text-muted); margin-top:4px;">
-                                고객이 쇼핑몰(장바구니 · 라이브 바로구매 · 상품 상세)에서 구매한 <strong>상품 이미지, 방송번호, 상품명, 색상/사이즈 옵션, 수량, 결제금액, 배송지 및 입금/배송 상태</strong>를 실시간으로 확인하고 관리합니다.
+                                플랫폼 통합 관리자(<code>/admin</code>)와 본사 쇼핑몰 관리자(6001포트)의 권한·데이터가 분리되었습니다. 본사 쇼핑몰 주문·결제·배송 관리는 본사 쇼핑몰 관리자 페이지에서 직접 로그인하여 처리하세요.
                             </p>
                         </div>
                         <div style="display:flex; gap:8px; align-items:center;">
-                            <button type="button" class="btn-act primary" onclick="location.href='/admin?tab=orders'">🔄 최신 주문 새로고침</button>
-                            <a href="/admin/mall-sso?next=/admin" target="_blank" rel="noopener" class="btn-act">🛍️ 쇼핑몰 전용 어드민 열기 ↗</a>
+                            <a href="{{ mall_public_url }}/admin" target="_blank" rel="noopener" class="btn-act primary">🛍️ 본사 쇼핑몰 관리자 이동 ↗</a>
                         </div>
                     </div>
 
@@ -450,6 +449,25 @@
                         </div>
                     </div>
 
+                    <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; margin-bottom:18px;">
+                        <div style="padding:12px 14px; border-radius:12px; background:rgba(15,23,42,0.03); border:1px solid var(--border);">
+                            <div style="font-size:0.78rem; color:var(--text-muted);">전체 분양 테넌트</div>
+                            <div style="font-size:1.35rem; font-weight:800; margin-top:4px;">{{ tenant_summary.total if tenant_summary else 0 }}</div>
+                        </div>
+                        <div style="padding:12px 14px; border-radius:12px; background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.25);">
+                            <div style="font-size:0.78rem; color:#047857;">정상 운영 (APPROVED)</div>
+                            <div style="font-size:1.35rem; font-weight:800; color:#047857; margin-top:4px;">{{ tenant_summary.approved if tenant_summary else 0 }}</div>
+                        </div>
+                        <div style="padding:12px 14px; border-radius:12px; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.25);">
+                            <div style="font-size:0.78rem; color:#b45309;">일시정지 (SUSPENDED)</div>
+                            <div style="font-size:1.35rem; font-weight:800; color:#b45309; margin-top:4px;">{{ tenant_summary.suspended if tenant_summary else 0 }}</div>
+                        </div>
+                        <div style="padding:12px 14px; border-radius:12px; background:rgba(244,63,94,0.06); border:1px solid rgba(244,63,94,0.25);">
+                            <div style="font-size:0.78rem; color:#be123c;">계약해지 (TERMINATED)</div>
+                            <div style="font-size:1.35rem; font-weight:800; color:#be123c; margin-top:4px;">{{ tenant_summary.terminated if tenant_summary else 0 }}</div>
+                        </div>
+                    </div>
+
                     <div style="overflow-x:auto;">
                         <table id="adminUsersTable">
                             <thead>
@@ -458,6 +476,7 @@
                                     <th>아이디</th>
                                     <th>이메일</th>
                                     <th>방송자명</th>
+                                    <th>회원식별자 (Slug)</th>
                                     <th>연락처</th>
                                     <th>권한</th>
                                     <th>현재 상태</th>
@@ -472,6 +491,16 @@
                                     <td><strong>{{ u.username }}</strong></td>
                                     <td>{{ u.email }}</td>
                                     <td>{{ u.display_name }}</td>
+                                    <td>
+                                        {% if u.status == 'PENDING' %}
+                                            <div style="display:flex; gap:4px; align-items:center;">
+                                                <input type="text" id="slugInput_{{ u.id }}" class="input-sm" value="{{ u.tenant_slug or '' }}" placeholder="slug 입력" style="width:130px; padding:4px 8px; font-size:0.8rem;">
+                                                <button type="button" class="btn-act" onclick="savePendingSlug({{ u.id }})" style="padding:4px 8px; font-size:0.75rem;">수정</button>
+                                            </div>
+                                        {% else %}
+                                            <code>{{ u.tenant_slug or '-' }}</code>
+                                        {% endif %}
+                                    </td>
                                     <td>{{ u.phone or '-' }}</td>
                                     <td>
                                         <span class="user-role-badge{% if u.role == 'ADMIN' %} is-admin{% endif %}">
@@ -483,27 +512,72 @@
                                             {% if u.status == 'PENDING' %}⏳ 승인대기 (PENDING)
                                             {% elif u.status == 'APPROVED' %}✅ 승인됨 (APPROVED)
                                             {% elif u.status == 'REJECTED' %}❌ 반려됨 (REJECTED)
+                                            {% elif u.status == 'TERMINATED' %}🛑 해지됨 (TERMINATED)
                                             {% else %}⛔ 정지됨 ({{ u.status }}){% endif %}
                                         </span>
+                                        {% if u.status == 'REJECTED' and u.reject_reason %}
+                                            <div style="font-size:0.74rem; color:#be123c; margin-top:3px;">사유: {{ u.reject_reason }}{% if u.reapply_blocked %} (재신청차단){% endif %}</div>
+                                        {% elif u.status == 'SUSPENDED' and u.suspended_reason %}
+                                            <div style="font-size:0.74rem; color:#b45309; margin-top:3px;">사유: {{ u.suspended_reason }}</div>
+                                        {% endif %}
                                     </td>
                                     <td style="font-size:0.8rem; color:var(--text-muted);">{{ u.created_at }}</td>
                                     <td>
-                                        {% if u.status != 'APPROVED' %}
-                                        <button type="button" class="btn-act approve" data-user-id="{{ u.id }}" onclick="updateUserStatus(Number(this.dataset.userId), 'APPROVED')">✅ 즉시 승인</button>
-                                        {% endif %}
                                         {% if u.status == 'PENDING' %}
-                                        <button type="button" class="btn-act reject" data-user-id="{{ u.id }}" onclick="updateUserStatus(Number(this.dataset.userId), 'REJECTED')">반려</button>
-                                        {% endif %}
-                                        {% if u.status == 'APPROVED' %}
-                                        <button type="button" class="btn-act reject" data-user-id="{{ u.id }}" onclick="updateUserStatus(Number(this.dataset.userId), 'SUSPENDED')">정지</button>
-                                        {% endif %}
-                                        {% if u.status != 'PENDING' %}
+                                        <button type="button" class="btn-act approve" data-user-id="{{ u.id }}" onclick="approveAndProvisionUser(Number(this.dataset.userId))">✅ 승인 및 분양</button>
+                                        <button type="button" class="btn-act reject" data-user-id="{{ u.id }}" onclick="rejectUserPrompt(Number(this.dataset.userId))">반려</button>
+                                        {% elif u.status == 'APPROVED' %}
+                                        <button type="button" class="btn-act reject" data-user-id="{{ u.id }}" onclick="suspendUserPrompt(Number(this.dataset.userId))">정지</button>
+                                        <button type="button" class="btn-act" style="color:#be123c;" data-user-id="{{ u.id }}" onclick="terminateUserPrompt(Number(this.dataset.userId))">해지</button>
+                                        {% elif u.status == 'SUSPENDED' %}
+                                        <button type="button" class="btn-act approve" data-user-id="{{ u.id }}" onclick="unsuspendUser(Number(this.dataset.userId))">정지해제</button>
+                                        <button type="button" class="btn-act" style="color:#be123c;" data-user-id="{{ u.id }}" onclick="terminateUserPrompt(Number(this.dataset.userId))">해지</button>
+                                        {% elif u.status == 'REJECTED' and not u.reapply_blocked %}
                                         <button type="button" class="btn-act" data-user-id="{{ u.id }}" onclick="updateUserStatus(Number(this.dataset.userId), 'PENDING')">대기전환</button>
                                         {% endif %}
                                         <button type="button" class="btn-act" data-user-id="{{ u.id }}" data-username="{{ u.username }}" onclick="resetUserPasswordPrompt(Number(this.dataset.userId), this.dataset.username)">🔑 비번변경</button>
                                         <button type="button" class="btn-act" style="color:#fda4af;" data-user-id="{{ u.id }}" data-username="{{ u.username }}" onclick="deleteUserAccount(Number(this.dataset.userId), this.dataset.username)">🗑️</button>
                                     </td>
                                 </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+
+                <!-- 전체 분양 테넌트 목록 -->
+                <section class="panel">
+                    <div class="panel-head">
+                        <h2>🏢 분양 테넌트 현황 (Tenants)</h2>
+                    </div>
+                    <div style="overflow-x:auto;">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>ID</th>
+                                    <th>회원식별자</th>
+                                    <th>브랜드명</th>
+                                    <th>소유자</th>
+                                    <th>상태</th>
+                                    <th>분양 주소</th>
+                                    <th>개설일시</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for t in tenants or [] %}
+                                <tr>
+                                    <td>#{{ t.id }}</td>
+                                    <td><code>{{ t.tenant_slug }}</code></td>
+                                    <td><strong>{{ t.display_name }}</strong></td>
+                                    <td>{{ t.username or ('#' ~ t.owner_user_id) }}</td>
+                                    <td><span class="status-pill {{ t.status }}">{{ t.status }}</span></td>
+                                    <td style="font-size:0.8rem;">
+                                        <code>/{{ t.tenant_slug }}/obs</code> · <code>/{{ t.tenant_slug }}/mall</code>
+                                    </td>
+                                    <td style="font-size:0.8rem; color:var(--text-muted);">{{ t.created_at }}</td>
+                                </tr>
+                                {% else %}
+                                <tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:20px;">아직 개설된 분양 테넌트가 없습니다.</td></tr>
                                 {% endfor %}
                             </tbody>
                         </table>
@@ -879,6 +953,101 @@
                     tr.style.display = 'none';
                 }
             });
+        }
+
+        async function savePendingSlug(userId) {
+            const el = document.getElementById('slugInput_' + userId);
+            const slug = el ? el.value.trim().toLowerCase() : '';
+            const res = await fetch(`/admin/api/users/${userId}/slug`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({tenant_slug: slug})
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                location.reload();
+            } else {
+                alert(data.message || '식별자 수정 실패');
+            }
+        }
+
+        async function approveAndProvisionUser(userId) {
+            if (!confirm('해당 회원을 승인하고 독립 OBS/쇼핑몰 분양 공간을 생성할까요?')) return;
+            const res = await fetch(`/admin/api/users/${userId}/approve`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({})
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                location.reload();
+            } else {
+                alert(data.message || '승인 및 분양 생성 실패');
+            }
+        }
+
+        async function rejectUserPrompt(userId) {
+            const reason = prompt('반려 사유를 입력하세요 (필수):');
+            if (!reason || !reason.trim()) return;
+            const block = confirm('부정 신청/스팸 등으로 재신청 및 동일 식별자 사용을 영구 차단할까요? (취소 = 일반 반려)');
+            const res = await fetch(`/admin/api/users/${userId}/reject`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({reject_reason: reason.trim(), reapply_blocked: block})
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                location.reload();
+            } else {
+                alert(data.message || '반려 처리 실패');
+            }
+        }
+
+        async function suspendUserPrompt(userId) {
+            const reason = prompt('일시정지 사유를 입력하세요:', '운영 정책 점검으로 인한 일시정지');
+            if (reason === null) return;
+            const res = await fetch(`/admin/api/users/${userId}/suspend`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({suspended_reason: reason.trim()})
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                location.reload();
+            } else {
+                alert(data.message || '정지 처리 실패');
+            }
+        }
+
+        async function unsuspendUser(userId) {
+            const res = await fetch(`/admin/api/users/${userId}/unsuspend`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({})
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                location.reload();
+            } else {
+                alert(data.message || '정지 해제 실패');
+            }
+        }
+
+        async function terminateUserPrompt(userId) {
+            const reason = prompt('계약 해지 사유를 입력하세요 (해지 시 식별자가 영구 잠금되며 복구할 수 없습니다):');
+            if (reason === null) return;
+            if (!confirm('정말로 이 회원을 해지(TERMINATED) 처리할까요?')) return;
+            const res = await fetch(`/admin/api/users/${userId}/terminate`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({reason: reason.trim()})
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                location.reload();
+            } else {
+                alert(data.message || '해지 처리 실패');
+            }
         }
 
         async function updateUserStatus(userId, status) {

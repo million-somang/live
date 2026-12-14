@@ -10,10 +10,15 @@ import sys
 import io
 import json
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from threading import RLock
 from typing import Optional
-import openpyxl
+try:
+    import openpyxl
+except ImportError:
+    openpyxl = None
 
 # 윈도우 콘솔 UTF-8 출력 설정 (이모지 및 한글 깨짐/인코딩 에러 방지)
 if sys.platform.startswith("win"):
@@ -30,22 +35,85 @@ if sys.platform.startswith("win"):
 DB_PATH = "live_commerce.db"
 db_lock = RLock()
 
+_obs_db_path_ctx: ContextVar[Optional[str]] = ContextVar("obs_db_path", default=None)
+_tenant_slug_ctx: ContextVar[Optional[str]] = ContextVar("obs_tenant_slug", default=None)
 
-def get_connection():
+
+def get_obs_db_path() -> str:
+    """현재 요청/실행 컨텍스트의 OBS SQLite DB 경로를 반환합니다."""
+    return _obs_db_path_ctx.get() or DB_PATH
+
+
+def set_obs_db_path_context(db_path: Optional[str]):
+    """현재 실행 컨텍스트의 OBS DB 경로를 설정합니다."""
+    return _obs_db_path_ctx.set(str(db_path) if db_path else None)
+
+
+def reset_obs_db_path_context(token) -> None:
+    """OBS DB 경로 컨텍스트를 이전 값으로 복원합니다."""
+    _obs_db_path_ctx.reset(token)
+
+
+def get_tenant_slug_context() -> str:
+    """현재 실행 컨텍스트의 tenant_slug를 반환합니다."""
+    return str(_tenant_slug_ctx.get() or "").strip().lower()
+
+
+def set_tenant_slug_context(tenant_slug: Optional[str]):
+    """현재 실행 컨텍스트의 tenant_slug를 설정합니다."""
+    norm = str(tenant_slug or "").strip().lower() or None
+    return _tenant_slug_ctx.set(norm)
+
+
+def reset_tenant_slug_context(token) -> None:
+    """tenant_slug 컨텍스트를 이전 값으로 복원합니다."""
+    _tenant_slug_ctx.reset(token)
+
+
+@contextmanager
+def tenant_obs_db_context(db_path: Optional[str], tenant_slug: Optional[str] = None):
+    """특정 테넌트의 OBS DB 경로 및 슬러그 컨텍스트를 안전하게 바인딩합니다."""
+    db_tok = set_obs_db_path_context(db_path)
+    slug_tok = set_tenant_slug_context(tenant_slug) if tenant_slug is not None else None
+    try:
+        yield
+    finally:
+        if slug_tok is not None:
+            reset_tenant_slug_context(slug_tok)
+        reset_obs_db_path_context(db_tok)
+
+
+def get_connection(db_path: Optional[str] = None):
     """SQLite 데이터베이스 연결을 생성하고 Row 팩토리를 설정합니다."""
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=20.0)
+    target_path = str(db_path or _obs_db_path_ctx.get() or DB_PATH)
+    conn = sqlite3.connect(target_path, check_same_thread=False, timeout=20.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
-def init_db(reset=False):
+def get_db(db_path: Optional[str] = None):
+    """현재 컨텍스트(테넌트 obs.db 또는 공용 live_commerce.db)에 맞는 DB 연결을 반환합니다."""
+    return get_connection(db_path=db_path)
+
+
+def get_platform_connection():
+    """플랫폼 공용 DB(live_commerce.db: studio_users, tenants, audit 등) 연결을 반환합니다."""
+    return get_connection(db_path=DB_PATH)
+
+
+def init_db(reset=False, db_path: Optional[str] = None):
     """
     데이터베이스 테이블 및 인덱스를 생성합니다.
     reset=True일 경우 기존 데이터를 초기화하고 스키마를 재생성합니다.
+    db_path가 지정되면 전역 DB_PATH를 변경하지 않고 해당 경로를 초기화합니다.
     """
+    if db_path and db_path != ":memory:":
+        parent = os.path.dirname(os.path.abspath(db_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
     with db_lock:
-        conn = get_connection()
+        conn = get_connection(db_path=db_path)
         try:
             cursor = conn.cursor()
 
@@ -253,10 +321,73 @@ def init_db(reset=False):
                     phone TEXT DEFAULT '',
                     role TEXT NOT NULL DEFAULT 'BROADCASTER',
                     status TEXT NOT NULL DEFAULT 'PENDING',
+                    tenant_slug TEXT DEFAULT '',
+                    reject_reason TEXT DEFAULT '',
+                    reapply_blocked INTEGER NOT NULL DEFAULT 0,
+                    suspended_reason TEXT DEFAULT '',
                     failed_login_count INTEGER NOT NULL DEFAULT 0,
                     locked_until REAL NOT NULL DEFAULT 0,
                     last_login_at TEXT DEFAULT '',
                     approved_at TEXT DEFAULT '',
+                    suspended_at TEXT DEFAULT '',
+                    terminated_at TEXT DEFAULT '',
+                    provisioned_at TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                )
+            """)
+            # 기존 studio_users 테이블 안전 마이그레이션 (누락 컬럼 추가)
+            cursor.execute("PRAGMA table_info(studio_users)")
+            existing_su_cols = {str(r["name"]) for r in cursor.fetchall()}
+            su_migrations = [
+                ("tenant_slug", "TEXT DEFAULT ''"),
+                ("reject_reason", "TEXT DEFAULT ''"),
+                ("reapply_blocked", "INTEGER NOT NULL DEFAULT 0"),
+                ("suspended_reason", "TEXT DEFAULT ''"),
+                ("approved_at", "TEXT DEFAULT ''"),
+                ("suspended_at", "TEXT DEFAULT ''"),
+                ("terminated_at", "TEXT DEFAULT ''"),
+                ("provisioned_at", "TEXT DEFAULT ''"),
+            ]
+            for col_name, col_def in su_migrations:
+                if col_name not in existing_su_cols:
+                    cursor.execute(f"ALTER TABLE studio_users ADD COLUMN {col_name} {col_def}")
+            cursor.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_studio_users_tenant_slug
+                ON studio_users (tenant_slug)
+                WHERE tenant_slug IS NOT NULL AND tenant_slug != ''
+            """)
+
+            # 11-1. 분양 테넌트 마스터 테이블 (tenants)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS tenants (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tenant_slug TEXT UNIQUE NOT NULL,
+                    owner_user_id INTEGER UNIQUE NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'APPROVED',
+                    display_name TEXT DEFAULT '',
+                    obs_db_path TEXT NOT NULL,
+                    mall_db_path TEXT NOT NULL,
+                    upload_dir TEXT NOT NULL,
+                    archive_dir TEXT NOT NULL,
+                    cam_secret TEXT NOT NULL,
+                    ov_secret TEXT NOT NULL,
+                    live_order_secret TEXT NOT NULL,
+                    sync_secret TEXT NOT NULL,
+                    webhook_secret TEXT NOT NULL,
+                    agent_secret TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (owner_user_id) REFERENCES studio_users (id)
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_tenants_status ON tenants (status, id DESC)")
+
+            # 11-2. 해지/차단된 회원식별자 영구 잠금 테이블 (reserved_slugs)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS reserved_slugs (
+                    slug TEXT PRIMARY KEY,
+                    reason TEXT DEFAULT '',
+                    locked_user_id INTEGER DEFAULT NULL,
                     created_at TEXT NOT NULL
                 )
             """)
@@ -2599,6 +2730,8 @@ def delete_broadcast_session(session_id):
 
 def export_session_orders_to_excel(session_id, excel_path):
     """특정 이전 방송 세션에 보관된 주문 내역을 엑셀 파일로 생성합니다."""
+    if openpyxl is None:
+        return False
     detail = get_broadcast_session_detail(session_id)
     if not detail:
         return False
@@ -2645,9 +2778,9 @@ def export_session_orders_to_excel(session_id, excel_path):
 # ==============================================================================
 # 🛍️ 독립 쇼핑몰(shopping_mall/shopping_mall.db & Port 6001) 실시간 동기화 브릿지
 # ==============================================================================
-_pushed_cloud_image_sig = {}
+_pushed_cloud_image_sig = {}  # tenant_key -> {fname: sig}
 _mall_db_inited = False
-_last_mall_sync_status = {
+_DEFAULT_MALL_SYNC_STATUS = {
     "ok": True,
     "action": "",
     "mall_url": "",
@@ -2657,11 +2790,18 @@ _last_mall_sync_status = {
     "stale_mall_server": False,
     "error": ""
 }
+_last_mall_sync_status = {}  # tenant_key -> status_dict
 
 
-def get_last_mall_sync_status():
+def _current_sync_tenant_key(tenant_slug: Optional[str] = None) -> str:
+    s = str(tenant_slug if tenant_slug is not None else get_tenant_slug_context() or "").strip().lower()
+    return s or "__hq__"
+
+
+def get_last_mall_sync_status(tenant_slug: Optional[str] = None):
     """가장 최근 쇼핑몰 동기화(상품 등록/수정/삭제/일괄동기화) 상태 진단 정보를 반환합니다."""
-    return dict(_last_mall_sync_status)
+    tkey = _current_sync_tenant_key(tenant_slug)
+    return dict(_last_mall_sync_status.get(tkey) or _DEFAULT_MALL_SYNC_STATUS)
 
 
 def _normalize_mall_port_url(raw_url: str, default_port: int = 6001) -> str:
@@ -2677,8 +2817,35 @@ def _normalize_mall_port_url(raw_url: str, default_port: int = 6001) -> str:
     return u
 
 
-def get_cloud_mall_config():
-    """클라우드/독립 쇼핑몰 연동 URL 및 시크릿 설정을 반환합니다 (DB 저장값 우선, 환경변수 폴백)."""
+def get_cloud_mall_config(tenant_slug: Optional[str] = None):
+    """클라우드/독립 쇼핑몰 연동 URL 및 시크릿 설정을 반환합니다 (테넌트 컨텍스트 활성 시 본인 분양 몰만 타깃)."""
+    active_slug = str(tenant_slug if tenant_slug is not None else get_tenant_slug_context() or "").strip().lower()
+    if active_slug:
+        tenant_row = get_tenant_by_slug(active_slug)
+        server_port = int(os.getenv("SERVER_PORT", 5000))
+        platform_base = str(os.getenv("PLATFORM_PUBLIC_URL") or f"http://127.0.0.1:{server_port}").strip().rstrip("/")
+        saved = get_overlay_state("cloud_mall_config", None)
+        default_tenant_url = f"{platform_base}/{active_slug}/mall"
+        tenant_sec = str((tenant_row or {}).get("sync_secret") or "").strip()
+        if isinstance(saved, dict) and saved.get("mall_url"):
+            candidate_url = str(saved.get("mall_url")).strip().rstrip("/")
+            # 테넌트 컨텍스트에서는 본사 6001 몰을 절대 타깃으로 삼지 않음
+            if f"/{active_slug}/mall" in candidate_url:
+                url = candidate_url
+            else:
+                url = default_tenant_url
+        else:
+            url = default_tenant_url
+        sec = tenant_sec or (str(saved.get("sync_secret") or "").strip() if isinstance(saved, dict) else "")
+        is_remote = bool(url) and not any(h in url for h in ("127.0.0.1", "localhost"))
+        return {
+            "mall_url": url,
+            "sync_secret": sec,
+            "agent_only_mode": bool(isinstance(saved, dict) and saved.get("agent_only_mode", False)) or is_remote,
+            "is_remote": is_remote,
+            "tenant_slug": active_slug,
+        }
+
     mall_port = int(os.getenv("MALL_PORT", 6001))
     saved = get_overlay_state("cloud_mall_config", None)
     env_url = _normalize_mall_port_url(os.getenv("MALL_SERVER_URL", f"http://127.0.0.1:{mall_port}"), mall_port)
@@ -2705,27 +2872,37 @@ def get_cloud_mall_config():
         "mall_url": url,
         "sync_secret": sec,
         "agent_only_mode": bool(agent_only or is_remote),
-        "is_remote": is_remote
+        "is_remote": is_remote,
+        "tenant_slug": "",
     }
 
 
-def _read_local_product_image_b64_if_changed(base_dir, img_url, force=False):
+def _read_local_product_image_b64_if_changed(base_dir, img_url, force=False, tenant_slug: Optional[str] = None):
     """원격 클라우드 쇼핑몰로 전송할 상품 이미지를 Base64로 읽되, 이미 전송 완료된 파일(mtime+size)은 생략합니다.
     (전송 완료 캐시는 HTTP 응답 확인 후 호출자가 기록합니다.)
     """
     import base64
-    if not img_url or not str(img_url).startswith("/static/uploads/products/"):
+    active_slug = str(tenant_slug if tenant_slug is not None else get_tenant_slug_context() or "").strip().lower()
+    tkey = active_slug or "__hq__"
+    raw_u = str(img_url or "").split("?")[0]
+    tenant_prefix = f"/static/uploads/tenants/{active_slug}/products/" if active_slug else ""
+    if active_slug and raw_u.startswith(tenant_prefix):
+        fname = os.path.basename(raw_u)
+        src_p = os.path.join(base_dir, "static", "uploads", "tenants", active_slug, "products", fname)
+    elif raw_u.startswith("/static/uploads/products/"):
+        fname = os.path.basename(raw_u)
+        src_p = os.path.join(base_dir, "static", "uploads", "products", fname)
+    else:
         return None, None, None
-    fname = os.path.basename(str(img_url).split("?")[0])
     if not fname:
         return None, None, None
-    src_p = os.path.join(base_dir, "static", "uploads", "products", fname)
     if not os.path.exists(src_p):
         return fname, None, None
     try:
         st = os.stat(src_p)
         sig = f"{st.st_size}:{int(st.st_mtime)}"
-        if not force and _pushed_cloud_image_sig.get(fname) == sig:
+        t_cache = _pushed_cloud_image_sig.setdefault(tkey, {})
+        if not force and t_cache.get(fname) == sig:
             return fname, None, None
         with open(src_p, "rb") as f:
             b64 = base64.b64encode(f.read()).decode("ascii")
@@ -2748,7 +2925,9 @@ def sync_to_shopping_mall(action, payload=None, blocking=False):
     import urllib.error
     import urllib.request
 
-    cfg = get_cloud_mall_config()
+    active_slug = get_tenant_slug_context()
+    tkey = _current_sync_tenant_key(active_slug)
+    cfg = get_cloud_mall_config(tenant_slug=active_slug or None)
     mall_url = cfg["mall_url"]
     sync_secret = cfg["sync_secret"]
     is_remote = cfg["is_remote"]
@@ -2761,94 +2940,14 @@ def sync_to_shopping_mall(action, payload=None, blocking=False):
     base_dir = os.path.dirname(os.path.abspath(__file__))
     mall_dir = os.path.join(base_dir, "shopping_mall")
 
-    def _copy_local_img(img_url):
-        if not img_url or not str(img_url).startswith("/static/uploads/products/"):
-            return img_url
-        fname = os.path.basename(str(img_url).split("?")[0])
-        src_p = os.path.join(base_dir, "static", "uploads", "products", fname)
-        dst_dir = os.path.join(mall_dir, "static", "uploads", "products")
-        os.makedirs(dst_dir, exist_ok=True)
-        dst_p = os.path.join(dst_dir, fname)
-        if os.path.exists(src_p) and (not os.path.exists(dst_p) or os.path.getsize(dst_p) == 0):
-            shutil.copy2(src_p, dst_p)
-        return f"/static/uploads/products/{fname}"
-
-    def _copy_local_product_bundle(prod_dict):
-        cp = dict(prod_dict)
-        cp["image_url"] = _copy_local_img(cp.get("image_url"))
-        if "detail_images" in cp:
-            cp["detail_images"] = [
-                _copy_local_img(u) for u in _parse_detail_images(cp.get("detail_images"))
-            ]
-        return cp
-
-    # 동일 서버에 shopping_mall 폴더가 있으면 is_remote 여부와 무관하게 이미지 파일 선복제
-    if os.path.isdir(mall_dir):
-        try:
-            if action == "upsert_product" and isinstance(payload.get("product"), dict):
-                _copy_local_product_bundle(payload["product"])
-            elif action == "bulk_sync" and isinstance(payload.get("products"), list):
-                for p in payload["products"]:
-                    if isinstance(p, dict):
-                        _copy_local_product_bundle(p)
-        except Exception:
-            pass
-
-    # 1. 로컬 동시 운영 모드일 때만 로컬 shopping_mall DB 직접 동기화 (init_mall_db 선행 보장)
+    # Phase 1: 교차 DB 직접 import(mall_database) 및 파일시스템 직접 이미지 복사 차단
+    # 모든 쇼핑몰 동기화는 인증된 HTTP(/api/sync/from-obs) 경로로만 수행합니다.
     local_db_synced = False
     local_sync_error = ""
-    if os.path.isdir(mall_dir) and not is_remote:
-        try:
-            if mall_dir not in sys.path:
-                sys.path.append(mall_dir)
-            import mall_database as mdb
-            if not _mall_db_inited:
-                mdb.init_mall_db()
-                _mall_db_inited = True
 
-            if action == "upsert_product" and isinstance(payload.get("product"), dict):
-                mdb.upsert_product_from_obs(_copy_local_product_bundle(payload["product"]))
-                local_db_synced = True
-            elif action == "bulk_sync" and isinstance(payload.get("products"), list):
-                prods = [_copy_local_product_bundle(p) for p in payload["products"] if isinstance(p, dict)]
-                mdb.bulk_sync_products_from_obs(prods, delete_missing=True)
-                if isinstance(payload.get("live_state"), dict):
-                    mdb.update_live_state_bundle(payload["live_state"])
-                local_db_synced = True
-            elif action == "delete_product":
-                mdb.delete_product_by_num_or_obs_id(
-                    num=payload.get("num"),
-                    obs_product_id=payload.get("obs_product_id")
-                )
-                local_db_synced = True
-            elif action in ("pin_product", "live_state", "heartbeat"):
-                state_bundle = {
-                    k: payload[k]
-                    for k in (
-                        "pinned_product_num",
-                        "is_live",
-                        "broadcast_title",
-                        "ticker_message",
-                        "timer",
-                        "live_urls",
-                        "youtube_embed_url",
-                        "youtube_video_id",
-                        "heartbeat"
-                    )
-                    if k in payload
-                }
-                if action == "heartbeat":
-                    state_bundle["heartbeat"] = True
-                if state_bundle:
-                    mdb.update_live_state_bundle(state_bundle)
-                    local_db_synced = True
-        except Exception as local_sync_err:
-            local_sync_error = str(local_sync_err)
-            print(f"⚠️ [로컬 쇼핑몰 DB 동기화 경고] {local_sync_err}")
-
-    # 2. 쇼핑몰 HTTP 서버(원격 클라우드 또는 로컬 Port 6001)로 Outbound 웹훅 전송
+    # 2. 쇼핑몰 HTTP 서버(원격 클라우드 또는 본사 전용 URL)로 Outbound 웹훅 전송
     pending_images = []
-    if (is_remote or not os.path.isdir(mall_dir)) and action in ("upsert_product", "bulk_sync"):
+    if action in ("upsert_product", "bulk_sync"):
         seen_fnames = set()
 
         def _queue_prod_images(prod_dict):
@@ -2906,16 +3005,22 @@ def sync_to_shopping_mall(action, payload=None, blocking=False):
                     15.0,
                 )
                 if ok_img and sig:
-                    _pushed_cloud_image_sig[fname] = sig
+                    _pushed_cloud_image_sig.setdefault(tkey, {})[fname] = sig
 
         def _push_webhook():
-            global _last_mall_sync_status
             effective_url = mall_url
             webhook_ok, resp_data, http_status, err_msg = _post_sync_json(effective_url, payload, meta_timeout)
 
-            # 동일 호스트 NAT 헤어핀 차단 폴백 (공인 IP로 직접 연결 불가 시 127.0.0.1 로컬 포트로 1회 재시도)
+            # 동일 호스트 NAT 헤어핀 차단 폴백 (본사 전용: 테넌트 컨텍스트에서는 본사 6001 몰 폴백 금지)
             agent_only_env = os.getenv("AGENT_ONLY_MODE", "0").strip() in ("1", "true", "True", "yes")
-            if not webhook_ok and http_status == 0 and is_remote and os.path.isdir(mall_dir) and not agent_only_env:
+            if (
+                not active_slug
+                and not webhook_ok
+                and http_status == 0
+                and is_remote
+                and os.path.isdir(mall_dir)
+                and not agent_only_env
+            ):
                 fallback_port = int(os.getenv("MALL_PORT", 6001))
                 fallback_url = f"http://127.0.0.1:{fallback_port}"
                 if fallback_url != effective_url:
@@ -2963,7 +3068,7 @@ def sync_to_shopping_mall(action, payload=None, blocking=False):
                 else:
                     sync_ok = bool(webhook_ok or local_db_synced)
                     final_err = "" if sync_ok else (err_msg or local_sync_error or "동기화 실패")
-                _last_mall_sync_status = {
+                _last_mall_sync_status[tkey] = {
                     "ok": sync_ok,
                     "action": action,
                     "mall_url": effective_url,
@@ -2979,7 +3084,7 @@ def sync_to_shopping_mall(action, payload=None, blocking=False):
             return _push_webhook()
         threading.Thread(target=_push_webhook, daemon=True).start()
     elif action in ("upsert_product", "bulk_sync", "delete_product"):
-        _last_mall_sync_status = {
+        _last_mall_sync_status[tkey] = {
             "ok": local_db_synced,
             "action": action,
             "mall_url": "",
@@ -3032,7 +3137,7 @@ def log_security_audit(action: str, actor_id: str = "", actor_type: str = "USER"
     """보안 감사 로그를 기록합니다."""
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("""
@@ -3048,7 +3153,7 @@ def log_security_audit(action: str, actor_id: str = "", actor_type: str = "USER"
 
 def list_security_audit_logs(limit: int = 80):
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("SELECT * FROM security_audit_logs ORDER BY id DESC LIMIT ?", (int(limit),))
@@ -3089,7 +3194,7 @@ def ensure_default_studio_admin():
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("SELECT id, role FROM studio_users WHERE username = ? OR email = ?", (admin_user, admin_email))
@@ -3122,38 +3227,58 @@ def ensure_default_studio_admin():
             conn.close()
 
 
-def create_studio_user(username: str, email: str, password: str, display_name: str, phone: str = "", invite_code: str = "", ip_address: str = "") -> dict:
+def create_studio_user(
+    username: str,
+    email: str,
+    password: str,
+    display_name: str,
+    phone: str = "",
+    invite_code: str = "",
+    ip_address: str = "",
+    tenant_slug: str = "",
+    require_slug: bool = False,
+) -> dict:
     """
     OBS 스튜디오 신규 방송자 회원가입을 처리합니다.
-    - 유효한 초대 코드(invite_code) 입력 시 즉시 APPROVED 활성화
+    - 유효한 초대 코드(invite_code) 입력 시 즉시 APPROVED 활성화 및 자동 분양 프로비저닝 실행
     - 초대 코드 미입력 시 PENDING(관리자 승인 대기) 상태로 저장
     """
+    import tenant_core
+
     uname = str(username or "").strip().lower()
     mail = str(email or "").strip().lower()
     dname = str(display_name or "").strip() or uname
     ph = str(phone or "").strip()
     inv = str(invite_code or "").strip()
+    slug = tenant_core.normalize_tenant_slug(tenant_slug)
 
     if len(uname) < 3 or len(uname) > 40:
         return {"ok": False, "message": "아이디는 3~40자 사이로 입력해 주세요."}
     if "@" not in mail or "." not in mail:
         return {"ok": False, "message": "유효한 이메일 주소를 입력해 주세요."}
+    if require_slug and not slug:
+        return {"ok": False, "message": "분양 희망 회원식별자(tenant_slug)를 입력해 주세요."}
 
     valid_pw, pw_msg = security_core.validate_password_policy(password, min_len=8)
     if not valid_pw:
         return {"ok": False, "message": pw_msg}
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    inv_row_id = None
+    used_invite = False
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("SELECT id FROM studio_users WHERE username = ? OR email = ?", (uname, mail))
             if cur.fetchone():
                 return {"ok": False, "message": "이미 사용 중인 아이디 또는 이메일입니다."}
 
-            initial_status = "PENDING"
-            approved_at = ""
+            if slug:
+                ok_slug, slug_msg = tenant_core.validate_tenant_slug(slug, db=conn)
+                if not ok_slug:
+                    return {"ok": False, "message": slug_msg}
+
             if inv:
                 cur.execute("""
                     SELECT id, max_uses, used_count, is_active, expires_at
@@ -3168,35 +3293,69 @@ def create_studio_user(username: str, email: str, password: str, display_name: s
                 exp_str = str(inv_row["expires_at"] or "").strip()
                 if exp_str and exp_str < now_str:
                     return {"ok": False, "message": "만료된 초대 코드입니다."}
+                if not slug:
+                    return {"ok": False, "message": "초대 코드 즉시 승인을 위해서는 회원식별자(tenant_slug)가 필요합니다."}
                 cur.execute("UPDATE studio_invite_codes SET used_count = used_count + 1 WHERE id = ?", (inv_row["id"],))
-                initial_status = "APPROVED"
-                approved_at = now_str
+                inv_row_id = inv_row["id"]
+                used_invite = True
 
             pw_hash = security_core.hash_password(password)
             cur.execute("""
-                INSERT INTO studio_users (username, email, password_hash, display_name, phone, role, status, approved_at, created_at)
-                VALUES (?, ?, ?, ?, ?, 'BROADCASTER', ?, ?, ?)
-            """, (uname, mail, pw_hash, dname, ph, initial_status, approved_at, now_str))
+                INSERT INTO studio_users (
+                    username, email, password_hash, display_name, phone, role, status, tenant_slug, approved_at, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, 'BROADCASTER', 'PENDING', ?, '', ?)
+            """, (uname, mail, pw_hash, dname, ph, slug, now_str))
             user_id = cur.lastrowid
             conn.commit()
         finally:
             conn.close()
 
+    final_status = "PENDING"
+    provisioning_error = ""
+    if used_invite and slug:
+        import tenant_provisioning
+        prov_res = tenant_provisioning.provision_tenant_for_user(user_id)
+        if prov_res.get("ok"):
+            final_status = "APPROVED"
+        else:
+            provisioning_error = str(prov_res.get("message") or "자동 분양 프로비저닝에 실패했습니다.")
+            # 보상 롤백: 초대코드 사용 횟수 복구 및 PENDING 상태 유지
+            if inv_row_id is not None:
+                with db_lock:
+                    conn = get_platform_connection()
+                    try:
+                        conn.execute(
+                            "UPDATE studio_invite_codes SET used_count = MAX(0, used_count - 1) WHERE id = ?",
+                            (inv_row_id,),
+                        )
+                        conn.execute(
+                            "UPDATE studio_users SET status = 'PENDING', approved_at = '', provisioned_at = '' WHERE id = ?",
+                            (user_id,),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+
     log_security_audit(
         action="STUDIO_REGISTER",
         actor_id=uname,
         ip_address=ip_address,
-        detail=f"status={initial_status}, invite={'YES' if inv else 'NO'}"
+        detail=f"status={final_status}, slug={slug}, invite={'YES' if inv else 'NO'}"
     )
-    return {
+    res_payload = {
         "ok": True,
         "user_id": user_id,
         "username": uname,
         "email": mail,
         "display_name": dname,
+        "tenant_slug": slug,
         "role": "BROADCASTER",
-        "status": initial_status
+        "status": final_status,
     }
+    if provisioning_error:
+        res_payload["provisioning_warning"] = provisioning_error
+    return res_payload
 
 
 def authenticate_studio_user(login_id: str, password: str, ip_address: str = "") -> dict:
@@ -3208,11 +3367,13 @@ def authenticate_studio_user(login_id: str, password: str, ip_address: str = "")
     now_ts = _time.time()
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("""
-                SELECT id, username, email, password_hash, display_name, phone, role, status, failed_login_count, locked_until
+                SELECT id, username, email, password_hash, display_name, phone, role, status,
+                       tenant_slug, reject_reason, reapply_blocked, suspended_reason,
+                       failed_login_count, locked_until
                 FROM studio_users
                 WHERE username = ? OR email = ?
             """, (ident, ident))
@@ -3256,7 +3417,11 @@ def authenticate_studio_user(login_id: str, password: str, ip_address: str = "")
                 "display_name": row["display_name"],
                 "phone": row["phone"],
                 "role": row["role"],
-                "status": row["status"]
+                "status": row["status"],
+                "tenant_slug": row["tenant_slug"] or "",
+                "reject_reason": row["reject_reason"] or "",
+                "reapply_blocked": int(row["reapply_blocked"] or 0),
+                "suspended_reason": row["suspended_reason"] or "",
             }
         finally:
             conn.close()
@@ -3269,11 +3434,13 @@ def get_studio_user_by_id(user_id: int):
     if not user_id:
         return None
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("""
-                SELECT id, username, email, display_name, phone, role, status, last_login_at, approved_at, created_at
+                SELECT id, username, email, display_name, phone, role, status,
+                       tenant_slug, reject_reason, reapply_blocked, suspended_reason,
+                       last_login_at, approved_at, suspended_at, terminated_at, provisioned_at, created_at
                 FROM studio_users
                 WHERE id = ?
             """, (int(user_id),))
@@ -3285,13 +3452,15 @@ def get_studio_user_by_id(user_id: int):
 
 def list_studio_users():
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("""
-                SELECT id, username, email, display_name, phone, role, status, failed_login_count, last_login_at, approved_at, created_at
+                SELECT id, username, email, display_name, phone, role, status,
+                       tenant_slug, reject_reason, reapply_blocked, suspended_reason,
+                       failed_login_count, last_login_at, approved_at, suspended_at, terminated_at, provisioned_at, created_at
                 FROM studio_users
-                ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'APPROVED' THEN 1 ELSE 2 END, id DESC
+                ORDER BY CASE status WHEN 'PENDING' THEN 0 WHEN 'APPROVED' THEN 1 WHEN 'SUSPENDED' THEN 2 WHEN 'REJECTED' THEN 3 ELSE 4 END, id DESC
             """)
             return [dict(r) for r in cur.fetchall()]
         finally:
@@ -3299,13 +3468,13 @@ def list_studio_users():
 
 
 def update_studio_user_status(user_id: int, new_status: str, new_role: Optional[str] = None, actor_id: str = "", ip_address: str = "") -> bool:
-    allowed_status = {"PENDING", "APPROVED", "REJECTED", "SUSPENDED"}
+    allowed_status = {"PENDING", "APPROVED", "REJECTED", "SUSPENDED", "TERMINATED"}
     st = str(new_status or "").upper()
     if st not in allowed_status:
         return False
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             if new_role and str(new_role).upper() in ("BROADCASTER", "ADMIN"):
@@ -3331,11 +3500,256 @@ def update_studio_user_status(user_id: int, new_status: str, new_role: Optional[
     return updated
 
 
+def get_tenant_by_slug(tenant_slug: str) -> Optional[dict]:
+    import tenant_core
+    slug = tenant_core.normalize_tenant_slug(tenant_slug)
+    if not slug:
+        return None
+    with db_lock:
+        conn = get_platform_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM tenants WHERE tenant_slug = ?", (slug,))
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def get_tenant_by_user_id(user_id: int) -> Optional[dict]:
+    if not user_id:
+        return None
+    with db_lock:
+        conn = get_platform_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM tenants WHERE owner_user_id = ?", (int(user_id),))
+            row = cur.fetchone()
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+
+def list_tenants() -> list:
+    with db_lock:
+        conn = get_platform_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT t.*, u.username, u.email, u.phone, u.status AS user_status
+                FROM tenants t
+                LEFT JOIN studio_users u ON u.id = t.owner_user_id
+                ORDER BY t.id DESC
+            """)
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def update_pending_tenant_slug(user_id: int, new_slug: str, actor_id: str = "", ip_address: str = "") -> dict:
+    """PENDING 상태의 신청자에 한해 희망 회원식별자(tenant_slug)를 검토·수정합니다."""
+    import tenant_core
+    slug = tenant_core.normalize_tenant_slug(new_slug)
+    with db_lock:
+        conn = get_platform_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT id, status, tenant_slug FROM studio_users WHERE id = ?", (int(user_id),))
+            row = cur.fetchone()
+            if not row:
+                return {"ok": False, "message": "대상 회원을 찾을 수 없습니다."}
+            if str(row["status"]).upper() != "PENDING":
+                return {"ok": False, "message": "승인 대기(PENDING) 상태에서만 회원식별자를 수정할 수 있습니다."}
+            ok_slug, slug_msg = tenant_core.validate_tenant_slug(slug, db=conn, exclude_user_id=int(user_id))
+            if not ok_slug:
+                return {"ok": False, "message": slug_msg}
+            cur.execute("UPDATE studio_users SET tenant_slug = ? WHERE id = ?", (slug, int(user_id)))
+            conn.commit()
+        finally:
+            conn.close()
+    log_security_audit("TENANT_SLUG_UPDATE", actor_id=actor_id, ip_address=ip_address, detail=f"target_id={user_id}, slug={slug}")
+    return {"ok": True, "tenant_slug": slug}
+
+
+def reject_studio_user(
+    user_id: int,
+    reject_reason: str,
+    reapply_blocked: bool = False,
+    actor_id: str = "",
+    ip_address: str = "",
+) -> dict:
+    """가입 신청을 반려(REJECTED)하고 사유 및 재신청 차단 여부를 기록합니다."""
+    reason = str(reject_reason or "").strip()
+    if not reason:
+        return {"ok": False, "message": "반려 사유(reject_reason)를 입력해 주세요."}
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_lock:
+        conn = get_platform_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT id, status, tenant_slug FROM studio_users WHERE id = ?", (int(user_id),))
+            row = cur.fetchone()
+            if not row:
+                return {"ok": False, "message": "대상 회원을 찾을 수 없습니다."}
+            if str(row["status"]).upper() not in ("PENDING", "REJECTED"):
+                return {"ok": False, "message": "승인 대기(PENDING) 상태의 신청만 반려할 수 있습니다."}
+            cur.execute("""
+                UPDATE studio_users
+                SET status = 'REJECTED',
+                    reject_reason = ?,
+                    reapply_blocked = ?,
+                    failed_login_count = 0,
+                    locked_until = 0
+                WHERE id = ?
+            """, (reason, 1 if reapply_blocked else 0, int(user_id)))
+            slug = str(row["tenant_slug"] or "").strip().lower()
+            if reapply_blocked and slug:
+                cur.execute("""
+                    INSERT OR IGNORE INTO reserved_slugs (slug, reason, locked_user_id, created_at)
+                    VALUES (?, ?, ?, ?)
+                """, (slug, f"REJECT_BLOCKED: {reason}", int(user_id), now_str))
+            conn.commit()
+        finally:
+            conn.close()
+    log_security_audit(
+        "STUDIO_USER_REJECTED",
+        actor_id=actor_id,
+        ip_address=ip_address,
+        detail=f"target_id={user_id}, blocked={bool(reapply_blocked)}, reason={reason}",
+    )
+    return {"ok": True, "status": "REJECTED", "reject_reason": reason, "reapply_blocked": bool(reapply_blocked)}
+
+
+def suspend_studio_user(
+    user_id: int,
+    suspended_reason: str = "",
+    actor_id: str = "",
+    ip_address: str = "",
+) -> dict:
+    """승인된 회원을 일시정지(SUSPENDED) 상태로 전환하고 사유를 기록합니다."""
+    reason = str(suspended_reason or "").strip() or "관리자 직권 일시정지"
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_lock:
+        conn = get_platform_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT id, status, tenant_slug FROM studio_users WHERE id = ?", (int(user_id),))
+            row = cur.fetchone()
+            if not row:
+                return {"ok": False, "message": "대상 회원을 찾을 수 없습니다."}
+            if str(row["status"]).upper() == "TERMINATED":
+                return {"ok": False, "message": "이미 해지(TERMINATED)된 계정은 정지할 수 없습니다."}
+            slug = str(row["tenant_slug"] or "").strip().lower()
+            cur.execute("""
+                UPDATE studio_users
+                SET status = 'SUSPENDED',
+                    suspended_reason = ?,
+                    suspended_at = ?
+                WHERE id = ?
+            """, (reason, now_str, int(user_id)))
+            cur.execute("""
+                UPDATE tenants
+                SET status = 'SUSPENDED', updated_at = ?
+                WHERE owner_user_id = ?
+            """, (now_str, int(user_id)))
+            conn.commit()
+        finally:
+            conn.close()
+    log_security_audit(
+        "STUDIO_USER_SUSPENDED",
+        actor_id=actor_id,
+        ip_address=ip_address,
+        detail=f"target_id={user_id}, reason={reason}",
+    )
+    return {"ok": True, "status": "SUSPENDED", "suspended_reason": reason, "tenant_slug": slug}
+
+
+def unsuspend_studio_user(user_id: int, actor_id: str = "", ip_address: str = "") -> dict:
+    """일시정지(SUSPENDED)된 회원을 정상(APPROVED) 상태로 복구합니다."""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_lock:
+        conn = get_platform_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT id, status, tenant_slug FROM studio_users WHERE id = ?", (int(user_id),))
+            row = cur.fetchone()
+            if not row:
+                return {"ok": False, "message": "대상 회원을 찾을 수 없습니다."}
+            if str(row["status"]).upper() != "SUSPENDED":
+                return {"ok": False, "message": "정지(SUSPENDED) 상태의 회원만 정지 해제할 수 있습니다."}
+            slug = str(row["tenant_slug"] or "").strip().lower()
+            cur.execute("""
+                UPDATE studio_users
+                SET status = 'APPROVED',
+                    suspended_reason = '',
+                    suspended_at = '',
+                    failed_login_count = 0,
+                    locked_until = 0
+                WHERE id = ?
+            """, (int(user_id),))
+            cur.execute("""
+                UPDATE tenants
+                SET status = 'APPROVED', updated_at = ?
+                WHERE owner_user_id = ?
+            """, (now_str, int(user_id)))
+            conn.commit()
+        finally:
+            conn.close()
+    log_security_audit("STUDIO_USER_UNSUSPENDED", actor_id=actor_id, ip_address=ip_address, detail=f"target_id={user_id}")
+    return {"ok": True, "status": "APPROVED", "tenant_slug": slug}
+
+
+def terminate_studio_user(user_id: int, reason: str = "", actor_id: str = "", ip_address: str = "") -> dict:
+    """회원을 해지(TERMINATED) 처리하고 tenant_slug를 영구 잠금(reserved_slugs)합니다."""
+    term_reason = str(reason or "").strip() or "관리자 해지 처리"
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_lock:
+        conn = get_platform_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT id, status, role, tenant_slug FROM studio_users WHERE id = ?", (int(user_id),))
+            row = cur.fetchone()
+            if not row:
+                return {"ok": False, "message": "대상 회원을 찾을 수 없습니다."}
+            if str(row["role"]).upper() == "ADMIN":
+                cur.execute("SELECT COUNT(*) FROM studio_users WHERE role = 'ADMIN' AND status = 'APPROVED'")
+                if int(cur.fetchone()[0] or 0) <= 1:
+                    return {"ok": False, "message": "최소 1명의 활성 관리자(ADMIN) 계정은 유지되어야 합니다."}
+            cur.execute("""
+                UPDATE studio_users
+                SET status = 'TERMINATED',
+                    suspended_reason = ?,
+                    terminated_at = ?
+                WHERE id = ?
+            """, (term_reason, now_str, int(user_id)))
+            cur.execute("""
+                UPDATE tenants
+                SET status = 'TERMINATED', updated_at = ?
+                WHERE owner_user_id = ?
+            """, (now_str, int(user_id)))
+            slug = str(row["tenant_slug"] or "").strip().lower()
+            if slug:
+                cur.execute("""
+                    INSERT OR IGNORE INTO reserved_slugs (slug, reason, locked_user_id, created_at)
+                    VALUES (?, ?, ?, ?)
+                """, (slug, f"TERMINATED: {term_reason}", int(user_id), now_str))
+            conn.commit()
+        finally:
+            conn.close()
+    log_security_audit(
+        "STUDIO_USER_TERMINATED",
+        actor_id=actor_id,
+        ip_address=ip_address,
+        detail=f"target_id={user_id}, reason={term_reason}",
+    )
+    return {"ok": True, "status": "TERMINATED", "reason": term_reason, "tenant_slug": slug}
+
+
 def create_studio_invite_code(code: str = "", memo: str = "", max_uses: int = 10, created_by: str = "ADMIN") -> dict:
     code_str = (str(code or "").strip().upper()) or ("OBS-" + _secrets.token_hex(4).upper())
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("""
@@ -3352,7 +3766,7 @@ def create_studio_invite_code(code: str = "", memo: str = "", max_uses: int = 10
 
 def list_studio_invite_codes():
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("SELECT * FROM studio_invite_codes ORDER BY id DESC")
@@ -3363,7 +3777,7 @@ def list_studio_invite_codes():
 
 def toggle_studio_invite_code(code_id: int, is_active: bool) -> bool:
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("UPDATE studio_invite_codes SET is_active = ? WHERE id = ?", (1 if is_active else 0, int(code_id)))
@@ -3379,7 +3793,7 @@ def change_studio_user_password(user_id: int, new_password: str, actor_id: str =
         return {"ok": False, "message": pw_msg}
     pw_hash = security_core.hash_password(new_password)
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("""
@@ -3399,7 +3813,7 @@ def change_studio_user_password(user_id: int, new_password: str, actor_id: str =
 
 def delete_studio_user(user_id: int, actor_id: str = "", ip_address: str = "") -> dict:
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("SELECT id, username, role FROM studio_users WHERE id = ?", (int(user_id),))
@@ -3438,7 +3852,7 @@ def create_studio_user_by_admin(username: str, email: str, password: str, displa
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with db_lock:
-        conn = get_connection()
+        conn = get_platform_connection()
         try:
             cur = conn.cursor()
             cur.execute("SELECT id FROM studio_users WHERE username = ? OR email = ?", (uname, mail))
@@ -3461,7 +3875,9 @@ def create_studio_user_by_admin(username: str, email: str, password: str, displa
 init_db(reset=False)
 ensure_default_studio_admin()
 deduplicate_broadcast_sessions()
-try:
-    sync_all_products_to_shopping_mall(is_live=False)
-except Exception:
-    pass
+# Phase 1: 모듈 import 시 본사 쇼핑몰 자동 덮어쓰기(전역 동기화) 기본 비활성화
+if os.getenv("AUTO_SYNC_MALL_ON_IMPORT", "0").strip() in ("1", "true", "True", "yes"):
+    try:
+        sync_all_products_to_shopping_mall(is_live=False)
+    except Exception:
+        pass

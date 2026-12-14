@@ -12,21 +12,21 @@
         </div>
     </div>
     {% if not current_mall_user %}
-    <a href="/auth/login?next=/orders" class="ax-btn ax-btn-primary">
+    <a href="{{ mall_base_url }}/auth/login?next={{ mall_base_url }}/orders" class="ax-btn ax-btn-primary">
         회원 로그인으로 내 주문 전체 보기
     </a>
     {% endif %}
 </div>
 
 <!-- 비회원 3중 검증 조회 폼 (주문번호 + 연락처 + 비회원 주문 비밀번호) -->
-<form id="guestOrderLookupForm" method="POST" action="/orders" class="ax-card ax-lookup-form">
+<form id="guestOrderLookupForm" method="POST" action="{{ mall_base_url }}/orders" class="ax-card ax-lookup-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="text" id="lookupOrderCode" name="order_code" value="{{ order_code }}" class="ax-input ax-num" placeholder="주문번호 (예: ORD-20261115-...)" required>
     <input type="text" id="lookupBuyerPhone" name="buyer_phone" value="{{ buyer_phone }}" class="ax-input ax-num" placeholder="수령인 휴대폰 번호 전체" required>
     <input type="password" id="lookupGuestPassword" name="guest_password" class="ax-input" placeholder="비회원 주문조회 비밀번호" required>
     <button type="submit" class="ax-btn ax-btn-charcoal">안전 조회하기</button>
     {% if current_mall_user %}
-    <a href="/orders" class="ax-btn ax-btn-secondary">내 회원 주문 보기</a>
+    <a href="{{ mall_base_url }}/orders" class="ax-btn ax-btn-secondary">내 회원 주문 보기</a>
     {% endif %}
 </form>
 
@@ -42,7 +42,7 @@
     <div class="ax-card ax-order-card">
         <div class="ax-order-card-head">
             <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                <a href="/order-complete/{{ ord.order_code }}" class="ax-code-chip">{{ ord.order_code }}</a>
+                <a href="{{ mall_base_url }}/order-complete/{{ ord.order_code }}" class="ax-code-chip">{{ ord.order_code }}</a>
                 <span class="ax-num" style="font-size:0.8rem; color:var(--ax-text-secondary);">{{ ord.created_at }}</span>
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
@@ -64,7 +64,7 @@
             {% if ord.cash_receipt_type and ord.cash_receipt_type != 'NONE' %}
             <span><strong>현금영수증:</strong> {% if ord.cash_receipt_type == 'INCOME' %}소득공제{% else %}지출증빙{% endif %} (<span class="ax-num">{{ ord.cash_receipt_no }}</span>)</span>
             {% endif %}
-            <a href="/order-complete/{{ ord.order_code }}" class="ax-auth-link-accent">주문 완료서 보기</a>
+            <a href="{{ mall_base_url }}/order-complete/{{ ord.order_code }}" class="ax-auth-link-accent">주문 완료서 보기</a>
         </div>
         {% endif %}
         <div class="ax-surface-muted">
@@ -199,10 +199,10 @@
         const __ordersBootEl = document.getElementById('mallOrdersBootstrap');
         const hasRenderedOrders = __ordersBootEl ? JSON.parse(__ordersBootEl.dataset.hasOrders || 'false') : false;
         try {
-            const raw = sessionStorage.getItem('mall_last_guest_lookup_v1');
+            const raw = sessionStorage.getItem(window.tenantStorageKey ? window.tenantStorageKey('mall_last_guest_lookup_v1') : 'mall_last_guest_lookup_v1');
             if (!raw) return;
             const saved = JSON.parse(raw);
-            sessionStorage.removeItem('mall_last_guest_lookup_v1');
+            sessionStorage.removeItem(window.tenantStorageKey ? window.tenantStorageKey('mall_last_guest_lookup_v1') : 'mall_last_guest_lookup_v1');
             if (hasRenderedOrders || window.__MALL_USER_LOGGED_IN__) return;
             if (!saved || !saved.order_code || !saved.buyer_phone || !saved.guest_password) return;
             const codeEl = document.getElementById('lookupOrderCode');
@@ -233,7 +233,7 @@
                 return;
             }
             showMallToast('주문이 취소되었습니다.');
-            setTimeout(() => { window.location.href = '/orders'; }, 350);
+            setTimeout(() => { window.location.href = window.__mallUrl('/orders'); }, 350);
         } catch (err) {
             alert('주문 취소 요청 오류: ' + err.message);
         }
@@ -320,7 +320,7 @@
                 }
                 closeOrderClaimModal();
                 showMallToast('교환/반품 신청이 접수되었습니다.');
-                setTimeout(() => { window.location.href = '/orders'; }, 350);
+                setTimeout(() => { window.location.href = window.__mallUrl('/orders'); }, 350);
             } catch (err) {
                 alert('교환/반품 신청 오류: ' + err.message);
             } finally {

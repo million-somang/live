@@ -124,7 +124,6 @@
         <div class="top-links">
             <a href="/">① 홍보 홈페이지</a>
             <a href="{{ mall_public_url }}" target="_blank" rel="noopener">② 독립 쇼핑몰 ↗</a>
-            <a href="/admin/login" style="color:#6ee7b7; font-weight:800;">🛡️ 관리자 페이지 (/admin)</a>
         </div>
     </header>
 
@@ -159,8 +158,6 @@
                 <div class="switch-row">
                     아직 방송자 계정이 없으신가요?
                     <a href="/auth/register">방송자 회원가입 신청</a>
-                    <span style="margin:0 6px; color:#475569;">|</span>
-                    <a href="/admin/login" style="color:#34d399;">🛡️ 관리자 승인 콘솔(/admin)</a>
                 </div>
 
             {% elif mode == 'register' %}
@@ -175,7 +172,7 @@
                     <div class="alert error">{{ error }}</div>
                 {% endif %}
 
-                <form method="POST" action="/auth/register">
+                <form method="POST" action="/auth/register" id="registerForm">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                     <div class="form-group">
                         <label for="username">로그인 아이디 *</label>
@@ -190,12 +187,29 @@
                         <input type="text" id="display_name" name="display_name" class="form-input" placeholder="예: 골라방 공식 스튜디오" value="{{ form_data.display_name if form_data else '' }}" required>
                     </div>
                     <div class="form-group">
+                        <label for="tenant_slug">희망 회원식별자 (분양 URL 슬러그) *</label>
+                        <div style="display:flex; gap:8px;">
+                            <input type="text" id="tenant_slug" name="tenant_slug" class="form-input" placeholder="예: gildong (영소문자/숫자/하이픈 3~32자)" value="{{ form_data.tenant_slug if form_data else '' }}" pattern="[a-z0-9][a-z0-9-]{1,30}[a-z0-9]" minlength="3" maxlength="32" required oninput="updateSlugPreview()" style="flex:1;">
+                            <button type="button" onclick="checkSlugAvailability()" style="padding:0 14px; border-radius:10px; border:1px solid #cbd5e1; background:#f8fafc; font-weight:700; font-size:0.84rem; cursor:pointer; white-space:nowrap;">중복확인</button>
+                        </div>
+                        <div id="slugCheckMsg" class="hint" style="margin-top:6px;">영문 소문자, 숫자, 하이픈(-)만 사용 가능 (승인 후 변경 불가)</div>
+                        <div id="slugPreviewBox" style="margin-top:8px; padding:10px 12px; border-radius:10px; background:#f8fafc; border:1px solid #e2e8f0; font-size:0.82rem; color:#334155;">
+                            <div>📺 전용 OBS 주소: <code id="previewObsUrl">/&lt;slug&gt;/obs</code></div>
+                            <div style="margin-top:4px;">🛍️ 전용 쇼핑몰 주소: <code id="previewMallUrl">/&lt;slug&gt;/mall</code></div>
+                        </div>
+                    </div>
+                    <div class="form-group">
                         <label for="phone">연락처</label>
                         <input type="text" id="phone" name="phone" class="form-input" placeholder="010-0000-0000" value="{{ form_data.phone if form_data else '' }}">
                     </div>
                     <div class="form-group">
                         <label for="password">비밀번호 * (8자 이상, 문자+숫자 포함)</label>
                         <input type="password" id="password" name="password" class="form-input" placeholder="비밀번호 입력" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="passwordConfirm">비밀번호 확인 *</label>
+                        <input type="password" id="passwordConfirm" name="password_confirm" class="form-input" placeholder="비밀번호 다시 입력" required>
+                        <div id="passwordMatchMsg" class="hint" style="margin-top:6px;"></div>
                     </div>
                     <div class="form-group">
                         <label for="invite_code">초대 코드 (선택)</label>
@@ -209,9 +223,88 @@
                     이미 가입하셨나요?
                     <a href="/auth/login">로그인 화면으로</a>
                 </div>
+                <script>
+                    function updateSlugPreview() {
+                        const raw = (document.getElementById('tenant_slug')?.value || '').trim().toLowerCase();
+                        const slug = raw || '<slug>';
+                        const obsEl = document.getElementById('previewObsUrl');
+                        const mallEl = document.getElementById('previewMallUrl');
+                        if (obsEl) obsEl.textContent = '/' + slug + '/obs';
+                        if (mallEl) mallEl.textContent = '/' + slug + '/mall';
+                    }
+                    async function checkSlugAvailability() {
+                        const input = document.getElementById('tenant_slug');
+                        const msgEl = document.getElementById('slugCheckMsg');
+                        if (!input || !msgEl) return;
+                        const slug = input.value.trim().toLowerCase();
+                        input.value = slug;
+                        updateSlugPreview();
+                        if (!slug) {
+                            msgEl.style.color = '#be123c';
+                            msgEl.textContent = '회원식별자를 입력해 주세요.';
+                            return;
+                        }
+                        try {
+                            const res = await fetch('/auth/api/check-slug?slug=' + encodeURIComponent(slug));
+                            const data = await res.json();
+                            if (data.ok) {
+                                msgEl.style.color = '#047857';
+                                msgEl.textContent = '✓ ' + (data.message || '사용 가능한 회원식별자입니다.');
+                            } else {
+                                msgEl.style.color = '#be123c';
+                                msgEl.textContent = '✕ ' + (data.message || '사용할 수 없는 회원식별자입니다.');
+                            }
+                        } catch (e) {
+                            msgEl.style.color = '#64748b';
+                            msgEl.textContent = '식별자 확인 중 오류가 발생했습니다.';
+                        }
+                    }
+                    function updatePasswordMatchHint() {
+                        const pwEl = document.getElementById('password');
+                        const confirmEl = document.getElementById('passwordConfirm');
+                        const msgEl = document.getElementById('passwordMatchMsg');
+                        if (!pwEl || !confirmEl || !msgEl) return true;
+                        const pw = pwEl.value || '';
+                        const confirm = confirmEl.value || '';
+                        if (!confirm) {
+                            msgEl.textContent = '';
+                            return false;
+                        }
+                        if (pw === confirm) {
+                            msgEl.style.color = '#047857';
+                            msgEl.textContent = '✓ 비밀번호가 일치합니다.';
+                            return true;
+                        }
+                        msgEl.style.color = '#be123c';
+                        msgEl.textContent = '✕ 비밀번호가 일치하지 않습니다.';
+                        return false;
+                    }
+                    document.addEventListener('DOMContentLoaded', () => {
+                        updateSlugPreview();
+                        const pwEl = document.getElementById('password');
+                        const confirmEl = document.getElementById('passwordConfirm');
+                        const formEl = document.getElementById('registerForm');
+                        if (pwEl) pwEl.addEventListener('input', updatePasswordMatchHint);
+                        if (confirmEl) confirmEl.addEventListener('input', updatePasswordMatchHint);
+                        if (formEl) {
+                            formEl.addEventListener('submit', (e) => {
+                                if (!pwEl || !confirmEl) return;
+                                if (pwEl.value !== confirmEl.value) {
+                                    e.preventDefault();
+                                    const msgEl = document.getElementById('passwordMatchMsg');
+                                    if (msgEl) {
+                                        msgEl.style.color = '#be123c';
+                                        msgEl.textContent = '✕ 비밀번호와 비밀번호 확인이 일치하지 않습니다.';
+                                    }
+                                    confirmEl.focus();
+                                }
+                            });
+                        }
+                    });
+                </script>
 
             {% else %}
-                <span class="badge">⏳ 승인 상태 안내</span>
+                <span class="badge">⏳ 승인 및 계정 상태 안내</span>
                 <h1>
                     {% if studio_user and studio_user.status == 'PENDING' %}
                         관리자 승인 대기 중입니다
@@ -219,22 +312,54 @@
                         가입 승인이 반려되었습니다
                     {% elif studio_user and studio_user.status == 'SUSPENDED' %}
                         이용이 정지된 계정입니다
+                    {% elif studio_user and studio_user.status == 'TERMINATED' %}
+                        해지된 계정입니다
                     {% else %}
                         계정 상태를 확인해 주세요
                     {% endif %}
                 </h1>
-                <p class="desc" style="margin-top:10px;">
+                <div class="desc" style="margin-top:10px;">
                     {% if studio_user %}
-                        <strong>{{ studio_user.display_name }} ({{ studio_user.username }})</strong>님의 현재 계정 상태는
-                        <strong>[{{ studio_user.status }}]</strong>입니다.<br>
-                        보안 정책에 따라 OBS 스튜디오 및 방송 관제 시스템은 관리자가 가입을 승인한 이후 접근하실 수 있습니다.
+                        <p>
+                            <strong>{{ studio_user.display_name }} ({{ studio_user.username }})</strong>님의 현재 계정 상태는
+                            <strong>[{{ studio_user.status }}]</strong>입니다.
+                        </p>
+                        {% if studio_user.tenant_slug %}
+                            <div style="margin-top:12px; padding:12px; border-radius:10px; background:#f8fafc; border:1px solid #e2e8f0; font-size:0.84rem;">
+                                <div><strong>희망 회원식별자:</strong> <code>{{ studio_user.tenant_slug }}</code></div>
+                                <div style="margin-top:4px;"><strong>예정 OBS 주소:</strong> <code>/{{ studio_user.tenant_slug }}/obs</code></div>
+                                <div style="margin-top:4px;"><strong>예정 쇼핑몰 주소:</strong> <code>/{{ studio_user.tenant_slug }}/mall</code></div>
+                                {% if studio_user.created_at %}
+                                    <div style="margin-top:4px;"><strong>신청 일시:</strong> {{ studio_user.created_at }}</div>
+                                {% endif %}
+                            </div>
+                        {% endif %}
+                        {% if studio_user.status == 'REJECTED' %}
+                            <div class="alert error" style="margin-top:12px; margin-bottom:0;">
+                                <div><strong>반려 사유:</strong> {{ studio_user.reject_reason or '관리자 심사 기준 미충족' }}</div>
+                                {% if studio_user.reapply_blocked %}
+                                    <div style="margin-top:6px;">해당 계정 및 식별자는 재신청이 제한되었습니다. 고객센터로 문의해 주세요.</div>
+                                {% else %}
+                                    <div style="margin-top:6px;">정보 수정 후 재신청 또는 관리자에게 재심사를 요청하실 수 있습니다.</div>
+                                {% endif %}
+                            </div>
+                        {% elif studio_user.status == 'SUSPENDED' %}
+                            <div class="alert error" style="margin-top:12px; margin-bottom:0;">
+                                <strong>정지 사유:</strong> {{ studio_user.suspended_reason or '관리자 직권 일시정지' }}
+                            </div>
+                        {% elif studio_user.status == 'TERMINATED' %}
+                            <div class="alert error" style="margin-top:12px; margin-bottom:0;">
+                                계약이 해지된 계정이며, 해당 회원식별자는 영구 잠금 처리되었습니다.
+                            </div>
+                        {% else %}
+                            <p style="margin-top:10px;">보안 정책에 따라 OBS 스튜디오 및 분양 쇼핑몰은 관리자가 가입을 승인한 이후 자동으로 개설됩니다.</p>
+                        {% endif %}
                     {% else %}
                         로그인 후 이용해 주세요.
                     {% endif %}
-                </p>
+                </div>
                 <div style="display:flex; gap:10px; margin-top:16px; flex-wrap:wrap;">
                     <a href="/" class="btn-submit" style="text-align:center; background:rgba(99,102,241,0.25); border:1px solid rgba(99,102,241,0.5);">홍보 홈으로 이동</a>
-                    <a href="/admin/login" class="btn-submit" style="text-align:center; background:rgba(16,185,129,0.22); border:1px solid rgba(16,185,129,0.5); color:#6ee7b7;">🛡️ 관리자 페이지 (/admin/login)</a>
                     <a href="/auth/logout" class="btn-submit" style="text-align:center; background:rgba(244,63,94,0.25); border:1px solid rgba(244,63,94,0.4);">로그아웃</a>
                 </div>
             {% endif %}

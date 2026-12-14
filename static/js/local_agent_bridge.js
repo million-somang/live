@@ -11,6 +11,28 @@
     const LOCAL_AGENT_HTTP = 'http://127.0.0.1:5000';
     const LOCAL_AGENT_HTTPS = 'https://127.0.0.1:5443';
 
+    function getObsBaseUrl() {
+        if (typeof window.__OBS_BASE_URL__ === 'string' && window.__OBS_BASE_URL__) {
+            return window.__OBS_BASE_URL__.replace(/\/+$/, '');
+        }
+        const meta = document.querySelector('meta[name="obs-base-url"]');
+        if (meta) {
+            const c = String(meta.getAttribute('content') || '').trim().replace(/\/+$/, '');
+            if (c) return c;
+        }
+        const m = String(window.location.pathname || '').match(/^\/([^/]+)\/obs(?:\/|$)/i);
+        return m ? `/${m[1]}/obs` : '';
+    }
+
+    function withObsBase(relPath) {
+        const base = getObsBaseUrl();
+        if (!base || !relPath || typeof relPath !== 'string') return relPath;
+        if (relPath.startsWith('/api/') && !relPath.startsWith(base + '/')) {
+            return `${base}${relPath}`;
+        }
+        return relPath;
+    }
+
     function isLocalOrLanHostname(hostname) {
         if (!hostname) return true;
         const h = String(hostname).toLowerCase().trim();
@@ -55,12 +77,12 @@
             return buildLocalAgentUrl(relPath);
         }
         if (activeSource === 'cloud') {
-            return relPath;
+            return withObsBase(relPath);
         }
         if (window.__CAMERA_NETWORK_MODE__ === 'local' || window.__CAMERA_NETWORK_MODE__ === 'pc_direct') {
             return buildLocalAgentUrl(relPath);
         }
-        return relPath;
+        return withObsBase(relPath);
     };
 
     window.applyCameraNetworkModeRouting = function (mode) {
@@ -115,7 +137,7 @@
     const nativeFetch = window.fetch.bind(window);
 
     async function fetchMergedCameraHostInfo(relPath, init) {
-        const cloudPromise = nativeFetch(relPath, init).then(r => r.ok ? r.json() : null).catch(() => null);
+        const cloudPromise = nativeFetch(withObsBase(relPath), init).then(r => r.ok ? r.json() : null).catch(() => null);
         if (!bridgeState.connected) {
             const cloudData = await cloudPromise;
             if (cloudData && cloudData.local_bridge_connected && cloudData.local_ip) {
@@ -266,6 +288,9 @@
             }
         }
 
+        if (typeof input === 'string') {
+            input = withObsBase(input);
+        }
         return nativeFetch(input, init);
     };
 
@@ -273,7 +298,7 @@
     async function checkLocalAgentHealth() {
         if (!isRemoteCloudHost) {
             try {
-                const res = await nativeFetch('/api/agent/health', {
+                const res = await nativeFetch(withObsBase('/api/agent/health'), {
                     headers: { 'X-Local-Agent-Bridge': '1' },
                 });
                 if (res.ok) {
@@ -289,7 +314,7 @@
         // 서버 간 역방향 브릿지(/api/agent/bridge-sync) 상태를 우선 확인하여 불필요한 127.0.0.1:5443 TLS 실패 소켓 생성을 방지
         if (window.location.protocol === 'http:' && isRemoteCloudHost) {
             try {
-                const rInfo = await nativeFetch('/api/camera/host-info');
+                const rInfo = await nativeFetch(withObsBase('/api/camera/host-info'));
                 if (rInfo.ok) {
                     const dInfo = await rInfo.json();
                     if (dInfo && dInfo.local_bridge_connected && dInfo.local_ip) {

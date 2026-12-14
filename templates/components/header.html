@@ -1,4 +1,49 @@
 <!-- 🌟 Live Commerce OS 공통 상단 GNB 내비게이션 바 (Clean Light Theme) -->
+<meta name="obs-base-url" content="{{ obs_base_url }}">
+<meta name="mall-base-url" content="{{ mall_base_url }}">
+<script>
+    (function () {
+        var obsBase = {{ obs_base_url|tojson }};
+        var mallBase = {{ mall_base_url|tojson }};
+        var tenantSlug = {{ (tenant_slug or '')|tojson }};
+        window.__OBS_BASE_URL__ = obsBase || '';
+        window.__MALL_BASE_URL__ = mallBase || '';
+        window.__OBS_TENANT_SLUG__ = tenantSlug || '';
+        window.obsTenantStorageKey = function (k) {
+            var s = String(window.__OBS_TENANT_SLUG__ || '').trim().toLowerCase();
+            return s ? ('t:' + s + ':' + k) : k;
+        };
+        if (tenantSlug && typeof window.BroadcastChannel === 'function' && !window.__OBS_BC_PATCHED__) {
+            window.__OBS_BC_PATCHED__ = true;
+            var OrigBC = window.BroadcastChannel;
+            window.BroadcastChannel = function (name) {
+                var chName = (name === 'obs_overlay_sync') ? ('obs_overlay_sync:' + tenantSlug) : name;
+                return new OrigBC(chName);
+            };
+            window.BroadcastChannel.prototype = OrigBC.prototype;
+        }
+        if (obsBase && !window.__OBS_FETCH_PATCHED__) {
+            window.__OBS_FETCH_PATCHED__ = true;
+            var origFetch = window.fetch.bind(window);
+            window.fetch = function (input, init) {
+                if (typeof input === 'string' && input.startsWith('/api/') && !input.startsWith(obsBase + '/')) {
+                    input = obsBase + input;
+                }
+                return origFetch(input, init);
+            };
+            if (typeof window.EventSource === 'function') {
+                var OrigES = window.EventSource;
+                window.EventSource = function (url, cfg) {
+                    if (typeof url === 'string' && url.startsWith('/api/') && !url.startsWith(obsBase + '/')) {
+                        url = obsBase + url;
+                    }
+                    return new OrigES(url, cfg);
+                };
+                window.EventSource.prototype = OrigES.prototype;
+            }
+        }
+    })();
+</script>
 <link rel="stylesheet" href="/static/css/light_theme.css">
 <style>
     .gnb {
@@ -66,19 +111,24 @@
 </style>
 
 <nav class="gnb">
-    <a href="/portal" class="brand-logo">
+    <a href="{{ obs_base_url or '/portal' }}" class="brand-logo">
         <span>🛍️ Live Bridge</span>
     </a>
     <div class="nav-links">
         <a href="/" class="nav-item">🌐 홍보 홈</a>
-        <a href="/portal" class="nav-item {% if active_page == 'portal' %}active{% endif %}">🏢 메인 포털</a>
+        <a href="{{ obs_base_url }}/portal" class="nav-item {% if active_page == 'portal' %}active{% endif %}">🏢 메인 포털</a>
         <a href="javascript:void(0)" class="nav-item {% if active_page == 'broadcast' %}active{% endif %}" onclick="openBroadcastWindow(event)">📡 웹방송 관제탑</a>
-        <a href="/overlay/studio" target="_blank" class="nav-item {% if active_page == 'obs' or active_page == 'studio' %}active{% endif %}">🖥️ OBS 오버레이 스튜디오</a>
-        <a href="/host" target="_blank" class="nav-item {% if active_page == 'host' %}active{% endif %}">📱 쇼호스트 뷰</a>
-        <a href="/inventory" class="nav-item {% if active_page == 'inventory' %}active{% endif %}">📦 재고 관리</a>
-        <a href="/cs" class="nav-item {% if active_page == 'cs' %}active{% endif %}">💬 CS 관리</a>
-        <a href="/analytics" class="nav-item {% if active_page == 'analytics' %}active{% endif %}">📊 판매량 분석</a>
+        <a href="{{ (obs_base_url + '/studio') if obs_base_url else '/overlay/studio' }}" target="_blank" class="nav-item {% if active_page == 'obs' or active_page == 'studio' %}active{% endif %}">🖥️ OBS 오버레이 스튜디오</a>
+        <a href="{{ obs_base_url }}/host" target="_blank" class="nav-item {% if active_page == 'host' %}active{% endif %}">📱 쇼호스트 뷰</a>
+        <a href="{{ obs_base_url }}/inventory" class="nav-item {% if active_page == 'inventory' %}active{% endif %}">📦 재고 관리</a>
+        <a href="{{ obs_base_url }}/cs" class="nav-item {% if active_page == 'cs' %}active{% endif %}">💬 CS 관리</a>
+        <a href="{{ obs_base_url }}/analytics" class="nav-item {% if active_page == 'analytics' %}active{% endif %}">📊 판매량 분석</a>
+        {% if mall_base_url %}
+        <a href="{{ mall_base_url }}" target="_blank" rel="noopener" class="nav-item">🛍️ 내 쇼핑몰 ↗</a>
+        <a href="{{ mall_base_url }}/admin" target="_blank" rel="noopener" class="nav-item">⚙️ 몰 관리자 ↗</a>
+        {% else %}
         <a href="{{ mall_public_url }}" target="_blank" rel="noopener" class="nav-item">🛍️ 쇼핑몰 ↗</a>
+        {% endif %}
         {% if current_studio_user and current_studio_user.role == 'ADMIN' %}
         <a href="/admin" class="nav-item {% if active_page == 'admin_users' %}active{% endif %}" style="color:#059669; font-weight:800;">🛡️ 관리자 페이지{% if pending_studio_users_count %} ({{ pending_studio_users_count }}){% endif %}</a>
         {% endif %}
@@ -97,7 +147,7 @@
             const left = Math.max(0, (window.screen.width - w) / 2);
             const top = Math.max(0, (window.screen.height - h) / 2);
             window.open(
-                '/broadcast',
+                (window.__OBS_BASE_URL__ || '') + '/broadcast',
                 'LiveBroadcastControlWindow',
                 `width=${w},height=${h},left=${left},top=${top},menubar=no,status=no,toolbar=no,location=no,resizable=yes,scrollbars=yes`
             );

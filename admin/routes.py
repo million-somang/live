@@ -12,18 +12,58 @@ import sys
 import secrets
 from typing import Optional
 from urllib.parse import urlencode
+from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 import database
 import security_core
+import tenant_provisioning
+import tenant_runtime
 
-_MALL_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "shopping_mall"))
-if os.path.isdir(_MALL_DIR) and _MALL_DIR not in sys.path:
-    sys.path.append(_MALL_DIR)
-try:
-    import mall_database
-except Exception:
-    mall_database = None
-
+# Phase 1: admin/routes.py에서 shopping_mall.mall_database 직접 import 및 shopping_mall.db 직접 접근 제거
 admin_bp = Blueprint("admin_bp", __name__, url_prefix="/admin")
+
+ADMIN_SESSION_COOKIE_NAME = "platform_admin_sid"
+ADMIN_SESSION_COOKIE_PATH = "/admin"
+ADMIN_SESSION_MAX_AGE = 86400 * 7
+
+
+def _get_admin_serializer() -> URLSafeTimedSerializer:
+    secret = str(current_app.secret_key or os.getenv("STUDIO_SECRET_KEY") or "dev-admin-secret")
+    return URLSafeTimedSerializer(secret_key=secret, salt="platform_admin_sid_v1")
+
+
+def _read_admin_session_payload() -> Optional[dict]:
+    token = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
+    if not token:
+        return None
+    try:
+        data = _get_admin_serializer().loads(token, max_age=ADMIN_SESSION_MAX_AGE)
+        return data if isinstance(data, dict) else None
+    except (BadSignature, SignatureExpired, Exception):
+        return None
+
+
+def _write_admin_cookie(resp, user_id: int, csrf_token: str = ""):
+    payload = {
+        "studio_user_id": int(user_id),
+        "studio_role": "ADMIN",
+        "csrf_token": csrf_token or secrets.token_urlsafe(24),
+    }
+    token = _get_admin_serializer().dumps(payload)
+    resp.set_cookie(
+        ADMIN_SESSION_COOKIE_NAME,
+        token,
+        max_age=ADMIN_SESSION_MAX_AGE,
+        path=ADMIN_SESSION_COOKIE_PATH,
+        httponly=True,
+        samesite="Lax",
+        secure=bool(current_app.config.get("SESSION_COOKIE_SECURE", False)),
+    )
+    return resp
+
+
+def _clear_admin_cookie(resp):
+    resp.delete_cookie(ADMIN_SESSION_COOKIE_NAME, path=ADMIN_SESSION_COOKIE_PATH)
+    return resp
 
 
 def _parse_required_int(raw_val) -> Optional[int]:
@@ -36,7 +76,10 @@ def _parse_required_int(raw_val) -> Optional[int]:
 
 
 def _get_current_admin_user():
-    uid = session.get("studio_user_id")
+    payload = _read_admin_session_payload()
+    if not payload:
+        return None
+    uid = payload.get("studio_user_id")
     if not uid:
         return None
     u = database.get_studio_user_by_id(uid)
@@ -46,45 +89,13 @@ def _get_current_admin_user():
 
 
 def _load_admin_orders_bundle():
-    """통합 관리자 페이지(/admin)에서 쇼핑몰 웹 구매 내역을 조회합니다 (로컬 DB + HTTP API 폴백 지원)."""
-    mall_orders = []
-    if mall_database is not None:
-        try:
-            mall_orders = mall_database.get_mall_orders(limit=100)
-        except Exception:
-            mall_orders = []
-
-    if not mall_orders:
-        try:
-            import json
-            import urllib.request
-            cfg = database.get_cloud_mall_config()
-            target_url = (cfg.get("mall_url") or "http://127.0.0.1:6001").rstrip("/")
-            headers = {"Accept": "application/json"}
-            if cfg.get("sync_secret"):
-                headers["X-Mall-Sync-Secret"] = cfg["sync_secret"]
-            req = urllib.request.Request(
-                f"{target_url}/api/sync/pending-orders?after_id=0&limit=100",
-                headers=headers,
-                method="GET",
-            )
-            with urllib.request.urlopen(req, timeout=2.0) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
-                if isinstance(data, dict) and data.get("status") == "ok":
-                    fetched = data.get("orders") or []
-                    for o in fetched:
-                        if isinstance(o, dict) and "order_items" not in o:
-                            o["order_items"] = o.get("items") or []
-                    mall_orders = list(reversed(fetched))
-        except Exception:
-            pass
-
-    mall_rev = sum(int(o.get("total_amount") or 0) for o in mall_orders if str(o.get("order_status") or "") != "주문취소")
+    """Phase 1: 본사 쇼핑몰 주문 관리는 본사 6001 몰(/admin)로 이관되었으므로 교차 DB 조회를 수행하지 않습니다."""
     return {
-        "mall_orders": mall_orders,
-        "mall_orders_count": len(mall_orders),
-        "total_orders_count": len(mall_orders),
-        "total_orders_revenue": mall_rev,
+        "mall_orders": [],
+        "mall_orders_count": 0,
+        "total_orders_count": 0,
+        "total_orders_revenue": 0,
+        "orders_migrated_to_hq_mall": True,
     }
 
 
@@ -101,6 +112,14 @@ def admin_dashboard():
     users = database.list_studio_users()
     pending_users = [u for u in users if u["status"] == "PENDING"]
     approved_users = [u for u in users if u["status"] == "APPROVED"]
+    tenants = database.list_tenants()
+    tenant_summary = {
+        "total": len(tenants),
+        "approved": sum(1 for t in tenants if str(t.get("status") or "").upper() == "APPROVED"),
+        "suspended": sum(1 for t in tenants if str(t.get("status") or "").upper() == "SUSPENDED"),
+        "terminated": sum(1 for t in tenants if str(t.get("status") or "").upper() == "TERMINATED"),
+        "pending": len(pending_users),
+    }
     invite_codes = database.list_studio_invite_codes()
     audit_logs = database.list_security_audit_logs(limit=80)
     cloud_cfg = database.get_cloud_mall_config()
@@ -120,6 +139,8 @@ def admin_dashboard():
         users=users,
         pending_count=len(pending_users),
         approved_count=len(approved_users),
+        tenants=tenants,
+        tenant_summary=tenant_summary,
         invite_codes=invite_codes,
         active_invites_count=sum(1 for c in invite_codes if c.get("is_active")),
         audit_logs=audit_logs,
@@ -173,31 +194,28 @@ def admin_login():
             return jsonify({"status": "error", "code": "ADMIN_REQUIRED", "message": err_msg}), 403
         return render_template("admin/login.html", error=err_msg), 403
 
-    security_core.rotate_session(session)
-    session.permanent = True
-    session["studio_user_id"] = user["id"]
-    session["studio_role"] = "ADMIN"
+    admin_csrf = security_core.get_csrf_token(session)
 
     if request.is_json:
-        return jsonify({
+        resp = make_response(jsonify({
             "status": "ok",
             "user": user,
-            "csrf_token": security_core.get_csrf_token(session),
+            "csrf_token": admin_csrf,
             "redirect": "/admin"
-        }), 200
-
-    return redirect(url_for("admin_bp.admin_dashboard"))
+        }), 200)
+    else:
+        resp = make_response(redirect(url_for("admin_bp.admin_dashboard")))
+    return _write_admin_cookie(resp, user["id"], csrf_token=admin_csrf)
 
 
 @admin_bp.route("/logout", methods=["GET", "POST"])
 def admin_logout():
-    """관리자 로그아웃 (/admin/logout)"""
-    session.clear()
+    """관리자 로그아웃 (/admin/logout) — platform_admin_sid 쿠키만 제거하여 일반 studio_sid와 분리"""
     if request.is_json:
         resp = make_response(jsonify({"status": "ok"}), 200)
     else:
         resp = make_response(redirect(url_for("admin_bp.admin_login")))
-    resp.delete_cookie("mall_sid", path="/")
+    _clear_admin_cookie(resp)
     return resp
 
 
@@ -241,34 +259,16 @@ def _resolve_mall_public_url_for_sso() -> str:
 
 @admin_bp.route("/mall-sso", methods=["GET"])
 def admin_mall_sso():
-    """최고 관리자(Studio ADMIN)를 독립 쇼핑몰 관리자(:6001/admin)로 무로그인 SSO 연결"""
-    admin_user = _get_current_admin_user()
-    if not admin_user:
-        return redirect(url_for("admin_bp.admin_login"))
-
-    next_path = (request.args.get("next") or "/admin").strip()
-    if not security_core.is_safe_redirect_url(next_path):
-        next_path = "/admin"
-
-    sso_secret = _get_mall_sso_secret()
-    token = security_core.create_signed_token(
-        sso_secret,
-        "mall_admin_sso",
-        {
-            "studio_user_id": int(admin_user["id"]),
-            "username": str(admin_user.get("username") or ""),
-            "display_name": str(admin_user.get("display_name") or admin_user.get("username") or "최고 관리자"),
-            "jti": secrets.token_hex(12),
-        },
-        ttl_sec=60,
+    """Phase 1: 플랫폼 관리자 ↔ 본사 쇼핑몰 관리자 SSO 브릿지 폐지 (직접 로그인 일원화)."""
+    return (
+        "본사 쇼핑몰 관리자 SSO 연결은 폐지되었습니다. 본사 쇼핑몰 관리자 페이지(/admin)에서 직접 로그인해 주세요.",
+        410,
     )
-    mall_base = _resolve_mall_public_url_for_sso().rstrip("/")
-    return redirect(f"{mall_base}/auth/sso?{urlencode({'token': token, 'next': next_path})}")
 
 
 @admin_bp.route("/api/users/status", methods=["POST"])
 def admin_api_user_status():
-    """회원 가입 승인(APPROVED) / 반려(REJECTED) / 정지(SUSPENDED) / 대기(PENDING) 및 권한 변경"""
+    """회원 가입 승인(APPROVED) / 반려(REJECTED) / 정지(SUSPENDED) / 해지(TERMINATED) / 대기(PENDING) 및 권한 변경"""
     admin_user = _get_current_admin_user()
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
@@ -276,22 +276,173 @@ def admin_api_user_status():
     data = request.get_json(silent=True) or {}
     uid = _parse_required_int(data.get("user_id"))
     raw_status = data.get("status")
-    new_status = str(raw_status).strip() if raw_status is not None else ""
+    new_status = str(raw_status).strip().upper() if raw_status is not None else ""
     if uid is None or not new_status:
         return jsonify({"status": "error", "message": "필수 요청 파라미터(user_id, status)가 올바르지 않습니다."}), 400
     raw_role = data.get("role")
     new_role = str(raw_role).strip() if isinstance(raw_role, str) and raw_role.strip() else None
+    actor = admin_user.get("username", "admin")
+    ip_addr = str(request.remote_addr or "")
+
+    if new_status == "APPROVED":
+        target_user = database.get_studio_user_by_id(uid)
+        if target_user and str(target_user.get("tenant_slug") or "").strip():
+            prov_res = tenant_provisioning.approve_and_provision_user(uid, actor_id=actor, ip_address=ip_addr)
+            return jsonify({"status": "ok" if prov_res.get("ok") else "error", **prov_res}), (200 if prov_res.get("ok") else 400)
+    elif new_status == "REJECTED":
+        reason = str(data.get("reject_reason") or data.get("reason") or "관리자 심사 반려").strip()
+        reapply_blocked = bool(data.get("reapply_blocked", False))
+        rej_res = database.reject_studio_user(uid, reject_reason=reason, reapply_blocked=reapply_blocked, actor_id=actor, ip_address=ip_addr)
+        return jsonify({"status": "ok" if rej_res.get("ok") else "error", **rej_res}), (200 if rej_res.get("ok") else 400)
+    elif new_status == "SUSPENDED":
+        reason = str(data.get("suspended_reason") or data.get("reason") or "관리자 직권 일시정지").strip()
+        susp_res = database.suspend_studio_user(uid, suspended_reason=reason, actor_id=actor, ip_address=ip_addr)
+        if susp_res.get("ok") and susp_res.get("tenant_slug"):
+            susp_res["teardown"] = tenant_runtime.teardown_tenant_runtime(susp_res["tenant_slug"], reason=reason)
+        return jsonify({"status": "ok" if susp_res.get("ok") else "error", **susp_res}), (200 if susp_res.get("ok") else 400)
+    elif new_status == "TERMINATED":
+        reason = str(data.get("reason") or "관리자 해지 처리").strip()
+        term_res = database.terminate_studio_user(uid, reason=reason, actor_id=actor, ip_address=ip_addr)
+        if term_res.get("ok") and term_res.get("tenant_slug"):
+            term_res["teardown"] = tenant_runtime.teardown_tenant_runtime(term_res["tenant_slug"], reason=reason)
+        return jsonify({"status": "ok" if term_res.get("ok") else "error", **term_res}), (200 if term_res.get("ok") else 400)
+
     ok = database.update_studio_user_status(
         user_id=uid,
         new_status=new_status,
         new_role=new_role,
-        actor_id=admin_user.get("username", "admin"),
-        ip_address=str(request.remote_addr or "")
+        actor_id=actor,
+        ip_address=ip_addr,
     )
     return jsonify({
         "status": "ok" if ok else "error",
         "message": f"회원 상태가 [{new_status}]로 변경되었습니다." if ok else "상태 변경에 실패했습니다."
     }), (200 if ok else 400)
+
+
+@admin_bp.route("/api/users/<int:user_id>/slug", methods=["POST"])
+def admin_api_user_update_slug(user_id: int):
+    """승인 대기(PENDING) 회원의 희망 회원식별자(tenant_slug) 검토 및 수정"""
+    admin_user = _get_current_admin_user()
+    if not admin_user:
+        return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
+    data = request.get_json(silent=True) or {}
+    new_slug = data.get("tenant_slug") or data.get("slug") or ""
+    res = database.update_pending_tenant_slug(
+        user_id=user_id,
+        new_slug=new_slug,
+        actor_id=admin_user.get("username", "admin"),
+        ip_address=str(request.remote_addr or ""),
+    )
+    return jsonify({"status": "ok" if res.get("ok") else "error", **res}), (200 if res.get("ok") else 400)
+
+
+@admin_bp.route("/api/users/<int:user_id>/approve", methods=["POST"])
+def admin_api_user_approve(user_id: int):
+    """회원 가입 승인 및 원자적 자동 분양 프로비저닝 실행"""
+    admin_user = _get_current_admin_user()
+    if not admin_user:
+        return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
+    res = tenant_provisioning.approve_and_provision_user(
+        user_id=user_id,
+        actor_id=admin_user.get("username", "admin"),
+        ip_address=str(request.remote_addr or ""),
+    )
+    return jsonify({"status": "ok" if res.get("ok") else "error", **res}), (200 if res.get("ok") else 400)
+
+
+@admin_bp.route("/api/users/<int:user_id>/reject", methods=["POST"])
+def admin_api_user_reject(user_id: int):
+    """회원 가입 반려 (reject_reason 필수, reapply_blocked 옵션 지원)"""
+    admin_user = _get_current_admin_user()
+    if not admin_user:
+        return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
+    data = request.get_json(silent=True) or {}
+    reason = str(data.get("reject_reason") or data.get("reason") or "").strip()
+    if not reason:
+        return jsonify({"status": "error", "message": "반려 사유(reject_reason)를 입력해 주세요."}), 400
+    reapply_blocked = bool(data.get("reapply_blocked", False))
+    res = database.reject_studio_user(
+        user_id=user_id,
+        reject_reason=reason,
+        reapply_blocked=reapply_blocked,
+        actor_id=admin_user.get("username", "admin"),
+        ip_address=str(request.remote_addr or ""),
+    )
+    return jsonify({"status": "ok" if res.get("ok") else "error", **res}), (200 if res.get("ok") else 400)
+
+
+@admin_bp.route("/api/users/<int:user_id>/suspend", methods=["POST"])
+def admin_api_user_suspend(user_id: int):
+    """승인 회원 일시정지 (SUSPENDED)"""
+    admin_user = _get_current_admin_user()
+    if not admin_user:
+        return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
+    data = request.get_json(silent=True) or {}
+    reason = str(data.get("suspended_reason") or data.get("reason") or "").strip()
+    res = database.suspend_studio_user(
+        user_id=user_id,
+        suspended_reason=reason,
+        actor_id=admin_user.get("username", "admin"),
+        ip_address=str(request.remote_addr or ""),
+    )
+    if res.get("ok") and res.get("tenant_slug"):
+        res["teardown"] = tenant_runtime.teardown_tenant_runtime(res["tenant_slug"], reason=reason)
+    return jsonify({"status": "ok" if res.get("ok") else "error", **res}), (200 if res.get("ok") else 400)
+
+
+@admin_bp.route("/api/users/<int:user_id>/unsuspend", methods=["POST"])
+def admin_api_user_unsuspend(user_id: int):
+    """정지 회원 정상 복구 (APPROVED)"""
+    admin_user = _get_current_admin_user()
+    if not admin_user:
+        return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
+    res = database.unsuspend_studio_user(
+        user_id=user_id,
+        actor_id=admin_user.get("username", "admin"),
+        ip_address=str(request.remote_addr or ""),
+    )
+    if res.get("ok") and res.get("tenant_slug"):
+        tenant_runtime.reset_tenant_stream_stop(res["tenant_slug"])
+    return jsonify({"status": "ok" if res.get("ok") else "error", **res}), (200 if res.get("ok") else 400)
+
+
+@admin_bp.route("/api/users/<int:user_id>/terminate", methods=["POST"])
+def admin_api_user_terminate(user_id: int):
+    """회원 계약 해지 (TERMINATED) 및 회원식별자 영구 잠금"""
+    admin_user = _get_current_admin_user()
+    if not admin_user:
+        return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
+    data = request.get_json(silent=True) or {}
+    reason = str(data.get("reason") or "").strip()
+    res = database.terminate_studio_user(
+        user_id=user_id,
+        reason=reason,
+        actor_id=admin_user.get("username", "admin"),
+        ip_address=str(request.remote_addr or ""),
+    )
+    if res.get("ok") and res.get("tenant_slug"):
+        res["teardown"] = tenant_runtime.teardown_tenant_runtime(res["tenant_slug"], reason=reason)
+    return jsonify({"status": "ok" if res.get("ok") else "error", **res}), (200 if res.get("ok") else 400)
+
+
+@admin_bp.route("/api/tenants", methods=["GET"])
+def admin_api_tenants_list():
+    """전체 분양 테넌트 목록 및 요약 지표 조회"""
+    admin_user = _get_current_admin_user()
+    if not admin_user:
+        return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
+    tenants = database.list_tenants()
+    return jsonify({
+        "status": "ok",
+        "tenants": tenants,
+        "summary": {
+            "total": len(tenants),
+            "approved": sum(1 for t in tenants if str(t.get("status") or "").upper() == "APPROVED"),
+            "suspended": sum(1 for t in tenants if str(t.get("status") or "").upper() == "SUSPENDED"),
+            "terminated": sum(1 for t in tenants if str(t.get("status") or "").upper() == "TERMINATED"),
+        },
+    }), 200
 
 
 @admin_bp.route("/api/users/create", methods=["POST"])
@@ -432,19 +583,11 @@ def admin_api_traffic_reset():
 
 @admin_bp.route("/api/mall-orders/status", methods=["POST"])
 def admin_api_mall_order_status():
-    """통합 관리자 페이지(/admin)에서 쇼핑몰 주문의 입금상태/배송상태를 즉시 변경"""
+    """Phase 1: 쇼핑몰 주문 관리는 본사 쇼핑몰 관리자(/admin on 6001)로 이관됨."""
     admin_user = _get_current_admin_user()
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
-    if mall_database is None:
-        return jsonify({"status": "error", "message": "쇼핑몰 DB 모듈을 불러올 수 없습니다."}), 500
-    data = request.get_json(silent=True) or {}
-    order_id = data.get("order_id")
-    if not order_id:
-        return jsonify({"status": "error", "message": "order_id가 필요합니다."}), 400
-    ok = mall_database.update_mall_order_status(
-        order_id=order_id,
-        payment_status=data.get("payment_status"),
-        order_status=data.get("order_status"),
-    )
-    return jsonify({"status": "ok" if ok else "error"}), (200 if ok else 400)
+    return jsonify({
+        "status": "error",
+        "message": "쇼핑몰 주문 관리는 본사 쇼핑몰 관리자에서 직접 처리합니다.",
+    }), 410

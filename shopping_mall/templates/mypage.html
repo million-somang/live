@@ -11,8 +11,8 @@
         <p class="ax-page-sub">회원 정보, 다중 배송지 주소록, 비밀번호 및 계정 관리를 한 곳에서 처리할 수 있습니다.</p>
     </div>
     <div class="ax-toolbar-actions">
-        <a href="/orders" class="ax-btn ax-btn-charcoal">주문 / 배송 내역</a>
-        <a href="/wishlist" class="ax-btn ax-btn-secondary">찜목록</a>
+        <a href="{{ mall_base_url }}/orders" class="ax-btn ax-btn-charcoal">주문 / 배송 내역</a>
+        <a href="{{ mall_base_url }}/wishlist" class="ax-btn ax-btn-secondary">찜목록</a>
     </div>
 </div>
 
@@ -25,7 +25,7 @@
     <article class="ax-kpi-card ax-sales-kpi-card">
         <span class="ax-sales-kpi-label">누적 주문 건수</span>
         <strong class="ax-sales-kpi-value ax-num">{{ order_count }}건</strong>
-        <a href="/orders" class="ax-auth-link-accent">주문/배송 상세 보기</a>
+        <a href="{{ mall_base_url }}/orders" class="ax-auth-link-accent">주문/배송 상세 보기</a>
     </article>
     <article class="ax-kpi-card ax-sales-kpi-card">
         <span class="ax-sales-kpi-label">등록된 배송지</span>
@@ -223,7 +223,7 @@
         <ul class="ax-mt-12">
             <li>회원 탈퇴 즉시 이름·연락처·배송지 주소록·찜목록·비밀번호 재설정 기록 등 개인정보가 파기되며 재로그인이 불가능합니다.</li>
             <li>단, 「전자상거래 등에서의 소비자보호에 관한 법률」에 따라 <strong>계약/청약철회 및 대금결제·재화공급 기록(주문 내역)은 5년간 보존</strong>됩니다.</li>
-            <li>자세한 내용은 <a href="/policy/terms" target="_blank" rel="noopener noreferrer" class="ax-auth-link-accent">이용약관</a> 및 <a href="/policy/privacy" target="_blank" rel="noopener noreferrer" class="ax-auth-link-accent">개인정보처리방침</a>에서 확인하실 수 있습니다.</li>
+            <li>자세한 내용은 <a href="{{ mall_base_url }}/policy/terms" target="_blank" rel="noopener noreferrer" class="ax-auth-link-accent">이용약관</a> 및 <a href="{{ mall_base_url }}/policy/privacy" target="_blank" rel="noopener noreferrer" class="ax-auth-link-accent">개인정보처리방침</a>에서 확인하실 수 있습니다.</li>
         </ul>
     </div>
 
@@ -675,7 +675,7 @@
                     }
                     showMallToast('회원 탈퇴가 완료되었습니다.');
                     setTimeout(() => {
-                        window.location.href = data.redirect || '/';
+                        window.location.href = window.__mallUrl(data.redirect || '/');
                     }, 500);
                 } catch (err) {
                     alert('회원 탈퇴 처리 중 오류: ' + err.message);

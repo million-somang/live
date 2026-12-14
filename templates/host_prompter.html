@@ -1448,7 +1448,7 @@
 
         // 배율 기본값 1.0 고정 (이전 로컬스토리지 잔여값 제거)
         document.documentElement.style.setProperty('--prompter-scale', 1);
-        try { localStorage.removeItem('host_prompter_scale'); } catch (e) {}
+        try { localStorage.removeItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('host_prompter_scale') : 'host_prompter_scale'); } catch (e) {}
 
         // 전체화면 토글
         function toggleHostFullscreen() {

@@ -14,7 +14,7 @@
             <button type="button" onclick="goGuestPurchaseNow()" class="ax-btn ax-btn-charcoal ax-btn-sm">
                 로그인 없이 비회원으로 바로 구매하기
             </button>
-            <a href="/checkout" id="guestCheckoutQuickLink" class="ax-btn ax-btn-primary ax-btn-sm" style="display:none;">
+            <a href="{{ mall_base_url }}/checkout" id="guestCheckoutQuickLink" class="ax-btn ax-btn-primary ax-btn-sm" style="display:none;">
                 장바구니 상품 비회원 결제하기
             </a>
         </div>
@@ -26,9 +26,9 @@
     </div>
     {% endif %}
 
-    <form method="POST" action="/auth/login">
+    <form method="POST" action="{{ mall_base_url }}/auth/login">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <input type="hidden" name="next" value="{{ next_url or '/' }}">
+        <input type="hidden" name="next" value="{{ next_url or (mall_base_url or '/') }}">
 
         <div class="ax-field">
             <label class="ax-label" for="loginEmail">이메일 주소</label>
@@ -48,11 +48,11 @@
     <div class="ax-auth-links-row">
         <div>
             비밀번호를 잊으셨나요?
-            <a href="/auth/forgot-password" id="linkForgotPassword" class="ax-auth-link-accent">비밀번호 찾기</a>
+            <a href="{{ mall_base_url }}/auth/forgot-password" id="linkForgotPassword" class="ax-auth-link-accent">비밀번호 찾기</a>
         </div>
         <div>
             아직 쇼핑몰 회원이 아니신가요?
-            <a href="/auth/register?next={{ next_url or '/' }}" class="ax-auth-link-accent">회원가입하기</a>
+            <a href="{{ mall_base_url }}/auth/register?next={{ next_url or (mall_base_url or '/') }}" class="ax-auth-link-accent">회원가입하기</a>
         </div>
     </div>
 </div>
@@ -65,18 +65,22 @@
     const __loginBootEl = document.getElementById('mallLoginBootstrap');
     const __LOGIN_NEXT_URL__ = __loginBootEl ? JSON.parse(__loginBootEl.dataset.nextUrl || '"/"') : '/';
     function goGuestPurchaseNow() {
-        let target = (__LOGIN_NEXT_URL__ && __LOGIN_NEXT_URL__ !== '/admin' && !__LOGIN_NEXT_URL__.startsWith('/auth/'))
-            ? __LOGIN_NEXT_URL__
+        const mallBase = window.__MALL_BASE_URL__ || '';
+        const normNext = (mallBase && __LOGIN_NEXT_URL__.startsWith(mallBase + '/'))
+            ? __LOGIN_NEXT_URL__.slice(mallBase.length)
+            : __LOGIN_NEXT_URL__;
+        let target = (normNext && normNext !== '/admin' && !normNext.startsWith('/auth/'))
+            ? normNext
             : '';
         try {
             const cart = typeof getMallCart === 'function' ? getMallCart() : [];
             if (Array.isArray(cart) && cart.length > 0) {
-                window.location.href = '/checkout';
+                window.location.href = window.__mallUrl('/checkout');
                 return;
             }
             if (target && target.startsWith('/product/')) {
                 const sep = target.includes('?') ? '&' : '?';
-                window.location.href = target + sep + 'instant_buy=1';
+                window.location.href = window.__mallUrl(target + sep + 'instant_buy=1');
                 return;
             }
             if (typeof openQuickGuestBuyAnyWhere === 'function') {
@@ -84,7 +88,7 @@
                 return;
             }
         } catch (e) {}
-        window.location.href = '/?instant_buy=1';
+        window.location.href = window.__mallUrl('/?instant_buy=1');
     }
 
     document.addEventListener('DOMContentLoaded', () => {
