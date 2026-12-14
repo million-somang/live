@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Live Bridge — 웹 OBS 스튜디오 · 독립 쇼핑몰 플랫폼</title>
+    <title>Live Bridge — 누구나 쉽게 시작하는 라이브 방송 &amp; 쇼핑몰</title>
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <link rel="stylesheet" href="/static/css/astryx_mall.css?v=20261214">
@@ -18,21 +18,21 @@
                     <span class="ax-logo-mark">LB</span>
                     <span>Live <span class="ax-brand-accent">Bridge</span></span>
                 </a>
-                <span class="ax-badge ax-badge-indigo ax-promo-brand-badge">플랫폼 허브</span>
+                <span class="ax-badge ax-badge-indigo ax-promo-brand-badge">라이브 쇼핑</span>
             </div>
 
             <nav class="ax-nav ax-promo-nav" aria-label="3대 서비스 영역">
-                <a href="#obs-guide" class="ax-nav-link active">① 홍보 홈페이지</a>
-                <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer" class="ax-nav-link">② 독립 쇼핑몰</a>
+                <a href="#obs-guide" class="ax-nav-link active">① 서비스 소개</a>
+                <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer" class="ax-nav-link">② 쇼핑몰 구경하기</a>
                 {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
                 <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-nav-link ax-nav-live">
                     <span class="ax-live-dot" aria-hidden="true"></span>
-                    <span>③ 웹 OBS 스튜디오</span>
+                    <span>③ 내 방송실</span>
                 </a>
                 {% elif studio_user %}
-                <a href="/auth/pending" class="ax-nav-link">③ 웹 OBS 스튜디오</a>
+                <a href="/auth/pending" class="ax-nav-link">③ 내 방송실</a>
                 {% else %}
-                <a href="/auth/register" class="ax-nav-link">③ 웹 OBS 스튜디오</a>
+                <a href="/auth/register" class="ax-nav-link">③ 내 방송실</a>
                 {% endif %}
             </nav>
 
@@ -46,29 +46,29 @@
                     <span class="ax-nav-user-name">{{ studio_user.display_name }} ({{ studio_user.status }})</span>
                 </span>
                     {% if studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
-                    <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-util-btn ax-util-btn-primary">내 OBS 스튜디오</a>
-                    <a href="/{{ studio_user.tenant_slug }}/mall" class="ax-util-btn ax-util-btn-indigo">내 분양 쇼핑몰</a>
+                    <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-util-btn ax-util-btn-primary">내 방송실</a>
+                    <a href="/{{ studio_user.tenant_slug }}/mall" class="ax-util-btn ax-util-btn-indigo">내 쇼핑몰</a>
                     {% else %}
                     <a href="/auth/pending" class="ax-util-btn ax-util-btn-primary">상태 확인</a>
                     {% endif %}
                     {% if studio_user.role == 'ADMIN' %}
-                    <a href="/admin" class="ax-util-btn">관리자 콘솔</a>
+                    <a href="/admin" class="ax-util-btn">관리자</a>
                     {% endif %}
                     <a href="/auth/logout" class="ax-util-btn ax-util-btn-muted">로그아웃</a>
                 {% else %}
                 <a href="/admin/login" class="ax-util-btn">관리자</a>
                 <a href="/auth/login" class="ax-util-btn">로그인</a>
-                <a href="/auth/register" class="ax-util-btn ax-util-btn-primary">분양 가입 신청</a>
+                <a href="/auth/register" class="ax-util-btn ax-util-btn-primary">가입 신청</a>
                 {% endif %}
             </div>
 
             <div class="ax-promo-mobile-actions">
                 {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
-                <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-util-btn ax-util-btn-primary">내 스튜디오</a>
+                <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-util-btn ax-util-btn-primary">내 방송실</a>
                 {% elif studio_user %}
                 <a href="/auth/pending" class="ax-util-btn ax-util-btn-primary">상태 확인</a>
                 {% else %}
-                <a href="/auth/register" class="ax-util-btn ax-util-btn-primary">분양 신청</a>
+                <a href="/auth/register" class="ax-util-btn ax-util-btn-primary">가입 신청</a>
                 {% endif %}
                 <button type="button" id="promoMobileMenuBtn" class="ax-promo-mobile-menu-btn" aria-expanded="false" aria-controls="promoMobileDrawer" aria-label="메뉴 열기">
                     <svg class="ax-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -97,13 +97,13 @@
 
                 <nav class="ax-promo-mobile-drawer-nav" aria-label="모바일 메뉴">
                     <a href="#obs-guide" class="ax-promo-mobile-drawer-link">
-                        <span>① 홍보 홈페이지 (서비스 안내)</span>
+                        <span>① 서비스 소개</span>
                         <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="m9 18 6-6-6-6" />
                         </svg>
                     </a>
                     <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer" class="ax-promo-mobile-drawer-link">
-                        <span>② 독립 쇼핑몰</span>
+                        <span>② 쇼핑몰 구경하기</span>
                         <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
                             <polyline points="15 3 21 3 21 9" />
@@ -112,23 +112,23 @@
                     </a>
                     {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
                     <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-promo-mobile-drawer-link is-primary">
-                        <span>③ 웹 OBS 스튜디오</span>
+                        <span>③ 내 방송실</span>
                         <span class="ax-badge ax-badge-neutral">입장</span>
                     </a>
                     <a href="/{{ studio_user.tenant_slug }}/mall" class="ax-promo-mobile-drawer-link is-charcoal">
-                        <span>내 분양 쇼핑몰</span>
+                        <span>내 쇼핑몰</span>
                         <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="m9 18 6-6-6-6" />
                         </svg>
                     </a>
                     {% elif studio_user %}
                     <a href="/auth/pending" class="ax-promo-mobile-drawer-link is-primary">
-                        <span>③ 웹 OBS 스튜디오 · 상태 확인</span>
+                        <span>③ 내 방송실 · 상태 확인</span>
                         <span class="ax-badge ax-badge-neutral">{{ studio_user.status }}</span>
                     </a>
                     {% else %}
                     <a href="/auth/register" class="ax-promo-mobile-drawer-link is-primary">
-                        <span>③ 웹 OBS 스튜디오 · 분양 신청</span>
+                        <span>③ 내 방송실 · 가입 신청</span>
                         <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="m9 18 6-6-6-6" />
                         </svg>
@@ -140,7 +140,7 @@
                     {% if studio_user %}
                         {% if studio_user.role == 'ADMIN' %}
                         <a href="/admin" class="ax-promo-mobile-drawer-link">
-                            <span>관리자 콘솔 (/admin)</span>
+                            <span>관리자 페이지</span>
                             <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <path d="m9 18 6-6-6-6" />
                             </svg>
@@ -162,7 +162,7 @@
                         </svg>
                     </a>
                     <a href="/admin/login" class="ax-promo-mobile-drawer-link">
-                        <span>관리자 로그인 (/admin)</span>
+                        <span>관리자 로그인</span>
                         <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="m9 18 6-6-6-6" />
                         </svg>
@@ -178,88 +178,87 @@
             <section class="ax-card ax-promo-hero" aria-label="플랫폼 소개">
                 <div class="ax-promo-hero-grid">
                     <div class="ax-promo-hero-copy">
-                        <span class="ax-badge-eyebrow">AI LIVE COMMERCE · WEB OBS STUDIO</span>
+                        <span class="ax-badge-eyebrow">쉬운 라이브 쇼핑 시작하기</span>
                         <h1 class="ax-promo-hero-title">
-                            웹 브라우저 하나로 시작하는<br>
-                            3사 동시 라이브 송출과 쇼핑몰 연동
+                            스마트폰과 컴퓨터만 있으면 끝!<br>
+                            방송하면서 바로 물건까지 팔아보세요
                         </h1>
                         <p class="ax-promo-hero-lead">
-                            Live Bridge는 공개 서비스 안내, 승인 기반의 독립 웹 OBS 스튜디오,
-                            그리고 비회원 즉시 결제를 지원하는 독립 쇼핑몰을 안전하게 분리·연결한
-                            통합 라이브 커머스 플랫폼입니다.
+                            복잡한 기계나 어려운 프로그램 없이, 인터넷 창만 열면 유튜브·틱톡·인스타그램에 한 번에 방송할 수 있어요.
+                            방송을 보던 손님이 바로 살 수 있는 나만의 쇼핑몰도 함께 만들어 드립니다.
                         </p>
                         <div class="ax-promo-hero-actions">
                             {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
-                            <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-btn ax-btn-primary ax-btn-lg">내 OBS 스튜디오 열기</a>
+                            <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-btn ax-btn-primary ax-btn-lg">내 방송실 열기</a>
                             {% elif studio_user %}
                             <a href="/auth/pending" class="ax-btn ax-btn-primary ax-btn-lg">가입 · 운영 상태 확인</a>
                             {% else %}
-                            <a href="/auth/register" class="ax-btn ax-btn-primary ax-btn-lg">분양 가입 신청하기</a>
+                            <a href="/auth/register" class="ax-btn ax-btn-primary ax-btn-lg">내 방송실 신청하기</a>
                             {% endif %}
-                            <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer" class="ax-btn ax-btn-outline-charcoal ax-btn-lg">본사 공식 쇼핑몰 보기</a>
-                            <a href="#obs-guide" class="ax-btn ax-btn-secondary ax-btn-lg">동작 방식 보기</a>
+                            <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer" class="ax-btn ax-btn-outline-charcoal ax-btn-lg">쇼핑몰 구경하기</a>
+                            <a href="#obs-guide" class="ax-btn ax-btn-secondary ax-btn-lg">어떻게 쓰나요?</a>
                         </div>
                         <div class="ax-promo-hero-highlights">
                             <span class="ax-promo-hero-highlight-item">
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>유튜브 · 틱톡 · 인스타 동시 송출</span>
+                                <span>유튜브 · 틱톡 · 인스타 한 번에 방송</span>
                             </span>
                             <span class="ax-promo-hero-highlight-item">
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>테넌트별 DB · 인증 완전 격리</span>
+                                <span>내 가게와 손님 정보는 안전하게 따로 보관</span>
                             </span>
                             <span class="ax-promo-hero-highlight-item">
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>회원 · 비회원 실시간 라이브 구매</span>
+                                <span>손님이 회원가입 없이도 방송 보며 바로 구매</span>
                             </span>
                         </div>
                     </div>
 
-                    <aside class="ax-surface-muted ax-promo-spec-card" aria-label="플랫폼 핵심 기술 사양">
+                    <aside class="ax-surface-muted ax-promo-spec-card" aria-label="한눈에 보는 Live Bridge">
                         <div class="ax-promo-spec-head">
-                            <span class="ax-promo-spec-title">플랫폼 운영 아키텍처 요약</span>
+                            <span class="ax-promo-spec-title">한눈에 보는 Live Bridge</span>
                             <div class="ax-promo-spec-chips">
-                                <span class="ax-badge ax-badge-indigo">2-DOMAIN ISOLATION</span>
-                                <span class="ax-badge ax-badge-success">실시간 동기화</span>
+                                <span class="ax-badge ax-badge-indigo">장비 걱정 끝</span>
+                                <span class="ax-badge ax-badge-success">자동 연결</span>
                             </div>
                         </div>
                         <div class="ax-promo-spec-list">
                             <div class="ax-promo-spec-row">
-                                <span class="ax-promo-spec-label">동시 송출 규격</span>
-                                <span class="ax-promo-spec-value ax-num">720×1280 · 30fps · 48kHz</span>
+                                <span class="ax-promo-spec-label">어디로 방송되나요?</span>
+                                <span class="ax-promo-spec-value">유튜브 · 틱톡 · 인스타그램 동시 방송</span>
                             </div>
                             <div class="ax-promo-spec-row">
-                                <span class="ax-promo-spec-label">연동 송출 채널</span>
-                                <span class="ax-promo-spec-value">YouTube · TikTok · Instagram</span>
+                                <span class="ax-promo-spec-label">무엇이 필요한가요?</span>
+                                <span class="ax-promo-spec-value">인터넷이 되는 컴퓨터 + 스마트폰</span>
                             </div>
                             <div class="ax-promo-spec-row">
-                                <span class="ax-promo-spec-label">무선 듀얼 카메라</span>
-                                <span class="ax-promo-spec-value">CAM 1 · CAM 2 (<span class="ax-code-chip">cam_token</span>)</span>
+                                <span class="ax-promo-spec-label">카메라는 몇 대까지?</span>
+                                <span class="ax-promo-spec-value">스마트폰 2대로 선 없이 연결</span>
                             </div>
                             <div class="ax-promo-spec-row">
-                                <span class="ax-promo-spec-label">테넌트 전용 경로</span>
-                                <span class="ax-promo-spec-value"><span class="ax-code-chip">/&lt;slug&gt;/obs</span> · <span class="ax-code-chip">/&lt;slug&gt;/mall</span></span>
+                                <span class="ax-promo-spec-label">내 가게 주소</span>
+                                <span class="ax-promo-spec-value">나만의 방송실 + 나만의 쇼핑몰 제공</span>
                             </div>
                         </div>
                         <p class="ax-promo-spec-foot">
-                            도메인 1(홍보 · OBS 관제)과 도메인 2(독립 쇼핑몰)를 분리하여 방송자 계정 보안과 구매자 트래픽 안정성을 동시에 확보합니다.
+                            어려운 설치 없이 인터넷만 있으면 누구나 내 가게 방송과 쇼핑몰을 한 번에 운영할 수 있어요.
                         </p>
                     </aside>
                 </div>
             </section>
 
-            <section class="ax-promo-section" aria-label="플랫폼 3대 구성 영역">
+            <section class="ax-promo-section" aria-label="3가지 핵심 공간">
                 <div class="ax-promo-section-head">
-                    <span class="ax-badge-eyebrow">PLATFORM ARCHITECTURE</span>
-                    <h2 class="ax-promo-section-title">Live Bridge 3대 분리 아키텍처</h2>
+                    <span class="ax-badge-eyebrow">3가지 핵심 공간</span>
+                    <h2 class="ax-promo-section-title">Live Bridge는 3가지로 이루어져 있어요</h2>
                     <p class="ax-promo-section-sub">
-                        방문자 안내, 일반·라이브 커머스 결제, 승인된 방송자 전용 스튜디오를 목적에 맞게 독립 운영합니다.
+                        소개 페이지, 손님이 물건 사는 쇼핑몰, 사장님 전용 방송실이 알기 쉽게 나뉘어 있어요.
                     </p>
                 </div>
 
@@ -267,62 +266,61 @@
                     <article class="ax-kpi-card ax-promo-zone-card is-zone-indigo">
                         <div class="ax-promo-zone-top">
                             <div class="ax-promo-zone-badge-row">
-                                <span class="ax-badge ax-badge-indigo">ZONE 01 · 도메인 1 전체 공개</span>
+                                <span class="ax-badge ax-badge-indigo">누구나 볼 수 있어요</span>
                             </div>
-                            <h3 class="ax-promo-zone-title">① 홍보 홈페이지 (서비스 안내)</h3>
+                            <h3 class="ax-promo-zone-title">① 지금 보고 계신 소개 페이지</h3>
                             <p class="ax-promo-zone-desc">
-                                방문자 누구나 로그인 없이 웹 OBS 스튜디오의 실시간 합성, AI 자동 주문·CS 엔진,
-                                무선 카메라 연결 방식과 도입 절차를 상세히 열람할 수 있습니다.
+                                로그인하지 않아도 Live Bridge가 어떤 서비스인지, 스마트폰으로 어떻게 방송하고 물건을 파는지 쉽게 살펴볼 수 있어요.
                             </p>
                             <ul class="ax-promo-zone-list">
                                 <li class="ax-promo-zone-list-item">
                                     <svg class="ax-icon-sm ax-promo-zone-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <polyline points="20 6 9 17 4 12" />
                                     </svg>
-                                    <span>비회원 · 전체 방문자 즉시 열람 가능</span>
+                                    <span>누구나 로그인 없이 바로 구경 가능</span>
                                 </li>
                                 <li class="ax-promo-zone-list-item">
                                     <svg class="ax-icon-sm ax-promo-zone-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <polyline points="20 6 9 17 4 12" />
                                     </svg>
-                                    <span>OBS 기능 명세, 송출 아키텍처 및 분양 가입 진입점 제공</span>
+                                    <span>사용 방법과 가입 신청 안내</span>
                                 </li>
                             </ul>
                         </div>
                         <div class="ax-promo-zone-footer">
-                            <a href="#obs-guide" class="ax-btn ax-btn-secondary ax-btn-block">OBS 상세 설명 보기</a>
+                            <a href="#obs-guide" class="ax-btn ax-btn-secondary ax-btn-block">사용 방법 자세히 보기</a>
                         </div>
                     </article>
 
                     <article class="ax-kpi-card ax-promo-zone-card is-zone-charcoal">
                         <div class="ax-promo-zone-top">
                             <div class="ax-promo-zone-badge-row">
-                                <span class="ax-badge ax-badge-charcoal">ZONE 02 · 독립 커머스 도메인</span>
+                                <span class="ax-badge ax-badge-charcoal">손님이 물건 사는 곳</span>
                             </div>
-                            <h3 class="ax-promo-zone-title">② 독립 쇼핑몰 &amp; 라이브커머스</h3>
+                            <h3 class="ax-promo-zone-title">② 바로 구매할 수 있는 쇼핑몰</h3>
                             <p class="ax-promo-zone-desc">
-                                별도 도메인(<span class="ax-code-chip ax-promo-url-chip">{{ mall_public_url }}</span>)으로 분리 운영되는 공식 커머스 스토어입니다.
-                                일반 쇼핑몰 전 상품과 라이브커머스 전용관(<span class="ax-code-chip">/live</span>) 모두 회원·비회원 즉시 결제를 지원합니다.
+                                손님이 방송을 보면서 마음에 드는 물건을 바로 살 수 있는 쇼핑몰이에요.
+                                회원가입을 안 해도 이름과 주소만 적으면 바로 주문할 수 있어요.
                             </p>
                             <ul class="ax-promo-zone-list">
                                 <li class="ax-promo-zone-list-item">
                                     <svg class="ax-icon-sm ax-promo-zone-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <polyline points="20 6 9 17 4 12" />
                                     </svg>
-                                    <span>일반 스토어 전 상품: 장바구니 · 바로구매 비회원 즉시 지원</span>
+                                    <span>일반 상품도 회원가입 없이 장바구니·바로구매</span>
                                 </li>
                                 <li class="ax-promo-zone-list-item">
                                     <svg class="ax-icon-sm ax-promo-zone-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <polyline points="20 6 9 17 4 12" />
                                     </svg>
-                                    <span>라이브커머스(<span class="ax-code-chip">/live</span>): 실시간 특가 구매 및 간편 주문조회</span>
+                                    <span>라이브 방송 중에는 특별 할인가로 바로 주문</span>
                                 </li>
                             </ul>
                         </div>
                         <div class="ax-promo-zone-footer">
                             <div class="ax-promo-card-actions">
-                                <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer" class="ax-btn ax-btn-outline-charcoal">본사 쇼핑몰 홈</a>
-                                <a href="{{ mall_public_url }}/live" target="_blank" rel="noopener noreferrer" class="ax-btn ax-btn-primary">본사 라이브관</a>
+                                <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer" class="ax-btn ax-btn-outline-charcoal">쇼핑몰 구경하기</a>
+                                <a href="{{ mall_public_url }}/live" target="_blank" rel="noopener noreferrer" class="ax-btn ax-btn-primary">라이브 특가관 보기</a>
                             </div>
                         </div>
                     </article>
@@ -330,58 +328,56 @@
                     <article class="ax-kpi-card ax-promo-zone-card is-zone-success">
                         <div class="ax-promo-zone-top">
                             <div class="ax-promo-zone-badge-row">
-                                <span class="ax-badge ax-badge-success">ZONE 03 · 회원별 독립 분양 공간</span>
+                                <span class="ax-badge ax-badge-success">사장님 전용 공간</span>
                             </div>
-                            <h3 class="ax-promo-zone-title">③ 웹 OBS 스튜디오 &amp; 전용 분양 쇼핑몰</h3>
+                            <h3 class="ax-promo-zone-title">③ 나만의 방송실 &amp; 전용 쇼핑몰</h3>
                             <p class="ax-promo-zone-desc">
-                                분양 가입 신청 후 관리자 승인 또는 초대코드 인증을 완료하면
-                                고유 URL(<span class="ax-code-chip">/&lt;tenant_slug&gt;/obs</span>, <span class="ax-code-chip">/&lt;tenant_slug&gt;/mall</span>) 기반의
-                                독립 스튜디오와 전용 쇼핑몰이 자동 개설됩니다.
+                                가입 신청 후 승인이 끝나면, 다른 사람과 섞이지 않는 나만의 방송실과 전용 쇼핑몰이 자동으로 만들어져요.
                             </p>
                             <ul class="ax-promo-zone-list">
                                 <li class="ax-promo-zone-list-item">
                                     <svg class="ax-icon-sm ax-promo-zone-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <polyline points="20 6 9 17 4 12" />
                                     </svg>
-                                    <span>접근 권한: 분양 가입 신청 + 관리자 승인 완료 계정 전용</span>
+                                    <span>승인된 사장님만 들어갈 수 있는 안전한 공간</span>
                                 </li>
                                 <li class="ax-promo-zone-list-item">
                                     <svg class="ax-icon-sm ax-promo-zone-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <polyline points="20 6 9 17 4 12" />
                                     </svg>
-                                    <span>보안 정책: 테넌트 DB 완전 격리 · CSRF 방어 · 서명 토큰 적용</span>
+                                    <span>내 상품·주문·고객 정보가 다른 가게와 완전히 분리</span>
                                 </li>
                             </ul>
                         </div>
                         <div class="ax-promo-zone-footer">
                             {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
                             <div class="ax-promo-card-actions">
-                                <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-btn ax-btn-primary">내 OBS 스튜디오</a>
-                                <a href="/{{ studio_user.tenant_slug }}/mall" class="ax-btn ax-btn-charcoal">내 분양 쇼핑몰</a>
+                                <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-btn ax-btn-primary">내 방송실</a>
+                                <a href="/{{ studio_user.tenant_slug }}/mall" class="ax-btn ax-btn-charcoal">내 쇼핑몰</a>
                             </div>
                             {% elif studio_user %}
                                 {% if studio_user.status == 'PENDING' %}
                                 <div class="ax-callout-indigo ax-promo-status-callout">
-                                    현재 가입 승인 대기 중(PENDING)입니다. 관리자 승인 완료 후 전용 OBS 스튜디오와 분양 쇼핑몰이 열립니다.
+                                    지금 가입 승인을 기다리고 있어요. 승인이 끝나면 나만의 방송실과 쇼핑몰이 열립니다.
                                 </div>
                                 {% elif studio_user.status == 'REJECTED' %}
                                 <div class="ax-callout-danger ax-promo-status-callout">
-                                    가입 신청이 반려(REJECTED)되었습니다. 상세 사유를 확인해 주세요.
+                                    가입 신청이 아쉽게 거절되었어요. 자세한 이유를 확인해 주세요.
                                 </div>
                                 {% elif studio_user.status == 'SUSPENDED' %}
                                 <div class="ax-callout-danger ax-promo-status-callout">
-                                    현재 계정이 일시 정지(SUSPENDED) 상태입니다. 상세 안내를 확인해 주세요.
+                                    현재 계정이 잠시 멈춰 있어요. 자세한 안내를 확인해 주세요.
                                 </div>
                                 {% else %}
                                 <div class="ax-callout-danger ax-promo-status-callout">
-                                    현재 계정 상태({{ studio_user.status }})를 확인해 주세요.
+                                    현재 내 계정 상태를 확인해 주세요.
                                 </div>
                                 {% endif %}
-                            <a href="/auth/pending" class="ax-btn ax-btn-primary ax-btn-block">가입 · 운영 상태 확인 (/auth/pending)</a>
+                            <a href="/auth/pending" class="ax-btn ax-btn-primary ax-btn-block">가입 · 운영 상태 확인</a>
                             {% else %}
                             <div class="ax-promo-card-actions">
                                 <a href="/auth/login" class="ax-btn ax-btn-secondary">로그인</a>
-                                <a href="/auth/register" class="ax-btn ax-btn-primary">분양 가입 신청</a>
+                                <a href="/auth/register" class="ax-btn ax-btn-primary">가입 신청</a>
                             </div>
                             {% endif %}
                         </div>
@@ -389,37 +385,37 @@
                 </div>
             </section>
 
-            <section id="obs-guide" class="ax-promo-section" aria-label="웹 OBS 스튜디오 핵심 기능">
+            <section id="obs-guide" class="ax-promo-section" aria-label="핵심 기능 안내">
                 <div class="ax-promo-section-head">
-                    <span class="ax-badge-eyebrow">CORE CAPABILITIES</span>
-                    <h2 class="ax-promo-section-title">웹 OBS 스튜디오는 어떻게 동작하나요?</h2>
+                    <span class="ax-badge-eyebrow">주요 기능</span>
+                    <h2 class="ax-promo-section-title">어떤 기능이 있나요? 눌러서 살펴보세요</h2>
                     <p class="ax-promo-section-sub">
-                        별도의 복잡한 방송 장비 없이 웹 브라우저와 스마트폰만으로 프로급 라이브 커머스를 진행할 수 있습니다.
-                        아래 기능 탭 또는 카드를 선택해 세부 동작 방식을 확인하세요.
+                        어려운 방송 장비가 없어도 컴퓨터와 스마트폰만으로 멋진 라이브 방송을 할 수 있어요.
+                        아래 버튼이나 카드를 눌러 자세한 설명을 확인해 보세요.
                     </p>
                 </div>
 
                 <div class="ax-promo-explorer">
-                    <div class="ax-segmented-bar ax-promo-explorer-bar" role="tablist" aria-label="웹 OBS 스튜디오 핵심 기능 선택">
-                        <button type="button" id="promoFeatureTab0" class="ax-tab-btn active" role="tab" aria-selected="true" aria-controls="promoFeaturePanel0" data-feature-tab="0">1. 3사 동시 송출</button>
-                        <button type="button" id="promoFeatureTab1" class="ax-tab-btn" role="tab" aria-selected="false" aria-controls="promoFeaturePanel1" data-feature-tab="1">2. 무선 듀얼 카메라</button>
-                        <button type="button" id="promoFeatureTab2" class="ax-tab-btn" role="tab" aria-selected="false" aria-controls="promoFeaturePanel2" data-feature-tab="2">3. AI 주문·자동 CS</button>
-                        <button type="button" id="promoFeatureTab3" class="ax-tab-btn" role="tab" aria-selected="false" aria-controls="promoFeaturePanel3" data-feature-tab="3">4. 실시간 상품 Pin</button>
+                    <div class="ax-segmented-bar ax-promo-explorer-bar" role="tablist" aria-label="주요 기능 선택">
+                        <button type="button" id="promoFeatureTab0" class="ax-tab-btn active" role="tab" aria-selected="true" aria-controls="promoFeaturePanel0" data-feature-tab="0">1. 3곳에 한 번에 방송</button>
+                        <button type="button" id="promoFeatureTab1" class="ax-tab-btn" role="tab" aria-selected="false" aria-controls="promoFeaturePanel1" data-feature-tab="1">2. 스마트폰 2대 무선 촬영</button>
+                        <button type="button" id="promoFeatureTab2" class="ax-tab-btn" role="tab" aria-selected="false" aria-controls="promoFeaturePanel2" data-feature-tab="2">3. 댓글 주문·AI 답변</button>
+                        <button type="button" id="promoFeatureTab3" class="ax-tab-btn" role="tab" aria-selected="false" aria-controls="promoFeaturePanel3" data-feature-tab="3">4. 방송 상품 바로 구매</button>
                     </div>
 
                     <div id="promoFeaturePanel0" class="ax-card ax-card-pad ax-promo-feature-stage" role="tabpanel" aria-labelledby="promoFeatureTab0" data-feature-panel="0">
                         <div class="ax-promo-stage-head">
                             <div class="ax-promo-stage-title-group">
-                                <h3 class="ax-promo-stage-title">1. 유튜브 · 틱톡 · 인스타 3사 동시 송출</h3>
+                                <h3 class="ax-promo-stage-title">1. 유튜브 · 틱톡 · 인스타 3곳에 한 번에 방송</h3>
                                 <p class="ax-promo-stage-desc">
-                                    720×1280 세로형 HD 규격(30fps)으로 합성된 방송 화면과 48kHz 고음질 오디오를
-                                    FFmpeg 하드웨어 가속 파이프라인을 통해 유튜브, 틱톡, 인스타그램 RTMP 서버로 동시에 송출합니다.
+                                    유튜브, 틱톡, 인스타그램에 따로따로 방송을 켤 필요가 없어요.
+                                    여기서 버튼 한 번만 누르면 3곳에 세로 화면으로 깨끗하게 동시에 방송돼요.
                                 </p>
                             </div>
                             <div class="ax-promo-stage-chips">
-                                <span class="ax-code-chip ax-num">720×1280 · 30fps</span>
-                                <span class="ax-code-chip ax-num">48kHz Stereo</span>
-                                <span class="ax-badge ax-badge-indigo">FFmpeg Multi-RTMP</span>
+                                <span class="ax-code-chip">세로 화면 자동 맞춤</span>
+                                <span class="ax-code-chip">깨끗한 목소리</span>
+                                <span class="ax-badge ax-badge-indigo">유튜브·틱톡·인스타</span>
                             </div>
                         </div>
                         <div class="ax-promo-stage-points">
@@ -427,19 +423,19 @@
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>세로형 9:16 모바일 최적화 캔버스 합성 및 실시간 오버레이 반영</span>
+                                <span>스마트폰으로 보기 딱 좋은 세로 화면으로 자동 정리</span>
                             </div>
                             <div class="ax-promo-stage-point">
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>채널별 스트림 키 암호화 보관 및 테넌트 단위 독립 송출 프로세스</span>
+                                <span>방송 비밀번호는 안전하게 보관하고 내 가게만 따로 방송</span>
                             </div>
                             <div class="ax-promo-stage-point">
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>송출 중단·지연 감지 및 브라우저 스튜디오 내 즉시 상태 관제</span>
+                                <span>방송이 끊기지 않고 잘 나가는지 화면에서 바로 확인</span>
                             </div>
                         </div>
                     </div>
@@ -447,16 +443,16 @@
                     <div id="promoFeaturePanel1" class="ax-card ax-card-pad ax-promo-feature-stage ax-is-hidden" role="tabpanel" aria-labelledby="promoFeatureTab1" data-feature-panel="1">
                         <div class="ax-promo-stage-head">
                             <div class="ax-promo-stage-title-group">
-                                <h3 class="ax-promo-stage-title">2. 스마트폰 무선 듀얼 카메라 (CAM 1 · CAM 2)</h3>
+                                <h3 class="ax-promo-stage-title">2. 스마트폰 2대로 선 없이 촬영하기</h3>
                                 <p class="ax-promo-stage-desc">
-                                    QR 코드 스캔 한 번으로 스마트폰을 무선 WebRTC/VDO.Ninja 카메라로 연결합니다.
-                                    전면·후면 카메라 스위칭과 48kHz 오디오 싱크, 보안 페어링 토큰(<span class="ax-code-chip">cam_token</span>)으로 외부 침입을 차단합니다.
+                                    비싼 카메라나 복잡한 선이 필요 없어요. 스마트폰으로 화면의 QR 코드만 찍으면 바로 카메라가 연결되고,
+                                    2대로 전체 모습과 상품 확대 모습을 버튼 하나로 바꿀 수 있어요.
                                 </p>
                             </div>
                             <div class="ax-promo-stage-chips">
-                                <span class="ax-code-chip">CAM 1 · CAM 2</span>
-                                <span class="ax-code-chip">cam_token</span>
-                                <span class="ax-badge ax-badge-indigo">QR 무선 페어링</span>
+                                <span class="ax-code-chip">스마트폰 2대 연결</span>
+                                <span class="ax-code-chip">선 없이 간편하게</span>
+                                <span class="ax-badge ax-badge-indigo">QR 코드로 3초 연결</span>
                             </div>
                         </div>
                         <div class="ax-promo-stage-points">
@@ -464,19 +460,19 @@
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>캡처보드·유선 케이블 없이 스마트폰 2대를 동시에 무선 입력 소스로 활용</span>
+                                <span>복잡한 선이나 비싼 장비 없이 내 스마트폰 그대로 사용</span>
                             </div>
                             <div class="ax-promo-stage-point">
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>테넌트별 서명 검증 토큰으로 미승인 기기의 카메라 스트림 접속 차단</span>
+                                <span>허락된 내 스마트폰만 연결되어 다른 사람이 들어올 수 없음</span>
                             </div>
                             <div class="ax-promo-stage-point">
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>메인 화각(CAM 1)과 디테일 클로즈업(CAM 2) 원클릭 씬 전환</span>
+                                <span>전체 화면(1번 폰)과 상품 가까이 보기(2번 폰)를 클릭 한 번에 전환</span>
                             </div>
                         </div>
                     </div>
@@ -484,16 +480,16 @@
                     <div id="promoFeaturePanel2" class="ax-card ax-card-pad ax-promo-feature-stage ax-is-hidden" role="tabpanel" aria-labelledby="promoFeatureTab2" data-feature-panel="2">
                         <div class="ax-promo-stage-head">
                             <div class="ax-promo-stage-title-group">
-                                <h3 class="ax-promo-stage-title">3. AI 실시간 댓글 주문 인식 &amp; 자동 CS</h3>
+                                <h3 class="ax-promo-stage-title">3. 댓글 주문·질문을 AI가 자동으로 정리</h3>
                                 <p class="ax-promo-stage-desc">
-                                    시청자가 채팅창에 남긴 구매 의사("1번 블랙 L 2개요")와 배송·사이즈 질문을 AI가 즉시 분류하여
-                                    실시간 주문 원장 등록, 옵션별 재고 차감, OBS 화면 하단 자막 응답을 자동으로 수행합니다.
+                                    방송 중 손님이 채팅창에 &ldquo;1번 검정 L 2개요&rdquo;라고 쓰면 AI가 알아서 주문서를 만들고 남은 수량도 줄여줘요.
+                                    배송이나 사이즈 질문에도 화면 자막으로 바로 답해줘요.
                                 </p>
                             </div>
                             <div class="ax-promo-stage-chips">
-                                <span class="ax-code-chip">/&lt;slug&gt;/obs/webhook</span>
-                                <span class="ax-badge ax-badge-success">자동 재고 차감</span>
-                                <span class="ax-badge ax-badge-indigo">AI 자막 CS</span>
+                                <span class="ax-code-chip">댓글 자동 주문</span>
+                                <span class="ax-badge ax-badge-success">남은 수량 자동 계산</span>
+                                <span class="ax-badge ax-badge-indigo">AI 자막 답변</span>
                             </div>
                         </div>
                         <div class="ax-promo-stage-points">
@@ -501,19 +497,19 @@
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>상품 번호 · 색상 · 사이즈 · 수량 자연어 파싱 및 주문 원장 즉시 기록</span>
+                                <span>&ldquo;1번 블랙 2개요&rdquo; 같은 채팅을 읽고 자동으로 주문 정리</span>
                             </div>
                             <div class="ax-promo-stage-point">
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>배송비·교환·사이즈 문의에 대한 실시간 OBS 오버레이 자막 답변 송출</span>
+                                <span>배송비·사이즈처럼 자주 나오는 질문은 화면 자막으로 자동 안내</span>
                             </div>
                             <div class="ax-promo-stage-point">
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>쇼호스트 프롬프터로 주요 질문·품절 임박 알림을 실시간 전달</span>
+                                <span>진행자 화면에 중요 질문과 품절 임박 알림을 바로 표시</span>
                             </div>
                         </div>
                     </div>
@@ -521,16 +517,15 @@
                     <div id="promoFeaturePanel3" class="ax-card ax-card-pad ax-promo-feature-stage ax-is-hidden" role="tabpanel" aria-labelledby="promoFeatureTab3" data-feature-panel="3">
                         <div class="ax-promo-stage-head">
                             <div class="ax-promo-stage-title-group">
-                                <h3 class="ax-promo-stage-title">4. 독립 쇼핑몰 실시간 상품 Pin 동기화</h3>
+                                <h3 class="ax-promo-stage-title">4. 방송에서 소개한 상품, 쇼핑몰에 바로 띄우기</h3>
                                 <p class="ax-promo-stage-desc">
-                                    OBS 스튜디오에서 방송 중인 상품을 선택(Pin)하면 별도 도메인의 쇼핑몰 라이브관(<span class="ax-code-chip">/live</span>) 화면이
-                                    새로고침 없이 즉시 해당 상품 상세·옵션 구매창으로 전환되며, 영상은 유튜브 CDN으로 서빙되어 서버 트래픽 부담이 없습니다.
+                                    방송에서 지금 소개하는 상품을 누르면, 손님이 보고 있는 쇼핑몰 화면에도 새로고침 없이 그 상품이 바로 떠서 곧바로 결제할 수 있어요.
                                 </p>
                             </div>
                             <div class="ax-promo-stage-chips">
-                                <span class="ax-code-chip">/live</span>
-                                <span class="ax-badge ax-badge-success">무새로고침 Pin 전환</span>
-                                <span class="ax-badge ax-badge-indigo">YouTube CDN 서빙</span>
+                                <span class="ax-code-chip">클릭 한 번에 상품 변경</span>
+                                <span class="ax-badge ax-badge-success">새로고침 없이 바로 구매</span>
+                                <span class="ax-badge ax-badge-indigo">시청자 많아도 끊김 없음</span>
                             </div>
                         </div>
                         <div class="ax-promo-stage-points">
@@ -538,19 +533,19 @@
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>OBS 상품 Pin 시 <span class="ax-code-chip">/live</span> 구매자와 방송 화면 배너가 즉시 동기화</span>
+                                <span>방송에서 상품을 바꾸면 쇼핑몰 화면도 똑같이 바로 바뀜</span>
                             </div>
                             <div class="ax-promo-stage-point">
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>일반 스토어 판매가와 라이브 전용관 특가(<span class="ax-code-chip">live_price</span>) 명확 분리</span>
+                                <span>평소 가격과 방송 중 특별 할인가를 따로 설정 가능</span>
                             </div>
                             <div class="ax-promo-stage-point">
                                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                     <polyline points="20 6 9 17 4 12" />
                                 </svg>
-                                <span>동시 접속자가 증가해도 서버 영상 스트림 대역폭 비용 0원 구조</span>
+                                <span>시청자가 아무리 많이 몰려도 영상이 끊기지 않고 추가 요금 걱정 없음</span>
                             </div>
                         </div>
                     </div>
@@ -566,8 +561,8 @@
                                     <path d="M19.1 4.9C23 8.8 23 15.1 19.1 19" />
                                 </svg>
                             </span>
-                            <span class="ax-promo-feature-title">1. 유튜브 · 틱톡 · 인스타 3사 동시 송출</span>
-                            <span class="ax-promo-feature-desc">720×1280 세로 HD 30fps와 48kHz 오디오를 FFmpeg RTMP로 동시 송출합니다.</span>
+                            <span class="ax-promo-feature-title">1. 유튜브 · 틱톡 · 인스타 한 번에 방송</span>
+                            <span class="ax-promo-feature-desc">버튼 한 번만 누르면 3곳에 세로 화면으로 깨끗하게 동시에 방송돼요.</span>
                         </button>
 
                         <button type="button" class="ax-kpi-card ax-promo-feature-card" data-feature-card="1" aria-pressed="false">
@@ -577,8 +572,8 @@
                                     <path d="M12 18h.01" />
                                 </svg>
                             </span>
-                            <span class="ax-promo-feature-title">2. 스마트폰 무선 듀얼 카메라 (CAM 1 · CAM 2)</span>
-                            <span class="ax-promo-feature-desc">QR 스캔과 서명된 cam_token으로 스마트폰 2대를 무선 스튜디오 소스로 연결합니다.</span>
+                            <span class="ax-promo-feature-title">2. 스마트폰 2대로 선 없이 촬영</span>
+                            <span class="ax-promo-feature-desc">QR 코드만 찍으면 스마트폰 2대를 무선 카메라로 바로 연결해 촬영할 수 있어요.</span>
                         </button>
 
                         <button type="button" class="ax-kpi-card ax-promo-feature-card" data-feature-card="2" aria-pressed="false">
@@ -590,8 +585,8 @@
                                     <path d="M16 10h.01" />
                                 </svg>
                             </span>
-                            <span class="ax-promo-feature-title">3. AI 실시간 댓글 주문 인식 &amp; 자동 CS</span>
-                            <span class="ax-promo-feature-desc">채팅 주문을 즉시 파싱해 옵션별 재고를 차감하고 OBS 하단 자막 응답을 송출합니다.</span>
+                            <span class="ax-promo-feature-title">3. 댓글 주문·질문 AI 자동 정리</span>
+                            <span class="ax-promo-feature-desc">손님 채팅을 AI가 읽고 주문을 정리해 주며, 자주 묻는 질문엔 자막으로 바로 답해요.</span>
                         </button>
 
                         <button type="button" class="ax-kpi-card ax-promo-feature-card" data-feature-card="3" aria-pressed="false">
@@ -601,52 +596,52 @@
                                     <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" />
                                 </svg>
                             </span>
-                            <span class="ax-promo-feature-title">4. 독립 쇼핑몰 실시간 상품 Pin 동기화</span>
-                            <span class="ax-promo-feature-desc">/live 전용관 상품이 새로고침 없이 전환되며 유튜브 CDN으로 서버 부하를 차단합니다.</span>
+                            <span class="ax-promo-feature-title">4. 방송 상품 쇼핑몰에 바로 띄우기</span>
+                            <span class="ax-promo-feature-desc">방송에서 상품을 누르면 손님 쇼핑몰 화면도 바로 바뀌어 곧바로 살 수 있어요.</span>
                         </button>
                     </div>
                 </div>
             </section>
 
-            <section class="ax-card ax-card-pad ax-promo-workflow" aria-label="방송 시작 4단계 프로세스">
+            <section class="ax-card ax-card-pad ax-promo-workflow" aria-label="방송 시작 4단계">
                 <div class="ax-promo-section-head">
-                    <span class="ax-badge-eyebrow">WORKFLOW</span>
-                    <h2 class="ax-promo-section-title">Live Bridge 방송 시작 4단계 프로세스</h2>
+                    <span class="ax-badge-eyebrow">시작 방법</span>
+                    <h2 class="ax-promo-section-title">딱 4단계면 바로 방송을 시작할 수 있어요</h2>
                     <p class="ax-promo-section-sub">
-                        보안 승인을 거친 방송자 계정은 아래 4단계로 즉시 라이브 커머스를 시작할 수 있습니다.
+                        어려운 컴퓨터 지식이 없어도 아래 순서만 따라 하면 누구나 오늘 바로 라이브 방송을 시작할 수 있어요.
                     </p>
                 </div>
 
                 <div class="ax-promo-steps-grid">
                     <div class="ax-promo-step-card">
                         <span class="ax-promo-step-num ax-num">STEP 01</span>
-                        <h3 class="ax-promo-step-title">방송자 회원가입 및 승인</h3>
+                        <h3 class="ax-promo-step-title">가입 신청하고 승인받기</h3>
                         <p class="ax-promo-step-desc">
-                            도메인 1(<span class="ax-code-chip">/auth/register</span>)에서 계정을 등록하고 초대코드 즉시 승인 또는 관리자 심사를 통해 전용 권한을 부여받습니다.
+                            가입 신청을 하시면 초대코드로 바로 시작하거나, 관리자 확인 후 나만의 방송실과 쇼핑몰이 열려요.
                         </p>
                     </div>
 
                     <div class="ax-promo-step-card">
                         <span class="ax-promo-step-num ax-num">STEP 02</span>
-                        <h3 class="ax-promo-step-title">상품 등록 &amp; 쇼핑몰 동기화</h3>
+                        <h3 class="ax-promo-step-title">팔 물건 올리기</h3>
                         <p class="ax-promo-step-desc">
-                            방송할 상품과 색상·사이즈 옵션별 재고 및 라이브 특가를 등록하면 전용 쇼핑몰로 안전하게 동기화됩니다.
+                            방송에서 팔 상품의 사진, 색상·사이즈별 남은 수량, 방송 특가를 적으면 내 쇼핑몰에도 자동으로 올라가요.
                         </p>
                     </div>
 
                     <div class="ax-promo-step-card">
                         <span class="ax-promo-step-num ax-num">STEP 03</span>
-                        <h3 class="ax-promo-step-title">무선 카메라 연결 &amp; 오버레이 구성</h3>
+                        <h3 class="ax-promo-step-title">스마트폰 연결하고 화면 꾸미기</h3>
                         <p class="ax-promo-step-desc">
-                            QR 코드로 스마트폰 무선 카메라를 연결하고 실시간 특가 타이머·공지 티커·상품 배너 레이아웃을 배치합니다.
+                            QR 코드를 찍어 스마트폰 카메라를 연결하고, 화면에 할인 타이머나 공지 문구를 올려 꾸며보세요.
                         </p>
                     </div>
 
                     <div class="ax-promo-step-card">
                         <span class="ax-promo-step-num ax-num">STEP 04</span>
-                        <h3 class="ax-promo-step-title">온에어 송출 &amp; 실시간 통합 관제</h3>
+                        <h3 class="ax-promo-step-title">방송 시작하고 주문 받기</h3>
                         <p class="ax-promo-step-desc">
-                            유튜브·틱톡·인스타 RTMP 동시 송출을 시작하고, 쇼호스트 프롬프터와 관제탑에서 채팅·쇼핑몰 주문을 통합 처리합니다.
+                            유튜브·틱톡·인스타로 한 번에 방송을 켜고, 채팅 주문과 쇼핑몰 주문을 한 화면에서 편하게 확인하세요.
                         </p>
                     </div>
                 </div>
@@ -654,86 +649,83 @@
 
             <section class="ax-card ax-card-pad ax-promo-faq" aria-label="자주 묻는 질문">
                 <div class="ax-promo-section-head">
-                    <span class="ax-badge-eyebrow">FAQ</span>
-                    <h2 class="ax-promo-section-title">도입 및 운영 자주 묻는 질문</h2>
+                    <span class="ax-badge-eyebrow">자주 묻는 질문</span>
+                    <h2 class="ax-promo-section-title">궁금한 점을 쉽게 정리했어요</h2>
                     <p class="ax-promo-section-sub">
-                        분양 신청 절차, 일반 스토어와 라이브 전용관의 차이, 장비·트래픽 비용 구조를 확인하세요.
+                        가입 방법부터 필요한 준비물, 비용 걱정까지 처음 시작할 때 가장 궁금한 내용을 모았어요.
                     </p>
                 </div>
 
                 <div class="ax-promo-faq-list">
                     <div class="ax-promo-faq-item is-open">
                         <button type="button" id="promoFaqTrigger0" class="ax-promo-faq-trigger" aria-expanded="true" aria-controls="promoFaqPanel0" data-faq-trigger="0">
-                            <span>분양 가입 신청 후 바로 OBS 스튜디오를 사용할 수 있나요?</span>
+                            <span>가입 신청하면 바로 방송할 수 있나요?</span>
                             <svg class="ax-icon-sm ax-promo-faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <polyline points="6 9 12 15 18 9" />
                             </svg>
                         </button>
                         <div id="promoFaqPanel0" class="ax-promo-faq-panel" role="region" aria-labelledby="promoFaqTrigger0">
-                            초대코드를 입력해 가입하면 즉시 승인되며, 일반 가입 신청은 통합 관리자 콘솔(<span class="ax-code-chip">/admin</span>) 승인 즉시
-                            고유 경로(<span class="ax-code-chip">/&lt;slug&gt;/obs</span> 및 <span class="ax-code-chip">/&lt;slug&gt;/mall</span>)가 자동 개설됩니다.
+                            초대코드가 있으면 가입하자마자 바로 시작할 수 있어요. 초대코드가 없어도 관리자가 확인하고 승인하면 나만의 방송실과 쇼핑몰이 자동으로 열립니다.
                         </div>
                     </div>
 
                     <div class="ax-promo-faq-item">
                         <button type="button" id="promoFaqTrigger1" class="ax-promo-faq-trigger" aria-expanded="false" aria-controls="promoFaqPanel1" data-faq-trigger="1">
-                            <span>일반 쇼핑몰과 라이브커머스(/live)는 어떻게 구분되나요?</span>
+                            <span>일반 쇼핑몰과 라이브 특가관은 뭐가 다른가요?</span>
                             <svg class="ax-icon-sm ax-promo-faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <polyline points="6 9 12 15 18 9" />
                             </svg>
                         </button>
                         <div id="promoFaqPanel1" class="ax-promo-faq-panel ax-is-hidden" role="region" aria-labelledby="promoFaqTrigger1">
-                            일반 스토어는 방송 진행 여부와 무관하게 상시 일반 판매가를 유지하며, 라이브 특가와 실시간 방송·Pin 동기화 UI는
-                            <span class="ax-code-chip">/live</span> 전용관 내부에서만 동작합니다. 두 영역 모두 회원과 비회원 즉시 결제를 지원합니다.
+                            일반 쇼핑몰에서는 언제든 평소 가격으로 살 수 있고, 라이브 특가관에서는 방송을 보면서 방송 중에만 열리는 특별 할인가로 바로 살 수 있어요.
+                            둘 다 회원가입 없이도 구매할 수 있습니다.
                         </div>
                     </div>
 
                     <div class="ax-promo-faq-item">
                         <button type="button" id="promoFaqTrigger2" class="ax-promo-faq-trigger" aria-expanded="false" aria-controls="promoFaqPanel2" data-faq-trigger="2">
-                            <span>별도의 고가 캡처보드나 방송 장비가 필요한가요?</span>
+                            <span>비싼 카메라나 방송 장비를 따로 사야 하나요?</span>
                             <svg class="ax-icon-sm ax-promo-faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <polyline points="6 9 12 15 18 9" />
                             </svg>
                         </button>
                         <div id="promoFaqPanel2" class="ax-promo-faq-panel ax-is-hidden" role="region" aria-labelledby="promoFaqTrigger2">
-                            필요하지 않습니다. 웹 브라우저와 스마트폰 QR 무선 카메라 페어링만으로 <span class="ax-num">720×1280</span> 세로 HD 송출과
-                            듀얼 카메라 전환을 즉시 구성할 수 있습니다.
+                            아니요! 집에 있는 컴퓨터와 스마트폰만 있으면 충분해요. 스마트폰으로 QR 코드만 찍으면 선 없이도 깨끗한 화질로 방송할 수 있어요.
                         </div>
                     </div>
 
                     <div class="ax-promo-faq-item">
                         <button type="button" id="promoFaqTrigger3" class="ax-promo-faq-trigger" aria-expanded="false" aria-controls="promoFaqPanel3" data-faq-trigger="3">
-                            <span>시청자가 많아져도 서버 영상 트래픽 비용이 급증하지 않나요?</span>
+                            <span>방송 보는 사람이 많아지면 돈이 많이 나오거나 끊기지 않나요?</span>
                             <svg class="ax-icon-sm ax-promo-faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                 <polyline points="6 9 12 15 18 9" />
                             </svg>
                         </button>
                         <div id="promoFaqPanel3" class="ax-promo-faq-panel ax-is-hidden" role="region" aria-labelledby="promoFaqTrigger3">
-                            독립 쇼핑몰 라이브관(<span class="ax-code-chip">/live</span>)은 유튜브 CDN 임베드 방식을 사용하므로
-                            시청자 영상 스트림 트래픽이 쇼핑몰 서버를 경유하지 않아 대역폭 비용 부담 없이 안정적으로 운영됩니다.
+                            걱정하지 않으셔도 돼요. 방송 영상은 유튜브를 통해 안정적으로 보여주기 때문에, 시청자가 아무리 많이 들어와도 쇼핑몰이 느려지거나 영상 요금이 따로 늘어나지 않아요.
                         </div>
                     </div>
                 </div>
             </section>
 
-            <section class="ax-card ax-card-pad ax-promo-cta-band" aria-label="스튜디오 개설 안내">
+            <section class="ax-card ax-card-pad ax-promo-cta-band" aria-label="방송실 신청 안내">
                 <div class="ax-promo-cta-copy">
-                    <h2 class="ax-promo-cta-title">지금 Live Bridge 전용 스튜디오를 개설해 보세요</h2>
+                    <h2 class="ax-promo-cta-title">지금 나만의 Live Bridge 방송실을 만들어 보세요</h2>
                     <p class="ax-promo-cta-sub">
-                        분양 가입 신청 후 승인되면 독립 웹 OBS 스튜디오와 전용 분양 쇼핑몰이 즉시 분리 개설됩니다.
+                        가입 신청 후 승인이 끝나면, 나만의 방송실과 전용 쇼핑몰이 바로 열립니다.
                     </p>
                 </div>
                 <div class="ax-promo-cta-actions">
                     {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
-                    <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-btn ax-btn-primary ax-btn-lg">내 OBS 스튜디오 열기</a>
-                    <a href="/{{ studio_user.tenant_slug }}/mall" class="ax-btn ax-btn-charcoal ax-btn-lg">내 분양 쇼핑몰</a>
+                    <a href="/{{ studio_user.tenant_slug }}/obs" class="ax-btn ax-btn-primary ax-btn-lg">내 방송실 열기</a>
+                    <a href="/{{ studio_user.tenant_slug }}/mall" class="ax-btn ax-btn-charcoal ax-btn-lg">내 쇼핑몰</a>
                     {% elif studio_user %}
                     <a href="/auth/pending" class="ax-btn ax-btn-primary ax-btn-lg">가입 · 운영 상태 확인</a>
                     {% else %}
-                    <a href="/auth/register" class="ax-btn ax-btn-primary ax-btn-lg">분양 가입 신청</a>
+                    <a href="/auth/register" class="ax-btn ax-btn-primary ax-btn-lg">가입 신청</a>
                     <a href="/auth/login" class="ax-btn ax-btn-secondary ax-btn-lg">로그인</a>
                     {% endif %}
-                    <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer" class="ax-btn ax-btn-outline-charcoal ax-btn-lg">본사 쇼핑몰 홈</a>
+                    <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer" class="ax-btn ax-btn-outline-charcoal ax-btn-lg">쇼핑몰 구경하기</a>
                 </div>
             </section>
         </div>
@@ -747,15 +739,15 @@
                     <span>Live <span class="ax-brand-accent">Bridge</span></span>
                 </a>
                 <p class="ax-promo-footer-copy">
-                    © 2026 Live Bridge. 홍보 홈페이지 &amp; 웹 OBS 스튜디오(도메인 1) · 독립 쇼핑몰(도메인 2) 분리 아키텍처
+                    © 2026 Live Bridge. 누구나 쉽게 시작하는 라이브 방송 &amp; 전용 쇼핑몰
                 </p>
             </div>
             <div class="ax-footer-links">
-                <a href="#obs-guide">서비스 안내</a>
-                <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer">본사 쇼핑몰</a>
+                <a href="#obs-guide">서비스 소개</a>
+                <a href="{{ mall_public_url }}" target="_blank" rel="noopener noreferrer">쇼핑몰 구경하기</a>
                 {% if studio_user and studio_user.status == 'APPROVED' and studio_user.tenant_slug %}
-                <a href="/{{ studio_user.tenant_slug }}/obs">내 OBS 스튜디오</a>
-                <a href="/{{ studio_user.tenant_slug }}/mall">내 분양 쇼핑몰</a>
+                <a href="/{{ studio_user.tenant_slug }}/obs">내 방송실</a>
+                <a href="/{{ studio_user.tenant_slug }}/mall">내 쇼핑몰</a>
                 {% elif studio_user %}
                 <a href="/auth/pending">상태 확인</a>
                 {% else %}

@@ -94,10 +94,10 @@ REQUIRED_TEMPLATE_STRINGS = (
     "/static/css/astryx_mall.css",
     "Live Bridge",
     "ax-logo-mark",
-    "① 홍보 홈페이지",
-    "② 독립 쇼핑몰",
-    "③ 웹 OBS 스튜디오",
-    "웹 OBS 스튜디오는 어떻게 동작하나요?",
+    "① 서비스 소개",
+    "② 쇼핑몰 구경하기",
+    "③ 내 방송실",
+    "어떤 기능이 있나요? 눌러서 살펴보세요",
 )
 
 
