@@ -76,7 +76,7 @@ HTML_VOID_ELEMENTS = frozenset(
 )
 
 FORBIDDEN_TEMPLATE_STRINGS = (
-    "Live Bridge",
+    "골라방",
     "THE VINE LIVE MALL",
     "mall_light_theme.css",
     "light_theme.css",
@@ -92,8 +92,7 @@ FORBIDDEN_TEMPLATE_STRINGS = (
 
 REQUIRED_TEMPLATE_STRINGS = (
     "/static/css/astryx_mall.css",
-    "골라방",
-    "LIVE",
+    "Live Bridge",
     "ax-logo-mark",
     "① 홍보 홈페이지",
     "② 독립 쇼핑몰",
