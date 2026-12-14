@@ -1224,7 +1224,7 @@
             <button type="button" class="btn-header btn-copy-url" onclick="copyOverlayObsUrl()">
                 <span>🔗 OBS 브라우저 소스 URL 복사</span>
             </button>
-            <a id="studioCloudMallLink" href="{{ mall_public_url }}/live" target="_blank" class="btn-header" style="background:linear-gradient(135deg,#e11d48,#be123c); border-color:#fb7185; color:#fff;" title="OBS 선택 상품 상세화면이 실시간 연동되는 쇼핑몰 라이브 커머스 페이지 열기">
+            <a id="studioCloudMallLink" href="{{ (mall_base_url + '/live') if mall_base_url else (mall_public_url + '/live') }}" target="_blank" class="btn-header" style="background:linear-gradient(135deg,#e11d48,#be123c); border-color:#fb7185; color:#fff;" title="OBS 선택 상품 상세화면이 실시간 연동되는 쇼핑몰 라이브 커머스 페이지 열기">
                 <span>🛍️ 연동 쇼핑몰 (/live) ↗</span>
             </a>
             <button type="button" class="btn-header" onclick="openCloudMallConfigModal()" style="border-color:#38bdf8; color:#38bdf8;" title="외부 클라우드 쇼핑몰 URL 및 시크릿키 설정">
@@ -11924,6 +11924,11 @@
         } catch (e) {}
 
         function _resolvePublicMallBaseUrl(rawUrl) {
+            const tenantMallBase = (window.__MALL_BASE_URL__ || '').trim().replace(/\/$/, '');
+            if (tenantMallBase) {
+                if (/^https?:\/\//i.test(tenantMallBase)) return tenantMallBase;
+                return `${window.location.origin}${tenantMallBase.startsWith('/') ? '' : '/'}${tenantMallBase}`;
+            }
             const fallback = `${window.location.protocol}//${window.location.hostname}:6001`;
             if (!rawUrl) return fallback;
             let u = String(rawUrl).trim().replace(/\/$/, '');
@@ -11964,7 +11969,9 @@
             try {
                 const res = await fetch('/api/agent/cloud-config');
                 const cfg = await res.json();
-                document.getElementById('cloudMallUrlInput').value = cfg.mall_url || `${window.location.protocol}//${window.location.hostname}:6001`;
+                document.getElementById('cloudMallUrlInput').value = (window.__MALL_BASE_URL__ || '').trim()
+                    ? _resolvePublicMallBaseUrl(cfg.mall_url)
+                    : (cfg.mall_url || `${window.location.protocol}//${window.location.hostname}:6001`);
                 document.getElementById('cloudMallAgentOnlyChk').checked = Boolean(cfg.agent_only_mode);
             } catch (e) {}
             modal.style.display = 'flex';

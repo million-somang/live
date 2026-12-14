@@ -446,6 +446,17 @@ def _inject_studio_globals():
             pending_cnt = sum(1 for item in database.list_studio_users() if item.get("status") == "PENDING")
         except Exception:
             pending_cnt = 0
+    obs_base_url = getattr(g, "obs_base_url", "") or ""
+    mall_base_url = getattr(g, "mall_base_url", "") or ""
+    tenant_slug = getattr(g, "tenant_slug", None)
+    if not mall_base_url and u and str(u.get("status") or "").upper() == "APPROVED":
+        u_slug = tenant_core.normalize_tenant_slug(u.get("tenant_slug"))
+        if u_slug:
+            if not obs_base_url:
+                obs_base_url = f"/{u_slug}/obs"
+            mall_base_url = f"/{u_slug}/mall"
+            if not tenant_slug:
+                tenant_slug = u_slug
     return {
         "current_studio_user": u,
         "studio_user": u,
@@ -455,9 +466,9 @@ def _inject_studio_globals():
         "studio_public_url": resolve_studio_public_url(),
         "obs_overlay_token": get_studio_overlay_token(),
         "camera_pair_token": get_studio_cam_token(),
-        "obs_base_url": getattr(g, "obs_base_url", "") or "",
-        "mall_base_url": getattr(g, "mall_base_url", "") or "",
-        "tenant_slug": getattr(g, "tenant_slug", None),
+        "obs_base_url": obs_base_url,
+        "mall_base_url": mall_base_url,
+        "tenant_slug": tenant_slug,
         "tenant": getattr(g, "tenant", None),
     }
 
@@ -721,6 +732,30 @@ def _studio_security_gateway():
             if path.startswith("/api/") or request.method != "GET":
                 return jsonify({"status": "error", "code": "TENANT_FORBIDDEN", "message": "해당 테넌트 공간에 대한 접근 권한이 없습니다."}), 403
             return Response("접근 권한이 없습니다.", status=403, mimetype="text/plain; charset=utf-8")
+
+    # 7-2. 승인된 분양 회원이 프리픽스 없는 구 스튜디오 경로로 직접 접속 시 본인 /<tenant_slug>/obs*로 302 리다이렉트
+    if not req_slug and request.method == "GET":
+        user_slug = tenant_core.normalize_tenant_slug(user.get("tenant_slug"))
+        if user_slug:
+            _legacy_obs_redirect_map = {
+                "/portal": "",
+                "/broadcast": "/broadcast",
+                "/overlay/studio": "/studio",
+                "/obs-studio": "/obs-studio",
+                "/studio": "/studio",
+                "/host": "/host",
+                "/host/site-controller": "/host/site-controller",
+                "/inventory": "/inventory",
+                "/cs": "/cs",
+                "/analytics": "/analytics",
+                "/remote-cam": "/remote-cam",
+            }
+            if path in _legacy_obs_redirect_map:
+                target_path = f"/{user_slug}/obs{_legacy_obs_redirect_map[path]}"
+                qs = request.query_string.decode("utf-8", errors="ignore")
+                if qs:
+                    target_path = f"{target_path}?{qs}"
+                return redirect(target_path, code=302)
 
     # 8. 구 관리자 호환 경로 확인 (/studio/admin/*, /api/studio/admin/*)
     if path.startswith("/studio/admin") or path.startswith("/api/studio/admin"):

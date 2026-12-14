@@ -323,3 +323,65 @@ def test_full_e2e_register_approve_tenant_isolation_and_hq_untouched(isolated_en
     assert not mall_database.get_mall_order_by_code(created_order_code)
     with mall_database.tenant_mall_db_context(tenant_row["mall_db_path"], tenant_slug="e2e-store"):
         assert len(mall_database.get_mall_order_by_code(created_order_code)) > 0
+
+
+def test_approved_tenant_legacy_obs_redirects_and_studio_mall_link(isolated_env):
+    """승인된 분양 회원이 구 스튜디오 경로로 접속 시 본인 /<slug>/obs*로 302 리다이렉트되고,
+    /<slug>/obs/studio의 #studioCloudMallLink가 /<slug>/mall/live로 연결되는지 검증한다."""
+    seller_client = live_commerce_server.app.test_client()
+    admin_client = live_commerce_server.app.test_client()
+
+    reg = database.create_studio_user(
+        username="obslinkseller",
+        email="obslinkseller@example.com",
+        password="SellerPassword123!",
+        display_name="링크셀러",
+        phone="010-5555-6666",
+        tenant_slug="link-store",
+    )
+    assert reg.get("ok"), reg
+    uid = reg["user_id"]
+
+    admin_login_csrf = _get_session_csrf(admin_client, "/admin/login")
+    r_admin_login = admin_client.post(
+        "/admin/login",
+        json={"login_id": "e2e_platform_admin", "password": "AdminPassword123!"},
+        headers={"X-CSRF-Token": admin_login_csrf},
+    )
+    assert r_admin_login.status_code == 200
+    admin_csrf = r_admin_login.get_json()["csrf_token"]
+    r_approve = admin_client.post(
+        f"/admin/api/users/{uid}/approve",
+        json={},
+        headers={"X-CSRF-Token": admin_csrf},
+    )
+    assert r_approve.status_code == 200, r_approve.get_data(as_text=True)
+
+    r_login = _login_studio_user(seller_client, "obslinkseller", "SellerPassword123!")
+    assert r_login.status_code == 200
+    assert r_login.get_json().get("redirect") == "/link-store/obs"
+
+    # 구 스튜디오 경로 접근 시 본인 /link-store/obs*로 302 리다이렉트(쿼리스트링 보존)
+    r_portal = seller_client.get("/portal?from=legacy", follow_redirects=False)
+    assert r_portal.status_code == 302
+    assert r_portal.headers["Location"].endswith("/link-store/obs?from=legacy")
+
+    r_overlay_studio = seller_client.get("/overlay/studio?tab=products", follow_redirects=False)
+    assert r_overlay_studio.status_code == 302
+    assert r_overlay_studio.headers["Location"].endswith("/link-store/obs/studio?tab=products")
+
+    r_broadcast = seller_client.get("/broadcast", follow_redirects=False)
+    assert r_broadcast.status_code == 302
+    assert r_broadcast.headers["Location"].endswith("/link-store/obs/broadcast")
+
+    # /link-store/obs/studio 렌더링 HTML의 #studioCloudMallLink 검증
+    r_studio = seller_client.get("/link-store/obs/studio")
+    assert r_studio.status_code == 200
+    studio_html = r_studio.get_data(as_text=True)
+    assert 'id="studioCloudMallLink" href="/link-store/mall/live"' in studio_html
+    assert 'id="studioCloudMallLink" href="http://127.0.0.1:6001/live"' not in studio_html
+    assert 'id="studioCloudMallLink" href="https://shop.hq-example.com/live"' not in studio_html
+    assert '<meta name="mall-base-url" content="/link-store/mall">' in studio_html
+    assert 'var m="/link-store/mall"' in studio_html
+    assert 'window.__MALL_BASE_URL__=m' in studio_html
+
