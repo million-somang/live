@@ -1329,6 +1329,8 @@ body {
 #panelObsStudio {
     padding: 8px 10px;
     gap: 8px;
+    overflow-y: auto;
+    overflow-x: hidden;
 }
 
 .obs-preview-section {
@@ -1443,9 +1445,9 @@ body {
     flex-direction: row;
     align-items: stretch;
     gap: 8px;
-    height: 410px;
-    min-height: 360px;
-    max-height: 470px;
+    height: 615px;
+    min-height: 540px;
+    max-height: 705px;
     width: 100%;
     min-width: 0;
 }
@@ -1695,8 +1697,8 @@ body {
     border-radius: 12px;
     display: flex;
     flex-direction: column;
-    flex: 1;
-    min-height: 0;
+    flex: 1 0 auto;
+    min-height: 360px;
     min-width: 0;
     overflow: hidden;
 }
@@ -1799,11 +1801,10 @@ body {
 }
 
 .obs-tab-scroll {
-    flex: 1;
+    flex: 1 0 auto;
     min-height: 0;
     min-width: 0;
-    overflow-y: auto;
-    overflow-x: hidden;
+    overflow: visible;
 }
 
 .tab-content {
@@ -2446,9 +2447,9 @@ details.advanced-accordion > .advanced-accordion-body {
 
     .monitor-workspace-row {
         flex-direction: row;
-        height: 310px;
-        min-height: 280px;
-        max-height: 340px;
+        height: 465px;
+        min-height: 420px;
+        max-height: 510px;
         gap: 6px;
     }
 
