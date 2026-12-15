@@ -951,3 +951,66 @@ def test_admin_mobile_and_tablet_topbar_no_horizontal_overflow_regression(live_s
         finally:
             context.close()
             browser.close()
+
+
+def test_host_mobile_https_camera_switch_contract(isolated_env, monkeypatch):
+    """/host/mobile HTML에 https_port 및 #btnSwitchHttpsCamera / HTTPS 전환 로직이 포함되는지 검증."""
+    monkeypatch.setenv("HTTPS_PORT", "5443")
+    client = live_commerce_server.app.test_client()
+    _set_studio_session(client, isolated_env["admin_user"])
+    res = client.get("/host/mobile")
+    assert res.status_code == 200
+    html = res.get_data(as_text=True)
+    assert "const HTTPS_PORT = 5443;" in html
+    assert 'id="btnSwitchHttpsCamera"' in html
+    assert "isInsecureNonLocalHttp" in html
+    assert "buildHttpsCameraUrl" in html
+    assert "모바일 브라우저는 HTTPS(:${HTTPS_PORT}) 연결에서만 카메라를 열 수 있습니다." in html
+
+
+def test_host_mobile_https_camera_switch_navigation(live_server_url):
+    """비보안 HTTP 상태에서 #btnSwitchHttpsCamera 표시 및 클릭 시 https://...:5443/... 전환 URL 생성 검증."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        navigated_https_urls = []
+
+        def _intercept_https(route):
+            navigated_https_urls.append(route.request.url)
+            route.fulfill(status=200, content_type="text/html", body="<html><body>HTTPS OK</body></html>")
+
+        page.route("https://127.0.0.1:5443/**", _intercept_https)
+        try:
+            _login_studio_playwright(page, live_server_url)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+
+            built_url = page.evaluate("() => buildHttpsCameraUrl()")
+            assert built_url == "https://127.0.0.1:5443/host/mobile"
+
+            # 비-localhost HTTP + getUserMedia 미지원 상태 시뮬레이션 (자동 초기화 경로)
+            page.evaluate(
+                """() => {
+                    window.isInsecureNonLocalHttp = () => true;
+                    Object.defineProperty(navigator, 'mediaDevices', {
+                        configurable: true,
+                        value: undefined
+                    });
+                    startLocalCamera(false);
+                }"""
+            )
+            page.wait_for_selector("#btnSwitchHttpsCamera", state="visible")
+            hint_text = page.locator("#mobileHostCamHintText").inner_text().strip()
+            assert "HTTPS(:5443)" in hint_text
+
+            # #btnSwitchHttpsCamera 클릭 시 https://...:5443/host/mobile로 전환
+            with page.expect_navigation(wait_until="domcontentloaded"):
+                page.click("#btnSwitchHttpsCamera")
+
+            assert navigated_https_urls == ["https://127.0.0.1:5443/host/mobile"]
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="https-camera-switch")
+        finally:
+            context.close()
+            browser.close()

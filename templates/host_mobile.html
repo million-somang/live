@@ -207,6 +207,28 @@
             display: block;
         }
 
+        .mh-cam-https-btn {
+            display: none;
+            margin-top: 6px;
+            width: 100%;
+            align-items: center;
+            justify-content: center;
+            gap: 4px;
+            border: 1px solid rgba(96, 165, 250, 0.75);
+            background: linear-gradient(135deg, #2563eb, #1d4ed8);
+            color: #ffffff;
+            border-radius: 8px;
+            padding: 6px 10px;
+            font-size: 0.74rem;
+            font-weight: 800;
+            cursor: pointer;
+            pointer-events: auto;
+        }
+
+        .mh-cam-https-btn:active {
+            transform: scale(0.98);
+        }
+
         /* =========================================================
            2. 하단 1/3 채팅 <-> 제품 정보 영역 (#mobileHostBottomSection)
            ========================================================= */
@@ -895,7 +917,10 @@
                     <button type="button" id="btnMobileHostCamFlip" class="mh-cam-pill">🔄 전환</button>
                     <button type="button" id="btnMobileHostCamToggle" class="mh-cam-pill">📷 카메라 켜기</button>
                 </div>
-                <div id="mobileHostCamHint" role="status" aria-live="polite"></div>
+                <div id="mobileHostCamHint" role="status" aria-live="polite">
+                    <div id="mobileHostCamHintText"></div>
+                    <button type="button" id="btnSwitchHttpsCamera" class="mh-cam-https-btn" style="display:none;">🔒 보안 연결(HTTPS :{{ https_port | default(5443) }})로 전환해 카메라 켜기</button>
+                </div>
             </div>
         </section>
 
@@ -1013,6 +1038,13 @@
 
     <script>
         window.__OBS_BASE_URL__ = window.__OBS_BASE_URL__ || {{ (obs_base_url or '') | tojson }};
+        const HTTPS_PORT = {{ https_port | default(5443) }};
+        function isInsecureNonLocalHttp() {
+            return window.location.protocol === 'http:' && !['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
+        }
+        function buildHttpsCameraUrl() {
+            return `https://${window.location.hostname}:${HTTPS_PORT}${window.location.pathname}${window.location.search}`;
+        }
         function obsUrl(path) {
             const base = String(window.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
             const cleanPath = String(path || '').startsWith('/') ? String(path || '') : ('/' + String(path || ''));
@@ -1694,17 +1726,38 @@
         const btnCamToggleEl = document.getElementById('btnMobileHostCamToggle');
         const btnCamFlipEl = document.getElementById('btnMobileHostCamFlip');
         const camHintEl = document.getElementById('mobileHostCamHint');
+        const camHintTextEl = document.getElementById('mobileHostCamHintText');
+        const btnSwitchHttpsCameraEl = document.getElementById('btnSwitchHttpsCamera');
 
-        function setCamHint(msg) {
+        function setCamHint(msg, showHttpsSwitch = false) {
             if (!camHintEl) return;
             const text = String(msg || '').trim();
-            if (!text) {
-                camHintEl.textContent = '';
-                camHintEl.classList.remove('is-visible');
+            if (camHintTextEl) {
+                camHintTextEl.textContent = text;
             } else {
                 camHintEl.textContent = text;
+            }
+            if (btnSwitchHttpsCameraEl) {
+                btnSwitchHttpsCameraEl.style.display = (text && showHttpsSwitch) ? 'inline-flex' : 'none';
+            }
+            if (!text) {
+                camHintEl.classList.remove('is-visible');
+            } else {
                 camHintEl.classList.add('is-visible');
             }
+        }
+
+        function showHttpsCameraSwitchHint() {
+            setCamHint(
+                `모바일 브라우저는 HTTPS(:${HTTPS_PORT}) 연결에서만 카메라를 열 수 있습니다. 최초 1회 보안 경고가 뜨면 '고급 → 계속 진행'을 눌러주세요.`,
+                true
+            );
+        }
+
+        if (btnSwitchHttpsCameraEl) {
+            btnSwitchHttpsCameraEl.addEventListener('click', () => {
+                window.location.href = buildHttpsCameraUrl();
+            });
         }
 
         function updateVideoVisibility() {
@@ -1924,7 +1977,7 @@
             }, 'image/jpeg', 0.65);
         }
 
-        async function startLocalCamera() {
+        async function startLocalCamera(userTriggered = false) {
             setCamHint('');
             // 기존 스트림과 모니터 폴링/WebRTC 정리 및 진행 중 요청 무효화
             stopLocalCameraTracks();
@@ -1933,6 +1986,18 @@
             const mySeq = ++cameraRequestSeq;
 
             if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+                if (isInsecureNonLocalHttp()) {
+                    if (userTriggered === true) {
+                        window.location.href = buildHttpsCameraUrl();
+                        return;
+                    }
+                    isLocalCameraActive = false;
+                    updateCamControlButtons();
+                    updateVideoVisibility();
+                    showHttpsCameraSwitchHint();
+                    startMonitorFallback();
+                    return;
+                }
                 isLocalCameraActive = false;
                 updateCamControlButtons();
                 updateVideoVisibility();
@@ -2021,7 +2086,7 @@
                 if (isLocalCameraActive) {
                     stopLocalCamera();
                 } else {
-                    startLocalCamera();
+                    startLocalCamera(true);
                 }
             });
         }
@@ -2222,6 +2287,9 @@
         initBroadcastSync();
         fetchHostData(true);
         hostDataPollTimer = setInterval(() => fetchHostData(false), 1000);
+        if (isInsecureNonLocalHttp() && (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function')) {
+            showHttpsCameraSwitchHint();
+        }
         startMonitorFallback();
     </script>
 </body>

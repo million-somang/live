@@ -7476,7 +7476,10 @@ def host_prompter_view():
 def host_mobile_view():
     """모바일 기기 전용 쇼호스트 화면"""
     from flask import make_response
-    resp = make_response(render_template('host_mobile.html'))
+    resp = make_response(render_template(
+        'host_mobile.html',
+        https_port=int(os.getenv("HTTPS_PORT", 5443)),
+    ))
     resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     resp.headers['Pragma'] = 'no-cache'
     return resp
