@@ -167,14 +167,21 @@ def test_pc_viewport_50_50_split_no_overflow_and_no_overlap(live_server_url, vie
             )
             assert overflow["sw"] <= overflow["iw"], f"PC 가로 넘침 발생: {overflow}"
 
-            # 상단 카메라 제어 바 + 좌측 카메라 1(위)/2(아래) + 우측 미리보기 좌우 배치 검증
+            # 상단 빠른 화면 제어 바 + 카메라 제어 바 + 좌측 카메라 1(위)/2(아래) + 우측 미리보기 좌우 배치 검증
+            quick_box = page.locator("#obsQuickOverlayBar").bounding_box()
             strip_box = page.locator("#camQuickControlStrip").bounding_box()
             ws_box = page.locator("#monitorWorkspaceRow").bounding_box()
             dock_box = page.locator("#dualCamMultiviewDock").bounding_box()
             right_col_box = page.locator(".monitor-right-column").bounding_box()
             cam1_box = page.locator("#multiviewCardCam1").bounding_box()
             cam2_box = page.locator("#multiviewCardCam2").bounding_box()
-            assert strip_box and ws_box and dock_box and right_col_box and cam1_box and cam2_box
+            assert quick_box and strip_box and ws_box and dock_box and right_col_box and cam1_box and cam2_box
+            assert quick_box["y"] < dock_box["y"], (
+                f"PC #obsQuickOverlayBar가 #dualCamMultiviewDock 위에 있지 않음: quick={quick_box}, dock={dock_box}"
+            )
+            assert quick_box["y"] + quick_box["height"] <= strip_box["y"] + 2, (
+                f"PC #obsQuickOverlayBar가 #camQuickControlStrip 위에 있지 않음: quick={quick_box}, strip={strip_box}"
+            )
             assert strip_box["y"] + strip_box["height"] <= ws_box["y"] + 2, (
                 f"PC #camQuickControlStrip가 #monitorWorkspaceRow 위에 있지 않음: strip={strip_box}, ws={ws_box}"
             )
@@ -259,14 +266,21 @@ def test_mobile_and_tablet_tab_switching_and_no_zero_iframe(live_server_url, vie
                 f"모바일/태블릿 #viewportBox 9:16 비율 이탈: ratio={vp_ratio:.4f}, box={vp_box}"
             )
 
-            # 모바일/태블릿에서도 상단 1줄 제어 바 + 좌측 카메라 1(위)/2(아래) + 우측 미리보기 좌우 배치 유지 검증
+            # 모바일/태블릿에서도 상단 빠른 화면 제어 바 + 1줄 제어 바 + 좌측 카메라 1(위)/2(아래) + 우측 미리보기 좌우 배치 유지 검증
+            quick_box = page.locator("#obsQuickOverlayBar").bounding_box()
             strip_box = page.locator("#camQuickControlStrip").bounding_box()
             ws_box = page.locator("#monitorWorkspaceRow").bounding_box()
             dock_box = page.locator("#dualCamMultiviewDock").bounding_box()
             right_col_box = page.locator(".monitor-right-column").bounding_box()
             cam1_box = page.locator("#multiviewCardCam1").bounding_box()
             cam2_box = page.locator("#multiviewCardCam2").bounding_box()
-            assert strip_box and ws_box and dock_box and right_col_box and cam1_box and cam2_box
+            assert quick_box and strip_box and ws_box and dock_box and right_col_box and cam1_box and cam2_box
+            assert quick_box["y"] < dock_box["y"], (
+                f"모바일 #obsQuickOverlayBar가 #dualCamMultiviewDock 위에 있지 않음: quick={quick_box}, dock={dock_box}"
+            )
+            assert quick_box["y"] + quick_box["height"] <= strip_box["y"] + 2, (
+                f"모바일 #obsQuickOverlayBar가 #camQuickControlStrip 위에 있지 않음: quick={quick_box}, strip={strip_box}"
+            )
             assert strip_box["y"] + strip_box["height"] <= ws_box["y"] + 2, (
                 f"모바일 #camQuickControlStrip가 #monitorWorkspaceRow 위에 있지 않음: strip={strip_box}, ws={ws_box}"
             )
