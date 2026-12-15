@@ -185,6 +185,17 @@ def test_pc_viewport_50_50_split_no_overflow_and_no_overlap(live_server_url, vie
                 f"PC 카메라 1(위)/2(아래) 세로 배치 오류: cam1={cam1_box}, cam2={cam2_box}"
             )
 
+            # 우측 현재 방송 미리보기(#viewportBox) 9:16 세로 비율 유지 검증
+            vp_box = page.locator("#viewportBox").bounding_box()
+            assert vp_box and vp_box["width"] > 0 and vp_box["height"] > 0, f"viewportBox 크기 오류: {vp_box}"
+            assert vp_box["height"] > vp_box["width"], (
+                f"PC #viewportBox가 세로형이 아님: {vp_box}"
+            )
+            vp_ratio = vp_box["width"] / vp_box["height"]
+            assert abs(vp_ratio - (9 / 16)) <= 0.04, (
+                f"PC #viewportBox 9:16 비율 이탈: ratio={vp_ratio:.4f}, box={vp_box}"
+            )
+
             # 한국어 표기 및 구 영문 UI 미노출 검증
             body_text = page.locator("body").inner_text()
             for expected_ko in ("통합 방송실", "실시간 채팅", "송출·카메라", "상품·타이머", "자막·디자인", "방송 진단"):
@@ -240,6 +251,13 @@ def test_mobile_and_tablet_tab_switching_and_no_zero_iframe(live_server_url, vie
             iframe_box = page.locator("#overlayIframe").bounding_box()
             assert vp_box and vp_box["width"] > 0 and vp_box["height"] > 0, f"viewportBox 0px 오류: {vp_box}"
             assert iframe_box and iframe_box["width"] > 0 and iframe_box["height"] > 0, f"overlayIframe 0px 오류: {iframe_box}"
+            assert vp_box["height"] > vp_box["width"], (
+                f"모바일/태블릿 #viewportBox가 세로형이 아님: {vp_box}"
+            )
+            vp_ratio = vp_box["width"] / vp_box["height"]
+            assert abs(vp_ratio - (9 / 16)) <= 0.04, (
+                f"모바일/태블릿 #viewportBox 9:16 비율 이탈: ratio={vp_ratio:.4f}, box={vp_box}"
+            )
 
             # 모바일/태블릿에서도 상단 1줄 제어 바 + 좌측 카메라 1(위)/2(아래) + 우측 미리보기 좌우 배치 유지 검증
             strip_box = page.locator("#camQuickControlStrip").bounding_box()

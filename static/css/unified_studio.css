@@ -1443,9 +1443,9 @@ body {
     flex-direction: row;
     align-items: stretch;
     gap: 8px;
-    height: 270px;
-    min-height: 240px;
-    max-height: 310px;
+    height: 410px;
+    min-height: 360px;
+    max-height: 470px;
     width: 100%;
     min-width: 0;
 }
@@ -1503,6 +1503,27 @@ body {
     position: relative;
 }
 
+.multiview-cam-card > div:first-child {
+    gap: 3px;
+    padding: 3px 5px !important;
+    white-space: nowrap;
+    min-width: 0;
+}
+
+.multiview-cam-card > div:first-child > span {
+    white-space: nowrap;
+    flex-shrink: 0;
+    line-height: 1.2;
+}
+
+#cam1MultiviewTitle,
+#cam2MultiviewTitle {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .monitor-right-column {
     flex: 1;
     min-width: 0;
@@ -1527,10 +1548,11 @@ body {
 }
 
 .monitor-viewport-box {
-    width: 100%;
+    width: auto;
     height: 100%;
+    max-width: 100%;
     max-height: 100%;
-    aspect-ratio: 16 / 9;
+    aspect-ratio: 9 / 16;
     background: #000000;
     border-radius: 8px;
     border: 2px solid rgba(59, 130, 246, 0.55);
@@ -1539,6 +1561,7 @@ body {
     display: flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
 }
 
 .preview-video-layer {
@@ -2423,9 +2446,9 @@ details.advanced-accordion > .advanced-accordion-body {
 
     .monitor-workspace-row {
         flex-direction: row;
-        height: 220px;
-        min-height: 200px;
-        max-height: 250px;
+        height: 310px;
+        min-height: 280px;
+        max-height: 340px;
         gap: 6px;
     }
 
@@ -2433,6 +2456,24 @@ details.advanced-accordion > .advanced-accordion-body {
         width: 128px;
         padding: 4px;
         gap: 4px;
+    }
+
+    .multiview-cam-card > div:first-child {
+        padding: 2px 4px !important;
+        gap: 2px;
+    }
+
+    #cam1TallyBadge,
+    #cam2TallyBadge,
+    #cam1ConnStatusText,
+    #cam2ConnStatusText {
+        font-size: 0.54rem !important;
+        padding: 1px 3px !important;
+    }
+
+    #cam1MultiviewTitle,
+    #cam2MultiviewTitle {
+        font-size: 0.58rem !important;
     }
 
     .dual-cam-dock.is-collapsed {

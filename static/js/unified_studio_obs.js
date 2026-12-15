@@ -46,10 +46,41 @@
     let currentResW = 720;
     let currentResH = 1280;
 
+    function syncViewportBoxFit(box) {
+        if (!box || !currentResW || !currentResH) return;
+        const targetRatio = currentResW / currentResH;
+        const ratioStr = `${currentResW} / ${currentResH}`;
+        if (box.style.aspectRatio !== ratioStr) {
+            box.style.aspectRatio = ratioStr;
+        }
+        box.style.maxWidth = '100%';
+        box.style.maxHeight = '100%';
+
+        const wrapper = box.parentElement;
+        let fitByHeight = currentResW < currentResH;
+        if (wrapper && wrapper.clientWidth > 0 && wrapper.clientHeight > 0) {
+            const ws = global.getComputedStyle ? global.getComputedStyle(wrapper) : null;
+            const padX = ws ? (parseFloat(ws.paddingLeft || '0') + parseFloat(ws.paddingRight || '0')) : 0;
+            const padY = ws ? (parseFloat(ws.paddingTop || '0') + parseFloat(ws.paddingBottom || '0')) : 0;
+            const availW = Math.max(1, wrapper.clientWidth - padX);
+            const availH = Math.max(1, wrapper.clientHeight - padY);
+            fitByHeight = (availW / availH) >= targetRatio;
+        }
+
+        if (fitByHeight) {
+            if (box.style.height !== '100%') box.style.height = '100%';
+            if (box.style.width !== 'auto') box.style.width = 'auto';
+        } else {
+            if (box.style.width !== '100%') box.style.width = '100%';
+            if (box.style.height !== 'auto') box.style.height = 'auto';
+        }
+    }
+
     function resizeMonitorViewport() {
         const box = document.getElementById('viewportBox');
         const iframe = document.getElementById('overlayIframe');
         if (!box || !iframe) return;
+        syncViewportBoxFit(box);
         const boxW = box.clientWidth;
         const boxH = box.clientHeight;
         if (!boxW || !boxH || !currentResW || !currentResH) return;
@@ -80,6 +111,9 @@
             resizeMonitorViewport();
         });
         monitorResizeObserver.observe(box);
+        if (box.parentElement) {
+            monitorResizeObserver.observe(box.parentElement);
+        }
     }
 
     global.addEventListener('resize', resizeMonitorViewport);
@@ -184,22 +218,7 @@
         if (obsH) obsH.innerText = currentResH;
 
         if (box) {
-            if (currentAspectRatio === '9:16') {
-                box.style.aspectRatio = '9 / 16';
-                box.style.maxWidth = '435px';
-            } else if (currentAspectRatio === '1:1') {
-                box.style.aspectRatio = '1 / 1';
-                box.style.maxWidth = '580px';
-            } else if (currentAspectRatio === '4:3') {
-                box.style.aspectRatio = '4 / 3';
-                box.style.maxWidth = '760px';
-            } else if (currentAspectRatio === '16:9') {
-                box.style.aspectRatio = '16 / 9';
-                box.style.maxWidth = '960px';
-            } else {
-                box.style.aspectRatio = `${currentResW} / ${currentResH}`;
-                box.style.maxWidth = (currentResW < currentResH) ? '435px' : '960px';
-            }
+            syncViewportBoxFit(box);
         }
         resizeMonitorViewport();
         requestAnimationFrame(resizeMonitorViewport);
