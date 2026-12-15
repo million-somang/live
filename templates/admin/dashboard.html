@@ -34,14 +34,17 @@
 
         /* 상단 관리자 헤더 */
         .admin-topbar {
-            height: 64px;
-            padding: 0 26px;
+            min-height: 64px;
+            height: auto;
+            padding: 10px 26px;
             background: #ffffff;
             border-bottom: 1px solid var(--border);
             display: flex;
             align-items: center;
             justify-content: space-between;
-            gap: 16px;
+            flex-wrap: wrap;
+            gap: 10px 16px;
+            max-width: 100%;
             position: sticky;
             top: 0;
             z-index: 100;
@@ -50,7 +53,10 @@
         .admin-brand {
             display: flex;
             align-items: center;
-            gap: 10px;
+            flex-wrap: wrap;
+            gap: 8px 10px;
+            min-width: 0;
+            max-width: 100%;
             font-size: 1.15rem;
             font-weight: 900;
             color: #0f172a;
@@ -69,6 +75,13 @@
             align-items: center;
             gap: 8px;
             flex-wrap: wrap;
+            min-width: 0;
+            max-width: 100%;
+        }
+        @media (max-width: 640px) {
+            .admin-topbar { padding: 10px 14px; }
+            .admin-brand { font-size: 1rem; }
+            .top-actions { width: 100%; }
         }
         .top-btn {
             padding: 7px 13px;
@@ -245,6 +258,7 @@
         </div>
         <div class="top-actions">
             <a href="/live-studio" class="top-btn studio">📡 통합 방송·OBS 스튜디오 열기</a>
+            <a id="adminTopMobileHostBtn" href="/host/mobile" target="_blank" class="top-btn">📲 모바일 호스트</a>
             <a href="/portal" class="top-btn">🏢 비즈니스 관제 포털</a>
             <a href="/" class="top-btn">🌐 홍보 홈페이지</a>
             <a href="{{ mall_public_url }}" target="_blank" rel="noopener" class="top-btn">🛍️ 독립 쇼핑몰 ↗</a>

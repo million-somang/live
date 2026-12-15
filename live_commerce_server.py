@@ -745,6 +745,7 @@ def _studio_security_gateway():
                 "/obs-studio": "/obs-studio",
                 "/studio": "/studio",
                 "/host": "/host",
+                "/host/mobile": "/host/mobile",
                 "/host/site-controller": "/host/site-controller",
                 "/inventory": "/inventory",
                 "/cs": "/cs",
@@ -7471,6 +7472,16 @@ def host_prompter_view():
     return resp
 
 
+@app.route('/host/mobile', methods=['GET'])
+def host_mobile_view():
+    """모바일 기기 전용 쇼호스트 화면"""
+    from flask import make_response
+    resp = make_response(render_template('host_mobile.html'))
+    resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    resp.headers['Pragma'] = 'no-cache'
+    return resp
+
+
 @app.route('/api/host/data', methods=['GET'])
 def api_host_data():
     """쇼호스트 화면 실시간 큐, 핀 질문, 타이머, 전체/핀 상품, 매출 지표, 전체 실시간 채팅 반환"""
@@ -7485,7 +7496,7 @@ def api_host_data():
     # 구버전 /host 탭(v=site2 미적용 상태)이 열려 있는 경우 자동으로 최신 /host 페이지로 즉시 새로고침 유도
     referer = request.headers.get('Referer', '')
     client_ver = request.args.get('v', '')
-    is_legacy_host_tab = ('/host' in referer) and ('/host/site-controller' not in referer) and (client_ver != 'site2')
+    is_legacy_host_tab = ('/host' in referer) and ('/host/site-controller' not in referer) and ('/host/mobile' not in referer) and (client_ver != 'site2')
     if is_legacy_host_tab:
         obs_base = str(getattr(g, "obs_base_url", "") or "").rstrip("/")
         reload_host_path = f"{obs_base}/host" if obs_base else "/host"

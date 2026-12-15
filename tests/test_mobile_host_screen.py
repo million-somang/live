@@ -1,0 +1,953 @@
+# -*- coding: utf-8 -*-
+"""
+모바일 전용 쇼호스트 화면(/host/mobile) 블랙박스 인수 및 회귀 검증 (Milestone 3):
+- 인증, Cache-Control(no-store), 테넌트 경로 격리(/<slug>/obs/host/mobile) 및 교차 테넌트 403 차단
+- 기존 PC 호스트 프롬프터(/host, templates/host_prompter.html) 무변경·정상 동작 유지
+- GNB(/portal), 메인 포털(/portal), 통합 스튜디오(/live-studio), 관리자(/admin) 메뉴에서 모바일·PC 모두 새 창(target="_blank") 진입 및 무오류 검증
+- 모바일(390x844, 375x667) · PC(1280x800) 뷰포트 무스크롤, 상단 2/3 영상 전용 + 하단 1/3 채팅/제품 분할 비율 검증
+- 하단 1/3 초기 채팅 상태, 미핀 대기 상태, 터치/클릭 전환, 내부 스크롤 독립성, >8px 드래그 및 [data-no-panel-toggle] 오동작 방지
+- 헤드리스 카메라 버튼 비차단 안내(#mobileHostCamHint) 및 오류 0건
+- 호스트 프롬프트 팝업(#hostPromptModal) 열기/실시간 동기화/CSRF 확인·닫기(200)/닫힘 후 2/3+1/3 레이아웃 보존
+"""
+
+import logging
+import os
+import shutil
+import sys
+import tempfile
+import threading
+
+import pytest
+from playwright.sync_api import sync_playwright
+from werkzeug.serving import make_server
+
+logging.getLogger("werkzeug").setLevel(logging.ERROR)
+
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+MALL_DIR = os.path.join(ROOT_DIR, "shopping_mall")
+if MALL_DIR not in sys.path:
+    sys.path.insert(0, MALL_DIR)
+
+import database
+import live_commerce_server
+import mall_database
+import security_core
+import tenant_core
+import tenant_provisioning
+import tenant_runtime
+
+
+def _setup_isolated_dbs(monkeypatch, prefix: str, seed_product: bool = False):
+    tmp_dir = tempfile.mkdtemp(prefix=prefix)
+    obs_db_path = os.path.join(tmp_dir, "live_commerce.db")
+    mall_db_path = os.path.join(tmp_dir, "shopping_mall.db")
+
+    monkeypatch.setattr(database, "DB_PATH", obs_db_path)
+    database.init_db(reset=True, db_path=obs_db_path)
+    database.ensure_default_studio_admin()
+
+    admin_res = database.create_studio_user_by_admin(
+        username="mh_admin",
+        email="mh_admin@example.com",
+        password="AdminPassword123!",
+        display_name="모바일호스트관리자",
+        role="ADMIN",
+        status="APPROVED",
+    )
+    assert admin_res.get("ok"), admin_res
+
+    if seed_product:
+        database.add_product({
+            "num": 1,
+            "name": "모바일 호스트 테스트 니트",
+            "price": 39000,
+            "consumer_price": 59000,
+            "options": [
+                {"color": "아이보리", "size": "F", "stock": 12},
+                {"color": "네이비", "size": "F", "stock": 8},
+            ],
+            "specs": "울 블렌드 80% / 신축성 우수 / 방송 특가",
+        })
+
+    monkeypatch.setattr(mall_database, "MALL_DB_PATH", mall_db_path)
+    mall_database.init_mall_db(db_path=mall_db_path, create_default_admin=True)
+    monkeypatch.setattr(tenant_provisioning, "PROJECT_ROOT", tmp_dir)
+
+    tenant_runtime._tenant_token_epochs.clear()
+    tenant_runtime._tenant_stream_stopped.clear()
+    tenant_runtime._tenant_runtime_states.clear()
+    live_commerce_server._cached_tenant_cam_tokens.clear()
+    live_commerce_server._cached_tenant_ov_tokens.clear()
+    security_core.rate_limiter._hits.clear()
+
+    live_commerce_server.app.config["TESTING"] = True
+    return tmp_dir, database.get_studio_user_by_id(admin_res["user_id"])
+
+
+@pytest.fixture
+def isolated_env(monkeypatch):
+    tmp_dir, admin_user = _setup_isolated_dbs(monkeypatch, "mobile_host_int_", seed_product=True)
+    try:
+        yield {"tmp_dir": tmp_dir, "admin_user": admin_user}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+@pytest.fixture
+def live_server_url(monkeypatch):
+    tmp_dir, _ = _setup_isolated_dbs(monkeypatch, "mobile_host_e2e_", seed_product=True)
+    server = make_server("127.0.0.1", 0, live_commerce_server.app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    try:
+        yield base_url
+    finally:
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _create_approved_tenant(slug: str, username: str, base_dir: str) -> dict:
+    res = database.create_studio_user(
+        username=username,
+        email=f"{username}@example.com",
+        password="SellerPassword123!",
+        display_name=f"스토어 {slug}",
+        phone="010-1234-5678",
+        tenant_slug=slug,
+        require_slug=True,
+    )
+    assert res.get("ok"), res
+    uid = res.get("user_id") or (res.get("user") or {}).get("id")
+    prov = tenant_provisioning.provision_tenant_for_user(uid, base_dir=base_dir)
+    assert prov.get("ok"), prov
+    return database.get_studio_user_by_id(uid)
+
+
+def _set_studio_session(client, user: dict):
+    with client.session_transaction() as sess:
+        sess["studio_user_id"] = user["id"]
+        sess["studio_role"] = user["role"]
+        sess["studio_username"] = user["username"]
+        sess["studio_tenant_slug"] = user.get("tenant_slug") or ""
+
+
+def _login_studio_playwright(page, base_url: str, username: str = "mh_admin", password: str = "AdminPassword123!"):
+    security_core.rate_limiter._hits.clear()
+    page.goto(f"{base_url}/auth/login", wait_until="domcontentloaded")
+    page.fill('input[name="login_id"], #login_id', username)
+    page.fill('input[name="password"], #password', password)
+    with page.expect_navigation(wait_until="domcontentloaded"):
+        page.click('button[type="submit"]')
+
+
+def _login_admin_playwright(page, base_url: str, username: str = "mh_admin", password: str = "AdminPassword123!"):
+    security_core.rate_limiter._hits.clear()
+    page.goto(f"{base_url}/admin/login", wait_until="domcontentloaded")
+    page.fill('input[name="login_id"], #login_id', username)
+    page.fill('input[name="password"], #password', password)
+    with page.expect_navigation(wait_until="domcontentloaded"):
+        page.click('button[type="submit"]')
+
+
+def _attach_error_collectors(page):
+    page_errors = []
+    console_errors = []
+    bad_responses = []
+
+    def on_pageerror(err):
+        page_errors.append(str(err))
+
+    def on_console(msg):
+        if msg.type == "error":
+            text = msg.text or ""
+            if "127.0.0.1:5000" in text or "ERR_CONNECTION_REFUSED" in text:
+                return
+            console_errors.append(text)
+
+    def on_response(resp):
+        url = resp.url or ""
+        if not url.startswith("http://127.0.0.1:"):
+            return
+        if ":5000/" in url:
+            return
+        if resp.status >= 500 or (resp.status >= 400 and resp.status not in (404,)):
+            bad_responses.append(f"{resp.status} {url}")
+        elif resp.status == 404 and "/favicon.ico" not in url and "/uploads/" not in url:
+            bad_responses.append(f"{resp.status} {url}")
+
+    page.on("pageerror", on_pageerror)
+    page.on("console", on_console)
+    page.on("response", on_response)
+    return page_errors, console_errors, bad_responses
+
+
+def _assert_no_errors(page_errors, console_errors, bad_responses, label: str = ""):
+    prefix = f"[{label}] " if label else ""
+    assert page_errors == [], f"{prefix}pageerror 발생: {page_errors}"
+    assert console_errors == [], f"{prefix}console.error 발생: {console_errors}"
+    assert bad_responses == [], f"{prefix}비정상 HTTP 응답: {bad_responses}"
+
+
+def _measure_layout(page):
+    return page.evaluate(
+        """() => {
+            const doc = document.documentElement;
+            const vh = window.innerHeight;
+            const vw = window.innerWidth;
+            const vSec = document.getElementById('mobileHostVideoSection');
+            const bSec = document.getElementById('mobileHostBottomSection');
+            const modal = document.getElementById('hostPromptModal');
+            const chatView = document.getElementById('mobileHostChatView');
+            const prodView = document.getElementById('mobileHostProductView');
+            const vRect = vSec ? vSec.getBoundingClientRect() : null;
+            const bRect = bSec ? bSec.getBoundingClientRect() : null;
+            const isVis = (el) => {
+                if (!el) return false;
+                const st = getComputedStyle(el);
+                const r = el.getBoundingClientRect();
+                return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+            };
+            const chatInsideVideo = !!(vSec && chatView && vSec.contains(chatView));
+            const prodInsideVideo = !!(vSec && prodView && vSec.contains(prodView));
+            const modalInsideVideo = !!(vSec && modal && vSec.contains(modal));
+            const hasVideoChild = !!(vSec && vSec.querySelector('#mobileHostCameraVideo, #mobileHostMonitorVideo, #mobileHostStreamImg'));
+            return {
+                scrollHeight: doc.scrollHeight,
+                scrollWidth: doc.scrollWidth,
+                innerHeight: vh,
+                innerWidth: vw,
+                videoHeight: vRect ? vRect.height : 0,
+                videoTop: vRect ? vRect.top : -1,
+                videoBottom: vRect ? vRect.bottom : -1,
+                videoRatio: vRect && vh > 0 ? vRect.height / vh : 0,
+                bottomHeight: bRect ? bRect.height : 0,
+                bottomTop: bRect ? bRect.top : -1,
+                bottomRatio: bRect && vh > 0 ? bRect.height / vh : 0,
+                chatInsideVideo,
+                prodInsideVideo,
+                modalInsideVideo,
+                hasVideoChild,
+                chatVisible: isVis(chatView),
+                prodVisible: isVis(prodView),
+                modalVisible: isVis(modal),
+            };
+        }"""
+    )
+
+
+def _assert_2_3_and_1_3_layout(metrics: dict, label: str = ""):
+    prefix = f"[{label}] " if label else ""
+    assert metrics["scrollHeight"] <= metrics["innerHeight"], (
+        f"{prefix}페이지 세로 스크롤 발생: {metrics}"
+    )
+    assert metrics["scrollWidth"] <= metrics["innerWidth"], (
+        f"{prefix}페이지 가로 스크롤 발생: {metrics}"
+    )
+    assert metrics["hasVideoChild"], f"{prefix}상단 영상 영역에 영상 요소 누락: {metrics}"
+    assert not metrics["chatInsideVideo"] and not metrics["prodInsideVideo"] and not metrics["modalInsideVideo"], (
+        f"{prefix}상단 영상 영역에 비영상 UI 포함: {metrics}"
+    )
+    assert 0.63 <= metrics["videoRatio"] <= 0.70, (
+        f"{prefix}상단 영상 영역 높이 비율(2/3) 이탈: {metrics['videoRatio']:.4f} ({metrics})"
+    )
+    assert 0.30 <= metrics["bottomRatio"] <= 0.37, (
+        f"{prefix}하단 영역 높이 비율(1/3) 이탈: {metrics['bottomRatio']:.4f} ({metrics})"
+    )
+    assert abs(metrics["videoBottom"] - metrics["bottomTop"]) <= 2, (
+        f"{prefix}상단/하단 영역 경계 어긋남: {metrics}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. 인증, 캐시 헤더, 테넌트 라우팅 격리 및 기존 PC /host 무변경 검증
+# ---------------------------------------------------------------------------
+
+def test_host_mobile_auth_cache_and_tenant_routing(isolated_env):
+    assert "host" in tenant_core.RESERVED_SLUGS
+    client = live_commerce_server.app.test_client()
+
+    # 1) 비로그인 /host/mobile -> 302 /auth/login
+    unauth = client.get("/host/mobile", follow_redirects=False)
+    assert unauth.status_code == 302
+    assert "/auth/login" in (unauth.headers.get("Location") or "")
+
+    # 2) 승인된 관리자 /host/mobile -> 200 + no-store + #mobileHostShell
+    _set_studio_session(client, isolated_env["admin_user"])
+    admin_resp = client.get("/host/mobile", follow_redirects=False)
+    assert admin_resp.status_code == 200
+    cache_ctrl = admin_resp.headers.get("Cache-Control") or ""
+    assert "no-store" in cache_ctrl
+    assert admin_resp.headers.get("Pragma") == "no-cache"
+    admin_html = admin_resp.get_data(as_text=True)
+    assert 'id="mobileHostShell"' in admin_html
+    assert 'id="mobileHostVideoSection"' in admin_html
+    assert 'id="mobileHostBottomSection"' in admin_html
+    assert 'id="hostPromptModal"' in admin_html
+
+    # 3) /api/host/data 레거시 /host 강제 리로드 Referer 가드 제외 확인
+    api_resp = client.get("/api/host/data", headers={"Referer": "http://127.0.0.1/host/mobile"})
+    assert api_resp.status_code == 200
+    api_json = api_resp.get_json() or {}
+    pinned_q = api_json.get("pinned_question")
+    if isinstance(pinned_q, dict):
+        assert "force-reload.png" not in (pinned_q.get("question") or "")
+
+    # 4) 승인된 테넌트 사용자: /host/mobile -> 302 /<slug>/obs/host/mobile
+    tenant_a = _create_approved_tenant("sora-shop", "sora_owner", isolated_env["tmp_dir"])
+    _create_approved_tenant("bada-shop", "bada_owner", isolated_env["tmp_dir"])
+
+    t_client = live_commerce_server.app.test_client()
+    _set_studio_session(t_client, tenant_a)
+
+    legacy_redir = t_client.get("/host/mobile?from=menu", follow_redirects=False)
+    assert legacy_redir.status_code == 302
+    assert (legacy_redir.headers.get("Location") or "").endswith("/sora-shop/obs/host/mobile?from=menu")
+
+    # 5) /<slug>/obs/host/mobile -> 200 + window.__OBS_BASE_URL__ == "/<slug>/obs"
+    tenant_resp = t_client.get("/sora-shop/obs/host/mobile", follow_redirects=False)
+    assert tenant_resp.status_code == 200
+    assert "no-store" in (tenant_resp.headers.get("Cache-Control") or "")
+    tenant_html = tenant_resp.get_data(as_text=True)
+    assert 'id="mobileHostShell"' in tenant_html
+    assert '"/sora-shop/obs"' in tenant_html
+    assert "__OBS_BASE_URL__" in tenant_html
+
+    # 6) 교차 테넌트 접근 차단 -> 403
+    cross_resp = t_client.get("/bada-shop/obs/host/mobile", follow_redirects=False)
+    assert cross_resp.status_code == 403
+
+
+def test_pc_host_prompter_preserved(isolated_env):
+    client = live_commerce_server.app.test_client()
+    _set_studio_session(client, isolated_env["admin_user"])
+
+    resp = client.get("/host", follow_redirects=False)
+    assert resp.status_code == 200
+    assert "no-store" in (resp.headers.get("Cache-Control") or "")
+    html = resp.get_data(as_text=True)
+    for marker in (
+        'id="pdCueBanner"',
+        'id="pinnedQuestionBox"',
+        'id="hostTimerBadge"',
+        'class="host-split-layout"',
+    ):
+        assert marker in html, f"기존 PC /host 필수 요소 누락: {marker}"
+    assert 'id="mobileHostShell"' not in html
+
+
+def test_menu_entries_present_and_tenant_scoped_in_html(isolated_env):
+    admin_client = live_commerce_server.app.test_client()
+    _set_studio_session(admin_client, isolated_env["admin_user"])
+
+    portal_html = admin_client.get("/portal").get_data(as_text=True)
+    assert 'id="gnbMobileHostLink"' in portal_html
+    assert 'id="portalCardMobileHost"' in portal_html
+    assert 'href="/host/mobile"' in portal_html
+
+    studio_html = admin_client.get("/live-studio").get_data(as_text=True)
+    assert 'id="btnMenuMobileHost"' in studio_html
+    assert 'id="btnOpenMobileHostDirecting"' in studio_html
+
+    # 테넌트 세션 시 메뉴 링크에 /<slug>/obs/host/mobile 바인딩 확인
+    tenant_a = _create_approved_tenant("momo-shop", "momo_owner", isolated_env["tmp_dir"])
+    t_client = live_commerce_server.app.test_client()
+    _set_studio_session(t_client, tenant_a)
+    t_portal = t_client.get("/momo-shop/obs/portal").get_data(as_text=True)
+    assert 'href="/momo-shop/obs/host/mobile"' in t_portal
+    t_studio = t_client.get("/momo-shop/obs/live-studio").get_data(as_text=True)
+    assert 'href="/momo-shop/obs/host/mobile"' in t_studio
+
+
+# ---------------------------------------------------------------------------
+# 2. Playwright: 메뉴 진입(모바일/PC target="_blank"), 레이아웃, 터치 전환, 카메라, 팝업
+# ---------------------------------------------------------------------------
+
+def _verify_opened_mobile_host_tab(context, trigger_action, label: str, expected_obs_base: str = ""):
+    with context.expect_page() as page_info:
+        trigger_action()
+    new_page = page_info.value
+    err_collectors = _attach_error_collectors(new_page)
+    new_page.wait_for_load_state("domcontentloaded")
+    new_page.wait_for_selector("#mobileHostShell")
+    new_page.wait_for_timeout(250)
+    assert new_page.url.endswith("/host/mobile") or "/host/mobile?" in new_page.url, (
+        f"[{label}] 잘못된 URL로 열림: {new_page.url}"
+    )
+    obs_base = new_page.evaluate("() => window.__OBS_BASE_URL__ || ''")
+    assert obs_base == expected_obs_base, f"[{label}] __OBS_BASE_URL__ 불일치: {obs_base}"
+    _assert_no_errors(*err_collectors, label=f"{label}-new-tab")
+    new_page.close()
+
+
+@pytest.mark.parametrize("viewport", [(390, 844), (1280, 800)])
+def test_menu_links_open_mobile_host_in_new_tab(live_server_url, viewport):
+    width, height = viewport
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": width, "height": height})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        try:
+            _login_studio_playwright(page, live_server_url)
+
+            # 1) /portal: GNB(#gnbMobileHostLink) + 포털 카드(#portalCardMobileHost)
+            page.goto(f"{live_server_url}/portal", wait_until="domcontentloaded")
+            page.wait_for_selector("#portalCardMobileHost")
+            assert page.locator("#gnbMobileHostLink").get_attribute("target") == "_blank"
+            assert page.locator("#portalCardMobileHost").get_attribute("target") == "_blank"
+            _verify_opened_mobile_host_tab(
+                context,
+                lambda: page.locator("#gnbMobileHostLink").click(),
+                f"portal-gnb-{width}x{height}",
+            )
+            _verify_opened_mobile_host_tab(
+                context,
+                lambda: page.locator("#portalCardMobileHost").click(),
+                f"portal-card-{width}x{height}",
+            )
+
+            # 2) /live-studio: 더보기 팝오버(#btnMenuMobileHost) + 쇼호스트 지시 패널(#btnOpenMobileHostDirecting)
+            page.goto(f"{live_server_url}/live-studio", wait_until="domcontentloaded")
+            page.wait_for_selector("#unifiedWorkspace")
+            page.click("#btnHeaderMoreMenu")
+            page.wait_for_selector("#headerMoreMenuPopover.open")
+            assert page.locator("#btnMenuMobileHost").get_attribute("target") == "_blank"
+            _verify_opened_mobile_host_tab(
+                context,
+                lambda: page.click("#btnMenuMobileHost"),
+                f"studio-more-menu-{width}x{height}",
+            )
+            # 팝오버 닫고 쇼호스트 지시 탭으로 이동
+            page.evaluate("() => window.toggleHeaderMoreMenu && window.toggleHeaderMoreMenu(false)")
+            page.click('[data-bc-tab-btn="directing"]')
+            page.wait_for_selector("#btnOpenMobileHostDirecting")
+            assert page.locator("#btnOpenMobileHostDirecting").get_attribute("target") == "_blank"
+            _verify_opened_mobile_host_tab(
+                context,
+                lambda: page.click("#btnOpenMobileHostDirecting"),
+                f"studio-directing-{width}x{height}",
+            )
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label=f"menu-host-{width}x{height}")
+            page.close()
+
+            # 3) /admin: 별도 페이지에서 로그인·진입 (/live-studio 폴링 중 이탈로 인한 fetch 중단 방지)
+            admin_page = context.new_page()
+            admin_errs = _attach_error_collectors(admin_page)
+            _login_admin_playwright(admin_page, live_server_url)
+            admin_page.wait_for_selector("#adminTopMobileHostBtn")
+            assert admin_page.locator("#adminTopMobileHostBtn").get_attribute("target") == "_blank"
+            _verify_opened_mobile_host_tab(
+                context,
+                lambda: admin_page.locator("#adminTopMobileHostBtn").click(),
+                f"admin-top-{width}x{height}",
+            )
+            _assert_no_errors(*admin_errs, label=f"admin-menu-host-{width}x{height}")
+        finally:
+            context.close()
+            browser.close()
+
+
+@pytest.mark.parametrize("viewport", [(390, 844), (375, 667), (1280, 800)])
+def test_mobile_host_layout_and_split_ratios(live_server_url, viewport):
+    width, height = viewport
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": width, "height": height})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        try:
+            _login_studio_playwright(page, live_server_url)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#mobileHostShell")
+            page.wait_for_timeout(300)
+
+            metrics = _measure_layout(page)
+            _assert_2_3_and_1_3_layout(metrics, label=f"{width}x{height}")
+            assert metrics["chatVisible"] is True
+            assert metrics["prodVisible"] is False
+            assert metrics["modalVisible"] is False
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label=f"layout-{width}x{height}")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_bottom_panel_initial_toggle_scroll_and_drag_guard(live_server_url):
+    # 미핀 상태 보장 + 채팅 다건 시드
+    database.set_overlay_state("pinned_product_num", None)
+    for i in range(45):
+        database.save_chat("YOUTUBE", f"시청자{i}", f"테스트 채팅 메시지 #{i} <script>bad()</script>", category="CHAT", dedup_window_sec=0)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True)
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        try:
+            _login_studio_playwright(page, live_server_url)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#mobileHostShell")
+
+            # 초기 채팅 목록 동기화 대기 및 XSS 이스케이프 검증
+            page.wait_for_function(
+                "() => { const el = document.getElementById('mobileHostChatList'); return el && el.children.length >= 30; }"
+            )
+            assert page.locator("#mobileHostChatView").is_visible()
+            assert not page.locator("#mobileHostProductView").is_visible()
+            assert page.locator("#mobileHostChatList script").count() == 0
+
+            # 내부 스크롤 독립성 검증 (채팅 리스트만 스크롤, 페이지는 무스크롤)
+            scroll_info = page.evaluate(
+                """() => {
+                    const list = document.getElementById('mobileHostChatList');
+                    const before = list.scrollTop;
+                    list.scrollTop = 180;
+                    return {
+                        sh: list.scrollHeight,
+                        ch: list.clientHeight,
+                        before,
+                        after: list.scrollTop,
+                        docSh: document.documentElement.scrollHeight,
+                        ih: window.innerHeight,
+                    };
+                }"""
+            )
+            assert scroll_info["sh"] > scroll_info["ch"], f"채팅 리스트 내부 오버플로 미발생: {scroll_info}"
+            assert scroll_info["after"] > 0, f"채팅 리스트 내부 스크롤 불가: {scroll_info}"
+            assert scroll_info["docSh"] <= scroll_info["ih"], f"내부 스크롤 후 페이지 스크롤 발생: {scroll_info}"
+
+            # >8px 포인터 드래그 시 패널 전환되지 않음
+            box = page.locator("#mobileHostChatList").bounding_box()
+            assert box
+            cx = box["x"] + box["width"] / 2
+            cy = box["y"] + box["height"] / 2
+            page.mouse.move(cx, cy)
+            page.mouse.down()
+            page.mouse.move(cx, cy - 40, steps=6)
+            page.mouse.up()
+            page.wait_for_timeout(120)
+            assert page.locator("#mobileHostChatView").is_visible(), "채팅 리스트 드래그(>8px)로 제품 정보로 전환되면 안 됩니다."
+            assert not page.locator("#mobileHostProductView").is_visible()
+
+            # [data-no-panel-toggle] 필터 버튼 및 프롬프트 버튼 클릭 시 패널 전환 안 됨
+            filter_btns = page.locator(".mh-filter-btn")
+            assert filter_btns.count() >= 2
+            filter_btns.nth(1).click()
+            filter_btns.nth(0).click()
+            assert page.locator("#mobileHostChatView").is_visible()
+            assert not page.locator("#mobileHostProductView").is_visible()
+
+            page.click("#btnOpenHostPromptPopup")
+            assert page.locator("#hostPromptModal").is_visible()
+            assert page.locator("#mobileHostChatView").is_visible()
+            page.click("#btnCloseHostPromptPopup")
+            assert not page.locator("#hostPromptModal").is_visible()
+
+            # 헤더 탭 -> 제품 정보 전환 + 미핀 대기 상태 정상 렌더링 검증
+            page.tap("#mobileHostBottomHeader", position={"x": 40, "y": 14})
+            page.wait_for_timeout(120)
+            assert not page.locator("#mobileHostChatView").is_visible()
+            assert page.locator("#mobileHostProductView").is_visible()
+
+            assert "대기" in page.locator("#mobileProdNum").inner_text()
+            assert "현재 핀 고정 상품 없음" in page.locator("#mobileProdName").inner_text()
+            assert page.locator("#mobileProdSpecs").is_visible()
+            assert not page.locator("#mobileProdConsPrice").is_visible()
+            assert not page.locator("#mobileProdDiscount").is_visible()
+            assert not page.locator("#mobileProdStock").is_visible()
+            assert not page.locator("#mobileProdOptions").is_visible()
+            assert "모바일 호스트 테스트 니트" in page.locator("#mobileHostAllProductsList").inner_text()
+
+            # 다시 하단 영역 탭 -> 채팅 복귀
+            page.tap("#mobileHostBottomHeader", position={"x": 40, "y": 14})
+            page.wait_for_timeout(120)
+            assert page.locator("#mobileHostChatView").is_visible()
+            assert not page.locator("#mobileHostProductView").is_visible()
+
+            # 본문 중립 영역 클릭으로도 전환/복귀 가능
+            page.click("#mobileHostBottomSection")
+            page.wait_for_timeout(100)
+            assert page.locator("#mobileHostProductView").is_visible()
+            page.click("#mobileHostBottomSection")
+            page.wait_for_timeout(100)
+            assert page.locator("#mobileHostChatView").is_visible()
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="toggle-scroll-drag")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_camera_button_headless_degradation(live_server_url):
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        dialogs = []
+        page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+        try:
+            _login_studio_playwright(page, live_server_url)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+
+            # 헤드리스/미지원 환경에서도 alert 없이 비차단 안내(#mobileHostCamHint) 표시
+            page.evaluate(
+                """() => {
+                    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+                        Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                            configurable: true,
+                            value: () => Promise.reject(new DOMException('Requested device not found', 'NotFoundError'))
+                        });
+                    }
+                }"""
+            )
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_selector("#mobileHostCamHint", state="visible")
+            hint_text = page.locator("#mobileHostCamHint").inner_text().strip()
+            assert len(hint_text) > 0
+            assert dialogs == [], f"카메라 실패 시 alert() 차단 다이얼로그 발생: {dialogs}"
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="camera-degradation")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_host_prompt_popup_sync_csrf_dismiss_and_close(live_server_url):
+    database.set_overlay_state("pinned_product_num", 1)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        try:
+            _login_studio_playwright(page, live_server_url)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#mobileHostShell")
+            assert not page.locator("#hostPromptModal").is_visible()
+
+            # 실제 PD API로 지시 멘트, 픽업 질문, 타이머 전송 (CSRF 자동 주입 검증 포함)
+            seed_statuses = page.evaluate(
+                """async () => {
+                    const base = window.__OBS_BASE_URL__ || '';
+                    const r1 = await fetch(base + '/api/host/cue', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ cue_text: '지금 1번 니트 소재 클로즈업 해주세요 <img src=x>', priority: 'URGENT' })
+                    });
+                    const r2 = await fetch(base + '/api/host/pin-question', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ user: '김라이브', question: '세탁기 울코스 가능한가요?', platform: 'YOUTUBE' })
+                    });
+                    const r3 = await fetch(base + '/api/host/timer', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ action: 'start', minutes: 3, label: '타임특가' })
+                    });
+                    return [r1.status, r2.status, r3.status];
+                }"""
+            )
+            assert seed_statuses == [200, 200, 200], f"프롬프트 데이터 시드 실패: {seed_statuses}"
+
+            # 폴링으로 동기화될 때까지 대기 후 팝업 열기
+            page.wait_for_function(
+                """() => {
+                    const cue = document.getElementById('mobilePromptCueText');
+                    return cue && cue.textContent.includes('지금 1번 니트 소재 클로즈업');
+                }"""
+            )
+            page.click("#btnOpenHostPromptPopup")
+            page.wait_for_selector("#hostPromptModal", state="visible")
+
+            assert "지금 1번 니트 소재 클로즈업 해주세요" in page.locator("#mobilePromptCueText").inner_text()
+            assert page.locator("#mobilePromptCueText img").count() == 0
+            assert "김라이브" in page.locator("#mobilePromptQuestionUser").inner_text()
+            assert "세탁기 울코스 가능한가요?" in page.locator("#mobilePromptQuestionText").inner_text()
+            assert page.locator("#mobilePromptTimerBox").is_visible()
+            assert "울 블렌드 80%" in page.locator("#mobilePromptSpecsText").inner_text()
+
+            # 1) 전달 질문 닫기 (POST /api/host/clear-question, CSRF 검증 200)
+            with page.expect_response(lambda r: r.url.endswith("/api/host/clear-question") and r.request.method == "POST") as q_resp_info:
+                page.locator("#mobilePromptQuestionBox button").first.click()
+            assert q_resp_info.value.status == 200
+
+            # 2) PD 지시 확인 (POST /api/host/clear-cues, CSRF 검증 200)
+            with page.expect_response(lambda r: r.url.endswith("/api/host/clear-cues") and r.request.method == "POST") as c_resp_info:
+                page.locator("#mobilePromptCueBox button").first.click()
+            assert c_resp_info.value.status == 200
+
+            page.wait_for_function(
+                """() => {
+                    const cue = document.getElementById('mobilePromptCueText');
+                    return cue && cue.textContent.includes('전달된 PD 지시가 없습니다.');
+                }"""
+            )
+
+            # 닫기 버튼(#btnCloseHostPromptPopup)으로 닫기
+            page.click("#btnCloseHostPromptPopup")
+            assert not page.locator("#hostPromptModal").is_visible()
+
+            # 백드롭 클릭으로 닫기
+            page.click("#btnOpenHostPromptPopup")
+            assert page.locator("#hostPromptModal").is_visible()
+            page.click("#hostPromptModal", position={"x": 4, "y": 4})
+            assert not page.locator("#hostPromptModal").is_visible()
+
+            # Escape 키로 닫기
+            page.click("#btnOpenHostPromptPopup")
+            assert page.locator("#hostPromptModal").is_visible()
+            page.keyboard.press("Escape")
+            assert not page.locator("#hostPromptModal").is_visible()
+
+            # 팝업 닫힘 후 2/3 + 1/3 레이아웃 및 무스크롤 불변성 유지 검증
+            metrics = _measure_layout(page)
+            _assert_2_3_and_1_3_layout(metrics, label="after-modal-close")
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="prompt-popup")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_camera_getusermedia_race_and_track_leak_regression(live_server_url):
+    """[회귀] 비동기 getUserMedia 경합(Start -> Flip -> Stop) 및 중복 Start 시 카메라 꺼짐 상태 유지와 트랙 누수 0건 검증."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        try:
+            _login_studio_playwright(page, live_server_url)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+
+            # 제어 가능한 지연 getUserMedia 및 가짜 MediaStreamTrack 모킹
+            page.evaluate(
+                """() => {
+                    window.__pendingGUM = [];
+                    window.__trackedStreams = [];
+                    const makeFakeStream = (id, facingMode) => {
+                        const stream = new MediaStream();
+                        const track = {
+                            id: 'track_' + id,
+                            kind: 'video',
+                            readyState: 'live',
+                            stopped: false,
+                            facingMode,
+                            stop() {
+                                this.stopped = true;
+                                this.readyState = 'ended';
+                            }
+                        };
+                        stream.getTracks = () => [track];
+                        stream.getVideoTracks = () => [track];
+                        stream.getAudioTracks = () => [];
+                        window.__trackedStreams.push({ id, facingMode, stream, track });
+                        return stream;
+                    };
+                    if (!navigator.mediaDevices) {
+                        Object.defineProperty(navigator, 'mediaDevices', {
+                            configurable: true,
+                            value: {}
+                        });
+                    }
+                    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                        configurable: true,
+                        value: (constraints) => new Promise((resolve, reject) => {
+                            const id = window.__pendingGUM.length + 1;
+                            const facing = constraints?.video?.facingMode || 'unknown';
+                            window.__pendingGUM.push({
+                                id,
+                                facing,
+                                resolve: () => resolve(makeFakeStream(id, facing)),
+                                reject: (err) => reject(err)
+                            });
+                        })
+                    });
+                }"""
+            )
+
+            # (a) Start -> resolve #1 -> Flip(pending #2) -> Stop -> resolve #2 -> 카메라 OFF 유지 & 모든 트랙 stop()
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => window.__pendingGUM.length === 1")
+            page.evaluate("() => window.__pendingGUM[0].resolve()")
+            page.wait_for_selector("#btnMobileHostCamFlip", state="visible")
+
+            page.click("#btnMobileHostCamFlip")
+            page.wait_for_function("() => window.__pendingGUM.length === 2")
+
+            # Flip의 getUserMedia(#2)가 아직 대기 중일 때 Stop 클릭
+            page.click("#btnMobileHostCamToggle")
+            page.evaluate("() => window.__pendingGUM[1].resolve()")
+            page.wait_for_timeout(150)
+
+            state_a = page.evaluate(
+                """() => {
+                    const v = document.getElementById('mobileHostCameraVideo');
+                    const flip = document.getElementById('btnMobileHostCamFlip');
+                    const unstopped = window.__trackedStreams.filter(s => !s.track.stopped).map(s => s.id);
+                    return {
+                        srcObjectSet: !!(v && v.srcObject),
+                        flipVisible: !!(flip && getComputedStyle(flip).display !== 'none'),
+                        totalStreams: window.__trackedStreams.length,
+                        unstopped
+                    };
+                }"""
+            )
+            assert state_a["srcObjectSet"] is False, f"Stop 후 지연 resolve된 카메라가 다시 켜짐: {state_a}"
+            assert state_a["flipVisible"] is False, f"Stop 후 전환 버튼이 남아 있음: {state_a}"
+            assert state_a["totalStreams"] == 2
+            assert state_a["unstopped"] == [], f"Stop 후 중지되지 않은 누수 트랙 존재: {state_a}"
+
+            # (b) getUserMedia 대기 중 Start 더블클릭 -> 선행/무효 스트림 트랙 전부 stop(), 누수 0건
+            page.evaluate(
+                """() => {
+                    window.__pendingGUM = [];
+                    window.__trackedStreams = [];
+                }"""
+            )
+            page.click("#btnMobileHostCamToggle")
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => window.__pendingGUM.length >= 1")
+            page.evaluate("() => window.__pendingGUM.forEach(item => item.resolve())")
+            page.wait_for_timeout(150)
+
+            state_b = page.evaluate(
+                """() => {
+                    const v = document.getElementById('mobileHostCameraVideo');
+                    const liveStream = v ? v.srcObject : null;
+                    const leaked = window.__trackedStreams.filter(
+                        s => s.stream !== liveStream && !s.track.stopped
+                    ).map(s => s.id);
+                    return {
+                        hasLiveStream: !!liveStream,
+                        totalStreams: window.__trackedStreams.length,
+                        leaked
+                    };
+                }"""
+            )
+            assert state_b["leaked"] == [], f"대기 중 더블클릭으로 대체된 스트림 트랙 누수 발생: {state_b}"
+
+            # 활성 스트림이 남아있다면 Stop 클릭 후 잔여 미중지 트랙 0건 확인
+            if state_b["hasLiveStream"]:
+                page.click("#btnMobileHostCamToggle")
+                page.wait_for_timeout(100)
+            remaining_unstopped = page.evaluate(
+                "() => window.__trackedStreams.filter(s => !s.track.stopped).map(s => s.id)"
+            )
+            assert remaining_unstopped == [], f"최종 Stop 후 미중지 트랙 잔존: {remaining_unstopped}"
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="camera-race-leak")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_bottom_header_double_click_selection_trap_regression(live_server_url):
+    """[회귀] #mobileHostBottomHeader 빠른 더블클릭 시 텍스트 선택 함정 없이 후속 단일 클릭 전환이 정상 동작해야 합니다."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        try:
+            _login_studio_playwright(page, live_server_url)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#mobileHostBottomModeLabel")
+
+            # 헤더 라벨 텍스트 위를 빠르게 더블클릭
+            page.locator("#mobileHostBottomModeLabel").dblclick()
+            page.wait_for_timeout(100)
+
+            selected_text = page.evaluate(
+                "() => (window.getSelection ? window.getSelection().toString().trim() : '')"
+            )
+            assert selected_text == "", (
+                f"헤더 더블클릭 시 텍스트 선택이 남아 이후 패널 전환을 차단함: {selected_text!r}"
+            )
+
+            # 더블클릭 직후의 활성 패널 상태에서 단일 클릭 시 반대 패널로 전환되고, 다시 클릭 시 복귀해야 함
+            chat_before = page.locator("#mobileHostChatView").is_visible()
+            page.click("#mobileHostBottomHeader", position={"x": 40, "y": 14})
+            page.wait_for_timeout(100)
+            chat_after_one = page.locator("#mobileHostChatView").is_visible()
+            prod_after_one = page.locator("#mobileHostProductView").is_visible()
+            assert chat_after_one != chat_before, "더블클릭 이후 단일 클릭 전환이 동작하지 않음"
+            assert prod_after_one is (not chat_after_one)
+
+            page.click("#mobileHostBottomHeader", position={"x": 40, "y": 14})
+            page.wait_for_timeout(100)
+            assert page.locator("#mobileHostChatView").is_visible() is chat_before
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="header-dblclick")
+        finally:
+            context.close()
+            browser.close()
+
+
+@pytest.mark.parametrize("viewport", [(390, 844), (768, 1024)])
+def test_admin_mobile_and_tablet_topbar_no_horizontal_overflow_regression(live_server_url, viewport):
+    """[회귀] 모바일(390x844) 및 태블릿(768x1024) /admin 상단 바 줄바꿈 및 가로 넘침 0px 검증."""
+    width, height = viewport
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": width, "height": height})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        try:
+            _login_admin_playwright(page, live_server_url)
+            page.wait_for_selector("#adminTopMobileHostBtn", state="visible")
+            page.wait_for_timeout(150)
+
+            overflow_info = page.evaluate(
+                """() => {
+                    const iw = window.innerWidth;
+                    const sw = document.documentElement.scrollWidth;
+                    const topbar = document.querySelector('.admin-topbar');
+                    const tbRect = topbar ? topbar.getBoundingClientRect() : null;
+                    const btns = Array.from(document.querySelectorAll('.admin-topbar .top-btn'))
+                        .filter(el => getComputedStyle(el).display !== 'none')
+                        .map(el => {
+                            const r = el.getBoundingClientRect();
+                            return {
+                                id: el.id || el.textContent.trim().slice(0, 20),
+                                left: r.left,
+                                right: r.right,
+                                width: r.width,
+                                height: r.height,
+                            };
+                        });
+                    const outOfBounds = btns.filter(b => b.left < -1 || b.right > iw + 1);
+                    return {
+                        iw,
+                        sw,
+                        topbarRight: tbRect ? tbRect.right : 0,
+                        btnCount: btns.length,
+                        outOfBounds,
+                    };
+                }"""
+            )
+            assert overflow_info["sw"] <= overflow_info["iw"], (
+                f"/admin {width}x{height} 가로 스크롤 발생: {overflow_info}"
+            )
+            assert overflow_info["topbarRight"] <= overflow_info["iw"] + 1, (
+                f"/admin {width}x{height} .admin-topbar 우측 이탈: {overflow_info}"
+            )
+            assert overflow_info["btnCount"] >= 5
+            assert overflow_info["outOfBounds"] == [], (
+                f"/admin {width}x{height} 상단 바 버튼 뷰포트 이탈: {overflow_info['outOfBounds']}"
+            )
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label=f"admin-topbar-{width}x{height}")
+        finally:
+            context.close()
+            browser.close()

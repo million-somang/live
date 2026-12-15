@@ -1,0 +1,2228 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>모바일 전용 호스트 화면 | Live Bridge</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@500;600;700;800;900&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --mh-bg: #020617;
+            --mh-surface: #ffffff;
+            --mh-surface-alt: #f8fafc;
+            --mh-border: #cbd5e1;
+            --mh-border-soft: #e2e8f0;
+            --mh-text: #0f172a;
+            --mh-text-muted: #64748b;
+            --mh-accent: #4f46e5;
+            --mh-accent-soft: #eef2ff;
+            --mh-danger: #dc2626;
+            --mh-warn: #d97706;
+            --mh-ok: #059669;
+        }
+
+        *, *::before, *::after {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100vh;
+            height: 100dvh;
+            overflow: hidden;
+            margin: 0;
+            padding: 0;
+            overscroll-behavior: none;
+            background: var(--mh-bg);
+            color: var(--mh-text);
+        }
+
+        #mobileHostShell {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+        }
+
+        /* =========================================================
+           1. 상단 2/3 영상 전용 영역 (#mobileHostVideoSection)
+           ========================================================= */
+        #mobileHostVideoSection {
+            flex: 2 1 0%;
+            min-height: 0;
+            width: 100%;
+            position: relative;
+            overflow: hidden;
+            background: #020617;
+        }
+
+        #mobileHostVideoPlaceholder {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 20px;
+            text-align: center;
+            color: #94a3b8;
+            background: radial-gradient(circle at 50% 35%, #1e293b 0%, #020617 75%);
+            z-index: 1;
+        }
+
+        #mobileHostVideoPlaceholder .mh-ph-icon {
+            font-size: 2.2rem;
+            line-height: 1;
+            opacity: 0.85;
+        }
+
+        #mobileHostVideoPlaceholder .mh-ph-title {
+            font-size: 0.95rem;
+            font-weight: 800;
+            color: #e2e8f0;
+        }
+
+        #mobileHostVideoPlaceholder .mh-ph-sub {
+            font-size: 0.78rem;
+            color: #94a3b8;
+            line-height: 1.4;
+        }
+
+        #mobileHostStreamImg,
+        #mobileHostMonitorVideo,
+        #mobileHostCameraVideo {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: none;
+            background: #020617;
+        }
+
+        #mobileHostStreamImg.fit-contain,
+        #mobileHostMonitorVideo.fit-contain {
+            object-fit: contain;
+        }
+
+        #mobileHostStreamImg {
+            z-index: 2;
+        }
+
+        #mobileHostMonitorVideo {
+            z-index: 3;
+        }
+
+        #mobileHostCameraVideo {
+            z-index: 4;
+        }
+
+        #mobileHostCameraVideo.mirrored {
+            transform: scaleX(-1);
+        }
+
+        #mobileHostCaptureCanvas {
+            display: none;
+        }
+
+        /* 우측 상단 컴팩트 카메라 제어 오버레이 */
+        #mobileHostCamFabWrap {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            z-index: 10;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 6px;
+            max-width: calc(100% - 20px);
+            pointer-events: none;
+        }
+
+        .mh-cam-btn-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            pointer-events: auto;
+        }
+
+        .mh-cam-pill {
+            border: 1px solid rgba(255, 255, 255, 0.25);
+            background: rgba(15, 23, 42, 0.72);
+            backdrop-filter: blur(8px);
+            color: #f8fafc;
+            border-radius: 999px;
+            padding: 6px 12px;
+            font-size: 0.78rem;
+            font-weight: 800;
+            line-height: 1.2;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            white-space: nowrap;
+            box-shadow: 0 4px 12px rgba(2, 6, 23, 0.35);
+            transition: background 0.15s ease, border-color 0.15s ease;
+        }
+
+        .mh-cam-pill:active {
+            transform: scale(0.97);
+        }
+
+        .mh-cam-pill.is-active {
+            background: rgba(220, 38, 38, 0.88);
+            border-color: rgba(254, 202, 202, 0.7);
+            color: #ffffff;
+        }
+
+        #btnMobileHostCamFlip {
+            display: none;
+        }
+
+        #mobileHostCamHint {
+            display: none;
+            pointer-events: auto;
+            max-width: min(300px, calc(100vw - 24px));
+            background: rgba(15, 23, 42, 0.86);
+            border: 1px solid rgba(251, 191, 36, 0.55);
+            color: #fef3c7;
+            border-radius: 10px;
+            padding: 6px 10px;
+            font-size: 0.74rem;
+            font-weight: 700;
+            line-height: 1.35;
+            text-align: right;
+            box-shadow: 0 4px 14px rgba(2, 6, 23, 0.4);
+        }
+
+        #mobileHostCamHint.is-visible {
+            display: block;
+        }
+
+        /* =========================================================
+           2. 하단 1/3 채팅 <-> 제품 정보 영역 (#mobileHostBottomSection)
+           ========================================================= */
+        #mobileHostBottomSection {
+            flex: 1 1 0%;
+            min-height: 0;
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            background: var(--mh-surface);
+            border-top: 1px solid var(--mh-border);
+            cursor: pointer;
+        }
+
+        #mobileHostBottomHeader {
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 7px 12px;
+            background: var(--mh-surface-alt);
+            border-bottom: 1px solid var(--mh-border-soft);
+            min-height: 38px;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        .mh-header-left {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+            flex: 1;
+        }
+
+        #mobileHostBottomModeLabel {
+            font-size: 0.82rem;
+            font-weight: 800;
+            color: var(--mh-text);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        #mobileHostChatCountBadge {
+            flex-shrink: 0;
+            font-size: 0.72rem;
+            font-weight: 800;
+            color: var(--mh-accent);
+            background: var(--mh-accent-soft);
+            border: 1px solid #c7d2fe;
+            border-radius: 999px;
+            padding: 2px 8px;
+            white-space: nowrap;
+        }
+
+        #btnOpenHostPromptPopup {
+            flex-shrink: 0;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            border: 1px solid #c7d2fe;
+            background: #ffffff;
+            color: #3730a3;
+            border-radius: 999px;
+            padding: 4px 10px;
+            font-size: 0.76rem;
+            font-weight: 800;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        #btnOpenHostPromptPopup:hover {
+            background: #eef2ff;
+        }
+
+        #hostPromptAlertBadge {
+            display: none;
+            align-items: center;
+            justify-content: center;
+            min-width: 16px;
+            height: 16px;
+            padding: 0 4px;
+            border-radius: 999px;
+            background: #ef4444;
+            color: #ffffff;
+            font-size: 0.66rem;
+            font-weight: 900;
+            line-height: 1;
+        }
+
+        #hostPromptAlertBadge.has-alert {
+            display: inline-flex;
+        }
+
+        #mobileHostBottomBody {
+            flex: 1 1 0%;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        /* 채팅 뷰 */
+        #mobileHostChatView {
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        .mh-chat-filter-strip {
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 10px;
+            border-bottom: 1px solid var(--mh-border-soft);
+            background: #ffffff;
+        }
+
+        .mh-filter-btn {
+            border: 1px solid var(--mh-border);
+            background: #f8fafc;
+            color: #475569;
+            border-radius: 999px;
+            padding: 3px 10px;
+            font-size: 0.74rem;
+            font-weight: 800;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+
+        .mh-filter-btn.active {
+            background: #0f172a;
+            border-color: #0f172a;
+            color: #ffffff;
+        }
+
+        #mobileHostChatList {
+            flex: 1 1 0%;
+            min-height: 0;
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+            padding: 8px 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            background: #ffffff;
+        }
+
+        .mh-chat-empty {
+            padding: 18px 10px;
+            text-align: center;
+            font-size: 0.82rem;
+            font-weight: 600;
+            color: var(--mh-text-muted);
+        }
+
+        .mh-chat-item {
+            border: 1px solid var(--mh-border-soft);
+            border-radius: 10px;
+            padding: 7px 10px;
+            background: #f8fafc;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+        }
+
+        .mh-chat-item.cat-question {
+            background: #eff6ff;
+            border-color: #bfdbfe;
+        }
+
+        .mh-chat-item.cat-order {
+            background: #fffbeb;
+            border-color: #fde68a;
+        }
+
+        .mh-chat-meta {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            font-size: 0.72rem;
+        }
+
+        .mh-chat-sender-wrap {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            min-width: 0;
+            flex: 1;
+        }
+
+        .mh-plat-tag {
+            flex-shrink: 0;
+            font-size: 0.65rem;
+            font-weight: 900;
+            padding: 1px 5px;
+            border-radius: 5px;
+            background: #e2e8f0;
+            color: #334155;
+        }
+
+        .mh-plat-tag.plat-YOUTUBE { background: #fee2e2; color: #b91c1c; }
+        .mh-plat-tag.plat-TIKTOK { background: #cffafe; color: #0e7490; }
+        .mh-plat-tag.plat-INSTAGRAM { background: #fce7f3; color: #be185d; }
+
+        .mh-cat-tag {
+            flex-shrink: 0;
+            font-size: 0.66rem;
+            font-weight: 800;
+            padding: 1px 5px;
+            border-radius: 5px;
+            background: #e2e8f0;
+            color: #334155;
+        }
+
+        .mh-cat-tag.question { background: #dbeafe; color: #1d4ed8; }
+        .mh-cat-tag.order { background: #fef3c7; color: #b45309; }
+
+        .mh-chat-sender {
+            font-weight: 800;
+            color: #0f172a;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .mh-chat-time {
+            flex-shrink: 0;
+            font-size: 0.68rem;
+            color: var(--mh-text-muted);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .mh-chat-msg {
+            font-size: 0.84rem;
+            font-weight: 600;
+            color: #1e293b;
+            line-height: 1.38;
+            word-break: break-word;
+        }
+
+        /* 제품 정보 뷰 */
+        #mobileHostProductView {
+            display: none;
+            flex-direction: column;
+            height: 100%;
+            min-height: 0;
+            overflow: hidden;
+        }
+
+        #mobileHostProductScroll {
+            height: 100%;
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+            padding: 10px 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            background: #ffffff;
+        }
+
+        #mobileHostProdCard {
+            border: 1.5px solid #c7d2fe;
+            border-radius: 12px;
+            padding: 10px 12px;
+            background: #f8fafc;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .mh-prod-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        #mobileProdNum {
+            font-size: 0.72rem;
+            font-weight: 900;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: var(--mh-accent);
+            color: #ffffff;
+            white-space: nowrap;
+        }
+
+        #mobileProdStock {
+            font-size: 0.74rem;
+            font-weight: 800;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: #ecfdf5;
+            color: #047857;
+            border: 1px solid #a7f3d0;
+            white-space: nowrap;
+        }
+
+        #mobileProdStock.low {
+            background: #fef2f2;
+            color: #b91c1c;
+            border-color: #fecaca;
+        }
+
+        #mobileProdName {
+            font-size: 0.94rem;
+            font-weight: 900;
+            color: #0f172a;
+            line-height: 1.3;
+        }
+
+        .mh-prod-price-row {
+            display: flex;
+            align-items: baseline;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        #mobileProdPrice {
+            font-size: 0.96rem;
+            font-weight: 900;
+            color: #4338ca;
+        }
+
+        #mobileProdConsPrice {
+            font-size: 0.78rem;
+            color: #94a3b8;
+            text-decoration: line-through;
+        }
+
+        #mobileProdDiscount {
+            font-size: 0.72rem;
+            font-weight: 900;
+            color: #dc2626;
+            background: #fee2e2;
+            padding: 1px 6px;
+            border-radius: 6px;
+        }
+
+        #mobileProdOptions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+        }
+
+        .mh-opt-chip {
+            font-size: 0.71rem;
+            font-weight: 700;
+            padding: 2px 7px;
+            border-radius: 6px;
+            background: #ffffff;
+            border: 1px solid var(--mh-border);
+            color: #334155;
+        }
+
+        .mh-opt-chip.low {
+            border-color: #fca5a5;
+            background: #fef2f2;
+            color: #b91c1c;
+        }
+
+        .mh-opt-chip.sold-out {
+            border-color: #e2e8f0;
+            background: #f1f5f9;
+            color: #94a3b8;
+            text-decoration: line-through;
+        }
+
+        #mobileProdSpecs {
+            font-size: 0.78rem;
+            font-weight: 600;
+            color: #334155;
+            background: #ffffff;
+            border: 1px solid var(--mh-border-soft);
+            border-radius: 8px;
+            padding: 6px 8px;
+            line-height: 1.4;
+            word-break: break-word;
+        }
+
+        .mh-lineup-title {
+            font-size: 0.76rem;
+            font-weight: 800;
+            color: #475569;
+        }
+
+        #mobileHostAllProductsList {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .mh-lineup-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 7px 10px;
+            border-radius: 10px;
+            border: 1px solid var(--mh-border-soft);
+            background: #ffffff;
+        }
+
+        .mh-lineup-item.is-pinned {
+            border-color: #818cf8;
+            background: #eef2ff;
+        }
+
+        .mh-lineup-left {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+            flex: 1;
+        }
+
+        .mh-lineup-num {
+            flex-shrink: 0;
+            font-size: 0.7rem;
+            font-weight: 900;
+            padding: 2px 6px;
+            border-radius: 6px;
+            background: #e2e8f0;
+            color: #1e293b;
+        }
+
+        .mh-lineup-name {
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: #0f172a;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .mh-lineup-right {
+            flex-shrink: 0;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 0.76rem;
+            font-weight: 800;
+        }
+
+        .mh-lineup-price {
+            color: #4338ca;
+        }
+
+        .mh-lineup-stk {
+            color: #047857;
+            font-size: 0.71rem;
+        }
+
+        .mh-lineup-stk.low {
+            color: #dc2626;
+        }
+
+        /* =========================================================
+           3. 호스트 프롬프트 팝업 (#hostPromptModal)
+           ========================================================= */
+        #hostPromptModal {
+            position: fixed;
+            inset: 0;
+            z-index: 1000;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 14px;
+            background: rgba(2, 6, 23, 0.72);
+            backdrop-filter: blur(4px);
+        }
+
+        #hostPromptModal.is-open {
+            display: flex;
+        }
+
+        #hostPromptModalCard {
+            width: 100%;
+            max-width: 480px;
+            max-height: 82dvh;
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+            background: #ffffff;
+            border-radius: 16px;
+            border: 1px solid var(--mh-border);
+            box-shadow: 0 20px 50px rgba(2, 6, 23, 0.45);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding: 14px;
+        }
+
+        .mh-modal-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid var(--mh-border-soft);
+        }
+
+        .mh-modal-title {
+            font-size: 0.98rem;
+            font-weight: 900;
+            color: #0f172a;
+        }
+
+        #btnCloseHostPromptPopup {
+            border: 1px solid var(--mh-border);
+            background: #f8fafc;
+            color: #1e293b;
+            border-radius: 8px;
+            padding: 5px 10px;
+            font-size: 0.78rem;
+            font-weight: 800;
+            cursor: pointer;
+        }
+
+        .mh-prompt-box {
+            border: 1px solid var(--mh-border-soft);
+            border-radius: 12px;
+            padding: 10px 12px;
+            background: #f8fafc;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .mh-prompt-box-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .mh-prompt-box-label {
+            font-size: 0.74rem;
+            font-weight: 900;
+            color: #475569;
+        }
+
+        .mh-prompt-action-btn {
+            border: 1px solid #cbd5e1;
+            background: #ffffff;
+            color: #0f172a;
+            border-radius: 7px;
+            padding: 3px 9px;
+            font-size: 0.74rem;
+            font-weight: 800;
+            cursor: pointer;
+        }
+
+        /* PD 큐 우선순위 스타일 */
+        #mobilePromptCueBox.cue-urgent {
+            background: #fef2f2;
+            border-color: #ef4444;
+        }
+
+        #mobilePromptCueBox.cue-warning {
+            background: #fffbeb;
+            border-color: #f59e0b;
+        }
+
+        #mobilePromptCueBox.cue-praise {
+            background: #ecfdf5;
+            border-color: #10b981;
+        }
+
+        #mobilePromptCueBox.cue-normal {
+            background: #eff6ff;
+            border-color: #3b82f6;
+        }
+
+        #mobilePromptCueBadge {
+            display: inline-block;
+            font-size: 0.7rem;
+            font-weight: 900;
+            padding: 2px 7px;
+            border-radius: 6px;
+            background: #e2e8f0;
+            color: #1e293b;
+        }
+
+        #mobilePromptCueBox.cue-urgent #mobilePromptCueBadge { background: #dc2626; color: #ffffff; }
+        #mobilePromptCueBox.cue-warning #mobilePromptCueBadge { background: #d97706; color: #ffffff; }
+        #mobilePromptCueBox.cue-praise #mobilePromptCueBadge { background: #059669; color: #ffffff; }
+        #mobilePromptCueBox.cue-normal #mobilePromptCueBadge { background: #2563eb; color: #ffffff; }
+
+        #mobilePromptCueText {
+            font-size: 0.92rem;
+            font-weight: 800;
+            color: #0f172a;
+            line-height: 1.4;
+            word-break: break-word;
+        }
+
+        #mobilePromptQuestionUser {
+            font-size: 0.76rem;
+            font-weight: 800;
+            color: #4338ca;
+        }
+
+        #mobilePromptQuestionText {
+            font-size: 0.88rem;
+            font-weight: 700;
+            color: #0f172a;
+            line-height: 1.4;
+            word-break: break-word;
+        }
+
+        .mh-timer-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 6px;
+        }
+
+        .mh-timer-cell {
+            background: #ffffff;
+            border: 1px solid var(--mh-border-soft);
+            border-radius: 8px;
+            padding: 6px 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .mh-timer-cell-label {
+            font-size: 0.68rem;
+            font-weight: 700;
+            color: #64748b;
+        }
+
+        .mh-timer-cell-val {
+            font-size: 0.82rem;
+            font-weight: 900;
+            color: #0f172a;
+            font-variant-numeric: tabular-nums;
+            word-break: break-word;
+        }
+
+        #mobilePromptSpecsText {
+            font-size: 0.82rem;
+            font-weight: 600;
+            color: #1e293b;
+            line-height: 1.45;
+            word-break: break-word;
+        }
+
+        .mh-viewers-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            padding-top: 4px;
+            border-top: 1px dashed var(--mh-border);
+            font-size: 0.74rem;
+            font-weight: 800;
+            color: #475569;
+        }
+    </style>
+</head>
+<body>
+    <div id="mobileHostShell">
+        <!-- 상단 2/3: 영상 전용 영역 -->
+        <section id="mobileHostVideoSection" aria-label="호스트 영상 영역">
+            <div id="mobileHostVideoPlaceholder">
+                <div class="mh-ph-icon">📹</div>
+                <div class="mh-ph-title">호스트 영상 대기 중</div>
+                <div class="mh-ph-sub">카메라를 켜거나 송출 모니터 신호가 수신되면 여기에 표시됩니다.</div>
+            </div>
+
+            <img id="mobileHostStreamImg" class="fit-contain" alt="실시간 방송 모니터 화면" />
+            <video id="mobileHostMonitorVideo" class="fit-contain" autoplay playsinline muted></video>
+            <video id="mobileHostCameraVideo" autoplay playsinline muted></video>
+            <canvas id="mobileHostCaptureCanvas"></canvas>
+
+            <div id="mobileHostCamFabWrap">
+                <div class="mh-cam-btn-row">
+                    <button type="button" id="btnMobileHostCamFlip" class="mh-cam-pill">🔄 전환</button>
+                    <button type="button" id="btnMobileHostCamToggle" class="mh-cam-pill">📷 카메라 켜기</button>
+                </div>
+                <div id="mobileHostCamHint" role="status" aria-live="polite"></div>
+            </div>
+        </section>
+
+        <!-- 하단 1/3: 채팅 <-> 제품 정보 터치 전환 영역 -->
+        <section id="mobileHostBottomSection" data-active-panel="chat" aria-label="채팅 및 제품 정보 영역">
+            <div id="mobileHostBottomHeader">
+                <div class="mh-header-left">
+                    <span id="mobileHostBottomModeLabel">💬 실시간 채팅 (탭하여 제품 정보)</span>
+                    <span id="mobileHostChatCountBadge">0건</span>
+                </div>
+                <button type="button" id="btnOpenHostPromptPopup" data-no-panel-toggle="true">
+                    <span>📋 프롬프트</span>
+                    <span id="hostPromptAlertBadge"></span>
+                </button>
+            </div>
+
+            <div id="mobileHostBottomBody">
+                <!-- 초기 활성 패널: 실시간 채팅 -->
+                <div id="mobileHostChatView">
+                    <div class="mh-chat-filter-strip">
+                        <button type="button" class="mh-filter-btn active" data-filter="ALL" data-no-panel-toggle="true">전체</button>
+                        <button type="button" class="mh-filter-btn" data-filter="QUESTION" data-no-panel-toggle="true">❓ 질문</button>
+                        <button type="button" class="mh-filter-btn" data-filter="ORDER" data-no-panel-toggle="true">🛒 주문</button>
+                    </div>
+                    <div id="mobileHostChatList">
+                        <div class="mh-chat-empty">표시할 실시간 채팅 내역이 없습니다.</div>
+                    </div>
+                </div>
+
+                <!-- 전환 패널: 제품 정보 -->
+                <div id="mobileHostProductView" style="display: none;">
+                    <div id="mobileHostProductScroll">
+                        <div id="mobileHostProdCard">
+                            <div class="mh-prod-top">
+                                <span id="mobileProdNum">대기 중</span>
+                                <span id="mobileProdStock" style="display: none;"></span>
+                            </div>
+                            <div id="mobileProdName">현재 핀 고정 상품 없음</div>
+                            <div class="mh-prod-price-row">
+                                <span id="mobileProdPrice">-</span>
+                                <span id="mobileProdConsPrice" style="display: none;"></span>
+                                <span id="mobileProdDiscount" style="display: none;"></span>
+                            </div>
+                            <div id="mobileProdOptions" style="display: none;"></div>
+                            <div id="mobileProdSpecs">관제탑에서 상품을 선택하거나 아래 목록에서 확인하세요.</div>
+                        </div>
+
+                        <div class="mh-lineup-title">📦 전체 상품 라인업</div>
+                        <div id="mobileHostAllProductsList">
+                            <div class="mh-chat-empty">등록된 상품이 없습니다.</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <!-- 호스트 프롬프트 팝업 모달 -->
+    <div id="hostPromptModal" role="dialog" aria-modal="true" aria-labelledby="hostPromptModalTitle">
+        <div id="hostPromptModalCard">
+            <div class="mh-modal-header">
+                <div id="hostPromptModalTitle" class="mh-modal-title">📋 호스트 프롬프트</div>
+                <button type="button" id="btnCloseHostPromptPopup">✕ 닫기</button>
+            </div>
+
+            <div id="mobilePromptCueBox" class="mh-prompt-box">
+                <div class="mh-prompt-box-head">
+                    <div style="display:flex; align-items:center; gap:6px;">
+                        <span class="mh-prompt-box-label">📢 PD 실시간 지시</span>
+                        <span id="mobilePromptCueBadge">대기</span>
+                    </div>
+                    <button type="button" id="btnMobilePromptClearCue" class="mh-prompt-action-btn" style="display:none;">✓ 확인</button>
+                </div>
+                <div id="mobilePromptCueText">전달된 PD 지시가 없습니다.</div>
+            </div>
+
+            <div id="mobilePromptQuestionBox" class="mh-prompt-box">
+                <div class="mh-prompt-box-head">
+                    <span class="mh-prompt-box-label">❓ 전달된 시청자 질문</span>
+                    <button type="button" id="btnMobilePromptClearQuestion" class="mh-prompt-action-btn" style="display:none;">✕ 닫기</button>
+                </div>
+                <div id="mobilePromptQuestionUser"></div>
+                <div id="mobilePromptQuestionText">전달된 시청자 질문이 없습니다.</div>
+            </div>
+
+            <div id="mobilePromptTimerBox" class="mh-prompt-box">
+                <div class="mh-prompt-box-label">⏱️ 타이머 &amp; 방송 시간</div>
+                <div class="mh-timer-grid">
+                    <div class="mh-timer-cell">
+                        <span class="mh-timer-cell-label">코너 타이머</span>
+                        <span id="mobilePromptTimerValue" class="mh-timer-cell-val">대기 중</span>
+                    </div>
+                    <div class="mh-timer-cell">
+                        <span class="mh-timer-cell-label">현재 시각</span>
+                        <span id="mobilePromptClock" class="mh-timer-cell-val">00:00:00</span>
+                    </div>
+                    <div class="mh-timer-cell">
+                        <span class="mh-timer-cell-label">방송 경과</span>
+                        <span id="mobilePromptElapsed" class="mh-timer-cell-val">00:00:00</span>
+                    </div>
+                </div>
+            </div>
+
+            <div id="mobilePromptSpecsBox" class="mh-prompt-box">
+                <div class="mh-prompt-box-label">💡 상품 방송 멘트 · 소구점</div>
+                <div id="mobilePromptSpecsText">핀 고정된 상품의 소구점 멘트가 없습니다.</div>
+                <div id="mobilePromptViewersRow" class="mh-viewers-row">
+                    <span>▶️ 유튜브 0명</span>
+                    <span>🎵 틱톡 0명</span>
+                    <span>📸 인스타 0명</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        window.__OBS_BASE_URL__ = window.__OBS_BASE_URL__ || {{ (obs_base_url or '') | tojson }};
+        function obsUrl(path) {
+            const base = String(window.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
+            const cleanPath = String(path || '').startsWith('/') ? String(path || '') : ('/' + String(path || ''));
+            if (!base) return cleanPath;
+            if (cleanPath === base || cleanPath.startsWith(base + '/')) return cleanPath;
+            if (cleanPath.startsWith('/overlay/obs')) {
+                return base + '/overlay' + cleanPath.slice('/overlay/obs'.length);
+            }
+            return base + cleanPath;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text == null ? '' : String(text);
+            return div.innerHTML;
+        }
+
+        /* =========================================================
+           전역 상태 및 정리 핸들러
+           ========================================================= */
+        let isPageUnloading = false;
+        let activeBottomPanel = 'chat';
+        let currentChatFilter = 'ALL';
+        let lastRenderedFilterKey = null;
+        let cachedRecentChats = [];
+        let lastBroadcastResetSeq = null;
+        let lastHostReloadSeq = null;
+        let broadcastStartMs = null;
+        let isBroadcastLive = false;
+        let hostViewMode = 'MONITOR';
+        let activeMainCam = 1;
+
+        let latestCueData = null;
+        let latestQuestionData = null;
+        let latestTimerData = null;
+        let latestPinnedProduct = null;
+
+        let isFetchingHostData = false;
+        let pendingHostRefresh = false;
+        let hostDataPollTimer = null;
+        let hostDataAbortCtrl = null;
+        let clockTimer = null;
+
+        // 카메라 & 모니터 상태
+        let isLocalCameraActive = false;
+        let currentFacingMode = 'user';
+        let localMediaStream = null;
+        let cameraRequestSeq = 0;
+        let cameraFrameSeq = 0;
+        let cameraUploadInFlight = false;
+        let cameraUploadTimer = null;
+        let cameraUploadAbortCtrl = null;
+
+        let monitorFrameTimer = null;
+        let monitorFrameInFlight = false;
+        let monitorFrameAbortCtrl = null;
+        let monitorPrevBlobUrl = '';
+        let monitorWebRtcPc = null;
+
+        let hostSyncChannel = null;
+
+        /* =========================================================
+           하단 1/3 단일 위임 터치/클릭 전환 & 드래그/선택 가드
+           ========================================================= */
+        const bottomSectionEl = document.getElementById('mobileHostBottomSection');
+        const bottomModeLabelEl = document.getElementById('mobileHostBottomModeLabel');
+        const chatViewEl = document.getElementById('mobileHostChatView');
+        const productViewEl = document.getElementById('mobileHostProductView');
+
+        function setActiveBottomPanel(nextPanel) {
+            activeBottomPanel = nextPanel === 'product' ? 'product' : 'chat';
+            if (bottomSectionEl) {
+                bottomSectionEl.setAttribute('data-active-panel', activeBottomPanel);
+            }
+            if (activeBottomPanel === 'chat') {
+                if (chatViewEl) chatViewEl.style.display = 'flex';
+                if (productViewEl) productViewEl.style.display = 'none';
+                if (bottomModeLabelEl) bottomModeLabelEl.textContent = '💬 실시간 채팅 (탭하여 제품 정보)';
+            } else {
+                if (chatViewEl) chatViewEl.style.display = 'none';
+                if (productViewEl) productViewEl.style.display = 'flex';
+                if (bottomModeLabelEl) bottomModeLabelEl.textContent = '📦 제품 정보 (탭하여 채팅)';
+            }
+        }
+
+        let gestureStartCoords = null;
+        let gestureMovedBeyondThreshold = false;
+
+        function recordGestureStart(clientX, clientY) {
+            gestureStartCoords = { x: Number(clientX || 0), y: Number(clientY || 0) };
+            gestureMovedBeyondThreshold = false;
+        }
+
+        function checkGestureMove(clientX, clientY) {
+            if (!gestureStartCoords) return;
+            const dx = Number(clientX || 0) - gestureStartCoords.x;
+            const dy = Number(clientY || 0) - gestureStartCoords.y;
+            if (Math.hypot(dx, dy) > 8) {
+                gestureMovedBeyondThreshold = true;
+            }
+        }
+
+        if (bottomSectionEl) {
+            bottomSectionEl.addEventListener('pointerdown', (e) => {
+                recordGestureStart(e.clientX, e.clientY);
+            }, { passive: true });
+
+            bottomSectionEl.addEventListener('pointermove', (e) => {
+                checkGestureMove(e.clientX, e.clientY);
+            }, { passive: true });
+
+            bottomSectionEl.addEventListener('touchstart', (e) => {
+                if (e.touches && e.touches.length > 0) {
+                    recordGestureStart(e.touches[0].clientX, e.touches[0].clientY);
+                }
+            }, { passive: true });
+
+            bottomSectionEl.addEventListener('touchmove', (e) => {
+                if (e.touches && e.touches.length > 0) {
+                    checkGestureMove(e.touches[0].clientX, e.touches[0].clientY);
+                }
+            }, { passive: true });
+
+            // 단일 위임 click 핸들러
+            bottomSectionEl.addEventListener('click', (event) => {
+                const startSnapshot = gestureStartCoords;
+                const movedSnapshot = gestureMovedBeyondThreshold;
+                gestureStartCoords = null;
+                gestureMovedBeyondThreshold = false;
+
+                if (event.target && event.target.closest && event.target.closest('[data-no-panel-toggle]')) {
+                    return;
+                }
+                if (movedSnapshot) {
+                    return;
+                }
+                if (startSnapshot && (event.clientX !== 0 || event.clientY !== 0)) {
+                    const dx = event.clientX - startSnapshot.x;
+                    const dy = event.clientY - startSnapshot.y;
+                    if (Math.hypot(dx, dy) > 8) {
+                        return;
+                    }
+                }
+                if (window.getSelection) {
+                    const sel = window.getSelection();
+                    if (sel && String(sel.toString()).trim().length > 0) {
+                        return;
+                    }
+                }
+                setActiveBottomPanel(activeBottomPanel === 'chat' ? 'product' : 'chat');
+            });
+        }
+
+        // 채팅 필터 버튼 ([data-no-panel-toggle])
+        document.querySelectorAll('.mh-filter-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const nextFilter = btn.getAttribute('data-filter') || 'ALL';
+                currentChatFilter = nextFilter;
+                document.querySelectorAll('.mh-filter-btn').forEach(b => {
+                    b.classList.toggle('active', b === btn);
+                });
+                renderChatList(cachedRecentChats, true);
+            });
+        });
+
+        /* =========================================================
+           호스트 프롬프트 팝업 (#hostPromptModal)
+           ========================================================= */
+        const promptModalEl = document.getElementById('hostPromptModal');
+        const btnOpenPromptEl = document.getElementById('btnOpenHostPromptPopup');
+        const btnClosePromptEl = document.getElementById('btnCloseHostPromptPopup');
+        const btnClearCueEl = document.getElementById('btnMobilePromptClearCue');
+        const btnClearQuestionEl = document.getElementById('btnMobilePromptClearQuestion');
+
+        function setHostPromptModalOpen(open) {
+            if (!promptModalEl) return;
+            const shouldOpen = Boolean(open);
+            promptModalEl.classList.toggle('is-open', shouldOpen);
+            promptModalEl.style.display = shouldOpen ? 'flex' : 'none';
+            if (shouldOpen) {
+                updatePromptClock();
+            }
+        }
+
+        if (btnOpenPromptEl) {
+            btnOpenPromptEl.addEventListener('click', () => {
+                setHostPromptModalOpen(true);
+            });
+        }
+
+        if (btnClosePromptEl) {
+            btnClosePromptEl.addEventListener('click', () => {
+                setHostPromptModalOpen(false);
+            });
+        }
+
+        if (promptModalEl) {
+            promptModalEl.addEventListener('click', (event) => {
+                if (event.target === promptModalEl) {
+                    setHostPromptModalOpen(false);
+                }
+            });
+        }
+
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && promptModalEl && promptModalEl.classList.contains('is-open')) {
+                setHostPromptModalOpen(false);
+            }
+        });
+
+        if (btnClearCueEl) {
+            btnClearCueEl.addEventListener('click', async () => {
+                renderPromptCue(null);
+                updatePromptAlertBadge();
+                try {
+                    await fetch(obsUrl('/api/host/clear-cues'), { method: 'POST' });
+                } catch (e) {}
+                fetchHostData(true);
+            });
+        }
+
+        if (btnClearQuestionEl) {
+            btnClearQuestionEl.addEventListener('click', async () => {
+                renderPromptQuestion(null);
+                updatePromptAlertBadge();
+                try {
+                    await fetch(obsUrl('/api/host/clear-question'), { method: 'POST' });
+                } catch (e) {}
+                fetchHostData(true);
+            });
+        }
+
+        /* =========================================================
+           시계, 타이머 & 프롬프트 팝업 렌더링
+           ========================================================= */
+        function formatElapsedHHMMSS(totalSec) {
+            const sec = Math.max(0, Math.floor(totalSec));
+            const hh = String(Math.floor(sec / 3600)).padStart(2, '0');
+            const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+            const ss = String(sec % 60).padStart(2, '0');
+            return `${hh}:${mm}:${ss}`;
+        }
+
+        function updatePromptClock() {
+            const now = new Date();
+            const clockEl = document.getElementById('mobilePromptClock');
+            if (clockEl) {
+                clockEl.textContent = now.toTimeString().split(' ')[0];
+            }
+            const elapsedEl = document.getElementById('mobilePromptElapsed');
+            if (elapsedEl) {
+                if (isBroadcastLive && broadcastStartMs && broadcastStartMs > 0) {
+                    const elapsedSec = Math.max(0, Math.floor((now.getTime() - broadcastStartMs) / 1000));
+                    elapsedEl.textContent = formatElapsedHHMMSS(elapsedSec);
+                } else {
+                    elapsedEl.textContent = '00:00:00';
+                }
+            }
+        }
+
+        function updatePromptAlertBadge() {
+            const badgeEl = document.getElementById('hostPromptAlertBadge');
+            if (!badgeEl) return;
+            let count = 0;
+            if (latestCueData && latestCueData.cue_text) count++;
+            if (latestQuestionData && latestQuestionData.question) count++;
+            if (latestTimerData && latestTimerData.active && Number(latestTimerData.remaining_seconds || 0) > 0) count++;
+            if (count > 0) {
+                badgeEl.textContent = String(count);
+                badgeEl.classList.add('has-alert');
+            } else {
+                badgeEl.textContent = '';
+                badgeEl.classList.remove('has-alert');
+            }
+        }
+
+        function renderPromptCue(cue) {
+            latestCueData = (cue && cue.cue_text) ? cue : null;
+            const box = document.getElementById('mobilePromptCueBox');
+            const badge = document.getElementById('mobilePromptCueBadge');
+            const textEl = document.getElementById('mobilePromptCueText');
+            if (!box || !badge || !textEl) return;
+
+            box.classList.remove('cue-urgent', 'cue-warning', 'cue-praise', 'cue-normal');
+            if (!latestCueData) {
+                badge.textContent = '대기';
+                textEl.textContent = '전달된 PD 지시가 없습니다.';
+                if (btnClearCueEl) btnClearCueEl.style.display = 'none';
+                return;
+            }
+
+            const prio = String(latestCueData.priority || 'NORMAL').toUpperCase();
+            const badgeMap = {
+                URGENT: '🚨 긴급 지시',
+                WARNING: '⏳ 주의/템포',
+                PRAISE: '🎉 칭찬/달성',
+                NORMAL: '📢 일반 지시'
+            };
+            const clsMap = {
+                URGENT: 'cue-urgent',
+                WARNING: 'cue-warning',
+                PRAISE: 'cue-praise',
+                NORMAL: 'cue-normal'
+            };
+            box.classList.add(clsMap[prio] || 'cue-normal');
+            badge.textContent = badgeMap[prio] || '📢 일반 지시';
+            textEl.textContent = String(latestCueData.cue_text || '');
+            if (btnClearCueEl) btnClearCueEl.style.display = 'inline-block';
+        }
+
+        function renderPromptQuestion(q) {
+            latestQuestionData = (q && q.question) ? q : null;
+            const userEl = document.getElementById('mobilePromptQuestionUser');
+            const textEl = document.getElementById('mobilePromptQuestionText');
+            if (!userEl || !textEl) return;
+
+            if (!latestQuestionData) {
+                userEl.textContent = '';
+                textEl.textContent = '전달된 시청자 질문이 없습니다.';
+                if (btnClearQuestionEl) btnClearQuestionEl.style.display = 'none';
+                return;
+            }
+
+            const platform = String(latestQuestionData.platform || 'LIVE');
+            const user = String(latestQuestionData.user || '시청자').replace(/^@+/, '');
+            userEl.textContent = `[${platform}] @${user}`;
+            textEl.textContent = String(latestQuestionData.question || '');
+            if (btnClearQuestionEl) btnClearQuestionEl.style.display = 'inline-block';
+        }
+
+        function renderPromptTimer(timer) {
+            latestTimerData = timer || null;
+            const valEl = document.getElementById('mobilePromptTimerValue');
+            if (!valEl) return;
+            const rem = Number(timer && timer.remaining_seconds ? timer.remaining_seconds : 0);
+            if (!timer || !timer.active || rem <= 0) {
+                valEl.textContent = '대기 중';
+                return;
+            }
+            const label = String(timer.label || '코너 진행');
+            const mins = Math.floor(rem / 60);
+            const secs = Math.floor(rem % 60);
+            valEl.textContent = `${label} · ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+        }
+
+        function renderPromptSpecsAndViewers(pinnedProduct, ytData, ttData, igData) {
+            const specsEl = document.getElementById('mobilePromptSpecsText');
+            if (specsEl) {
+                if (pinnedProduct && pinnedProduct.specs && String(pinnedProduct.specs).trim()) {
+                    specsEl.textContent = String(pinnedProduct.specs).trim();
+                } else if (pinnedProduct && pinnedProduct.name) {
+                    specsEl.textContent = `${String(pinnedProduct.name)} — 등록된 소구점 멘트가 없습니다.`;
+                } else {
+                    specsEl.textContent = '핀 고정된 상품의 소구점 멘트가 없습니다.';
+                }
+            }
+            const viewersRow = document.getElementById('mobilePromptViewersRow');
+            if (viewersRow) {
+                const ytCount = Number((ytData && ytData.concurrent_viewers) || 0);
+                const ttCount = Number((ttData && ttData.concurrent_viewers) || 0);
+                const igCount = Number((igData && igData.concurrent_viewers) || 0);
+                viewersRow.innerHTML =
+                    `<span>▶️ 유튜브 ${escapeHtml(ytCount)}명</span>` +
+                    `<span>🎵 틱톡 ${escapeHtml(ttCount)}명</span>` +
+                    `<span>📸 인스타 ${escapeHtml(igCount)}명</span>`;
+            }
+        }
+
+        /* =========================================================
+           채팅 증분 렌더링 (엄격한 escapeHtml / textContent 새니타이징)
+           ========================================================= */
+        function getChatKey(c) {
+            if (c && c.id !== undefined && c.id !== null) return 'db_' + String(c.id).replace(/^db_/, '');
+            return `${(c && c.chat_time) || ''}_${(c && c.sender) || ''}_${(c && (c.message || c.question)) || ''}`;
+        }
+
+        function getChatNumericId(c) {
+            if (!c) return 0;
+            if (typeof c.id === 'number') return c.id;
+            const n = parseInt(String(c.id || '').replace(/^db_/, ''), 10);
+            return isNaN(n) ? 0 : n;
+        }
+
+        function mergeChatsIntoCache(incomingChats) {
+            if (!Array.isArray(incomingChats) || incomingChats.length === 0) return;
+            const existingMap = new Map();
+            cachedRecentChats.forEach(c => existingMap.set(getChatKey(c), c));
+
+            const newlyAdded = [];
+            incomingChats.forEach(c => {
+                const key = getChatKey(c);
+                if (!existingMap.has(key)) {
+                    existingMap.set(key, c);
+                    newlyAdded.push(c);
+                }
+            });
+
+            if (newlyAdded.length > 0) {
+                cachedRecentChats = [...newlyAdded, ...cachedRecentChats];
+                cachedRecentChats.sort((a, b) => {
+                    const idA = getChatNumericId(a);
+                    const idB = getChatNumericId(b);
+                    if (idA > 0 && idB > 0 && idA !== idB) return idB - idA;
+                    return 0;
+                });
+                if (cachedRecentChats.length > 500) {
+                    cachedRecentChats = cachedRecentChats.slice(0, 500);
+                }
+            }
+        }
+
+        function buildChatItemElement(c) {
+            const key = getChatKey(c);
+            const plat = String((c && c.platform) || 'LIVE').toUpperCase();
+            const cat = String((c && c.category) || 'CHAT').toUpperCase();
+            const senderRaw = String((c && c.sender) || '시청자');
+            const isOfficial = senderRaw.startsWith('📢') || senderRaw.startsWith('🎤');
+            const senderLabel = isOfficial ? senderRaw : '@' + senderRaw.replace(/^@+/, '');
+            const catLabel = isOfficial ? '📢 공식' : (cat === 'QUESTION' ? '❓ 질문' : (cat === 'ORDER' ? '🛒 주문' : '💬 채팅'));
+            const catCls = cat === 'QUESTION' ? 'mh-cat-tag question' : (cat === 'ORDER' ? 'mh-cat-tag order' : 'mh-cat-tag');
+            const timeStr = c && c.chat_time ? String(c.chat_time).split(' ').pop() : '';
+            const msgText = String((c && (c.message || c.question)) || '');
+
+            const el = document.createElement('div');
+            el.className = cat === 'QUESTION'
+                ? 'mh-chat-item cat-question'
+                : (cat === 'ORDER' ? 'mh-chat-item cat-order' : 'mh-chat-item');
+            el.setAttribute('data-chat-id', key);
+
+            const metaRow = document.createElement('div');
+            metaRow.className = 'mh-chat-meta';
+
+            const senderWrap = document.createElement('div');
+            senderWrap.className = 'mh-chat-sender-wrap';
+
+            const platSpan = document.createElement('span');
+            platSpan.className = 'mh-plat-tag plat-' + plat.replace(/[^A-Z0-9_-]/g, '');
+            platSpan.textContent = plat;
+
+            const catSpan = document.createElement('span');
+            catSpan.className = catCls;
+            catSpan.textContent = catLabel;
+
+            const senderSpan = document.createElement('span');
+            senderSpan.className = 'mh-chat-sender';
+            senderSpan.textContent = senderLabel;
+
+            senderWrap.appendChild(platSpan);
+            senderWrap.appendChild(catSpan);
+            senderWrap.appendChild(senderSpan);
+
+            const timeSpan = document.createElement('span');
+            timeSpan.className = 'mh-chat-time';
+            timeSpan.textContent = timeStr;
+
+            metaRow.appendChild(senderWrap);
+            metaRow.appendChild(timeSpan);
+
+            const msgDiv = document.createElement('div');
+            msgDiv.className = 'mh-chat-msg';
+            msgDiv.textContent = msgText;
+
+            el.appendChild(metaRow);
+            el.appendChild(msgDiv);
+            return el;
+        }
+
+        function renderChatList(chats, forceReset = false, totalDbChats = null) {
+            const listEl = document.getElementById('mobileHostChatList');
+            const badgeEl = document.getElementById('mobileHostChatCountBadge');
+            if (!listEl) return;
+
+            const allItems = Array.isArray(chats) ? chats : [];
+            const filtered = allItems.filter(c => {
+                if (currentChatFilter === 'ALL') return true;
+                return String((c && c.category) || 'CHAT').toUpperCase() === currentChatFilter;
+            });
+
+            if (badgeEl) {
+                const countVal = currentChatFilter === 'ALL' && typeof totalDbChats === 'number'
+                    ? Math.max(filtered.length, totalDbChats)
+                    : filtered.length;
+                badgeEl.textContent = `${countVal}건`;
+            }
+
+            const existingItems = listEl.querySelectorAll('.mh-chat-item');
+            if (!filtered.length) {
+                if (forceReset || existingItems.length === 0 || lastRenderedFilterKey !== currentChatFilter) {
+                    listEl.innerHTML = '<div class="mh-chat-empty">표시할 실시간 채팅 내역이 없습니다.</div>';
+                    lastRenderedFilterKey = currentChatFilter;
+                }
+                return;
+            }
+
+            if (forceReset || lastRenderedFilterKey !== currentChatFilter || existingItems.length === 0) {
+                lastRenderedFilterKey = currentChatFilter;
+                listEl.innerHTML = '';
+                const frag = document.createDocumentFragment();
+                filtered.forEach(c => frag.appendChild(buildChatItemElement(c)));
+                listEl.appendChild(frag);
+                return;
+            }
+
+            const existingIds = new Set();
+            existingItems.forEach(el => existingIds.add(el.getAttribute('data-chat-id')));
+
+            const wasAtTop = listEl.scrollTop <= 24;
+            let inserted = false;
+            filtered.forEach((c, idx) => {
+                const key = getChatKey(c);
+                if (!existingIds.has(key)) {
+                    const node = buildChatItemElement(c);
+                    const refNode = listEl.children[idx] || null;
+                    if (refNode) {
+                        listEl.insertBefore(node, refNode);
+                    } else {
+                        listEl.appendChild(node);
+                    }
+                    existingIds.add(key);
+                    inserted = true;
+                }
+            });
+
+            if (!inserted) return;
+            if (wasAtTop) listEl.scrollTop = 0;
+
+            while (listEl.children.length > 500) {
+                listEl.lastElementChild.remove();
+            }
+        }
+
+        /* =========================================================
+           제품 정보 렌더링
+           ========================================================= */
+        function renderPinnedProduct(p) {
+            latestPinnedProduct = p || null;
+            const numEl = document.getElementById('mobileProdNum');
+            const nameEl = document.getElementById('mobileProdName');
+            const priceEl = document.getElementById('mobileProdPrice');
+            const consEl = document.getElementById('mobileProdConsPrice');
+            const discEl = document.getElementById('mobileProdDiscount');
+            const stockEl = document.getElementById('mobileProdStock');
+            const optsEl = document.getElementById('mobileProdOptions');
+            const specsEl = document.getElementById('mobileProdSpecs');
+
+            if (!p) {
+                if (numEl) numEl.textContent = '대기 중';
+                if (nameEl) nameEl.textContent = '현재 핀 고정 상품 없음';
+                if (priceEl) priceEl.textContent = '-';
+                if (consEl) {
+                    consEl.style.display = 'none';
+                    consEl.textContent = '';
+                }
+                if (discEl) {
+                    discEl.style.display = 'none';
+                    discEl.textContent = '';
+                }
+                if (stockEl) {
+                    stockEl.style.display = 'none';
+                    stockEl.textContent = '';
+                }
+                if (optsEl) {
+                    optsEl.style.display = 'none';
+                    optsEl.innerHTML = '';
+                }
+                if (specsEl) {
+                    specsEl.style.display = 'block';
+                    specsEl.textContent = '관제탑에서 상품을 선택하거나 아래 목록에서 확인하세요.';
+                }
+                return;
+            }
+
+            if (numEl) numEl.textContent = `${Number(p.num || 0)}번 상품`;
+            if (nameEl) nameEl.textContent = String(p.name || '상품명 미지정');
+
+            const sellPrice = Number(p.live_price || p.price || 0);
+            if (priceEl) priceEl.textContent = `라이브가 ${sellPrice.toLocaleString()}원`;
+
+            const consPrice = Number(p.consumer_price || p.price || 0);
+            if (consPrice > sellPrice && sellPrice > 0) {
+                if (consEl) {
+                    consEl.style.display = 'inline';
+                    consEl.textContent = `${consPrice.toLocaleString()}원`;
+                }
+                if (discEl) {
+                    const rate = Math.round(((consPrice - sellPrice) / consPrice) * 100);
+                    discEl.style.display = 'inline-block';
+                    discEl.textContent = `${rate}% 할인`;
+                }
+            } else {
+                if (consEl) {
+                    consEl.style.display = 'none';
+                    consEl.textContent = '';
+                }
+                if (discEl) {
+                    discEl.style.display = 'none';
+                    discEl.textContent = '';
+                }
+            }
+
+            if (stockEl) {
+                const totalStock = Number(p.total_stock || 0);
+                stockEl.style.display = 'inline-block';
+                stockEl.classList.toggle('low', totalStock <= 5);
+                stockEl.textContent = totalStock === 0
+                    ? '전량 품절'
+                    : (totalStock <= 5 ? `품절임박 ${totalStock}개` : `잔여 ${totalStock}개`);
+            }
+
+            if (optsEl) {
+                const options = Array.isArray(p.options) ? p.options : [];
+                if (options.length > 0) {
+                    optsEl.style.display = 'flex';
+                    optsEl.innerHTML = options.map(o => {
+                        const stk = Number(o && o.stock ? o.stock : 0);
+                        const cls = stk === 0 ? 'mh-opt-chip sold-out' : (stk <= 5 ? 'mh-opt-chip low' : 'mh-opt-chip');
+                        const color = escapeHtml((o && o.color) || '-');
+                        const size = escapeHtml((o && o.size) || '-');
+                        const stkLabel = stk === 0 ? '품절' : `${stk}개`;
+                        return `<span class="${cls}">${color}/${size} (${escapeHtml(stkLabel)})</span>`;
+                    }).join('');
+                } else {
+                    optsEl.style.display = 'none';
+                    optsEl.innerHTML = '';
+                }
+            }
+
+            if (specsEl) {
+                if (p.specs && String(p.specs).trim()) {
+                    specsEl.style.display = 'block';
+                    specsEl.textContent = String(p.specs).trim();
+                } else {
+                    specsEl.style.display = 'none';
+                    specsEl.textContent = '';
+                }
+            }
+        }
+
+        function renderAllProductsList(products, pinnedProduct) {
+            const listEl = document.getElementById('mobileHostAllProductsList');
+            if (!listEl) return;
+            const items = Array.isArray(products) ? products : [];
+            if (items.length === 0) {
+                listEl.innerHTML = '<div class="mh-chat-empty">등록된 상품이 없습니다.</div>';
+                return;
+            }
+            const pinnedNum = pinnedProduct && pinnedProduct.num !== undefined ? String(pinnedProduct.num) : null;
+            const ordered = [...items].sort((a, b) => Number(a.num || 0) - Number(b.num || 0));
+            listEl.innerHTML = ordered.map(item => {
+                const itemNum = Number(item.num || 0);
+                const isPinned = pinnedNum !== null && String(itemNum) === pinnedNum;
+                const price = Number(item.live_price || item.price || 0);
+                const stk = Number(item.total_stock || 0);
+                const stkCls = stk <= 5 ? 'mh-lineup-stk low' : 'mh-lineup-stk';
+                const stkText = stk === 0 ? '품절' : `${stk}개`;
+                return `
+                    <div class="mh-lineup-item ${isPinned ? 'is-pinned' : ''}">
+                        <div class="mh-lineup-left">
+                            <span class="mh-lineup-num">${escapeHtml(itemNum)}번</span>
+                            <span class="mh-lineup-name">${escapeHtml(item.name || '')}</span>
+                        </div>
+                        <div class="mh-lineup-right">
+                            <span class="mh-lineup-price">${escapeHtml(price.toLocaleString())}원</span>
+                            <span class="${stkCls}">${escapeHtml(stkText)}</span>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        /* =========================================================
+           상단 2/3 카메라 제어 & 모니터 프레임 폴백
+           ========================================================= */
+        const camVideoEl = document.getElementById('mobileHostCameraVideo');
+        const monitorVideoEl = document.getElementById('mobileHostMonitorVideo');
+        const streamImgEl = document.getElementById('mobileHostStreamImg');
+        const placeholderEl = document.getElementById('mobileHostVideoPlaceholder');
+        const captureCanvasEl = document.getElementById('mobileHostCaptureCanvas');
+        const btnCamToggleEl = document.getElementById('btnMobileHostCamToggle');
+        const btnCamFlipEl = document.getElementById('btnMobileHostCamFlip');
+        const camHintEl = document.getElementById('mobileHostCamHint');
+
+        function setCamHint(msg) {
+            if (!camHintEl) return;
+            const text = String(msg || '').trim();
+            if (!text) {
+                camHintEl.textContent = '';
+                camHintEl.classList.remove('is-visible');
+            } else {
+                camHintEl.textContent = text;
+                camHintEl.classList.add('is-visible');
+            }
+        }
+
+        function updateVideoVisibility() {
+            if (isLocalCameraActive) {
+                if (camVideoEl) camVideoEl.style.display = 'block';
+                if (streamImgEl) streamImgEl.style.display = 'none';
+                if (monitorVideoEl) monitorVideoEl.style.display = 'none';
+                if (placeholderEl) placeholderEl.style.display = 'none';
+            } else {
+                if (camVideoEl) camVideoEl.style.display = 'none';
+                const hasImg = Boolean(streamImgEl && streamImgEl.getAttribute('src'));
+                const hasMonVid = Boolean(monitorVideoEl && monitorVideoEl.srcObject);
+                if (streamImgEl) streamImgEl.style.display = hasImg ? 'block' : 'none';
+                if (monitorVideoEl) monitorVideoEl.style.display = hasMonVid ? 'block' : 'none';
+                if (placeholderEl) placeholderEl.style.display = (hasImg || hasMonVid) ? 'none' : 'flex';
+            }
+        }
+
+        function stopMonitorWebRtc() {
+            if (monitorWebRtcPc) {
+                try { monitorWebRtcPc.close(); } catch (e) {}
+                monitorWebRtcPc = null;
+            }
+            if (monitorVideoEl) {
+                monitorVideoEl.srcObject = null;
+                monitorVideoEl.style.display = 'none';
+            }
+        }
+
+        function stopMonitorFramePolling() {
+            if (monitorFrameTimer) {
+                clearTimeout(monitorFrameTimer);
+                monitorFrameTimer = null;
+            }
+            if (monitorFrameAbortCtrl) {
+                try { monitorFrameAbortCtrl.abort(); } catch (e) {}
+                monitorFrameAbortCtrl = null;
+            }
+            monitorFrameInFlight = false;
+        }
+
+        function revokeMonitorBlobUrl() {
+            if (monitorPrevBlobUrl) {
+                try { URL.revokeObjectURL(monitorPrevBlobUrl); } catch (e) {}
+                monitorPrevBlobUrl = '';
+            }
+        }
+
+        function getMonitorFrameEndpoint() {
+            if (['YOUTUBE', 'TIKTOK', 'INSTAGRAM'].includes(hostViewMode)) {
+                return obsUrl(`/api/host/site-mirror/frame.jpg?t=${Date.now()}`);
+            }
+            return obsUrl(`/api/camera/latest-frame?cam=${activeMainCam}&t=${Date.now()}`);
+        }
+
+        async function pollMonitorFrameOnce() {
+            if (isPageUnloading || isLocalCameraActive || document.visibilityState !== 'visible') {
+                return;
+            }
+            if (monitorFrameInFlight) return;
+            monitorFrameInFlight = true;
+
+            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            monitorFrameAbortCtrl = ctrl;
+            const timeoutId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 1800) : null;
+
+            try {
+                const res = await fetch(getMonitorFrameEndpoint(), {
+                    cache: 'no-store',
+                    signal: ctrl ? ctrl.signal : undefined
+                });
+                if (timeoutId) clearTimeout(timeoutId);
+                if (!res.ok || res.status !== 200 || isPageUnloading || isLocalCameraActive) {
+                    return;
+                }
+                const blob = await res.blob();
+                if (!blob || blob.size <= 0 || isPageUnloading || isLocalCameraActive || !streamImgEl) {
+                    return;
+                }
+                const objUrl = URL.createObjectURL(blob);
+                const prevUrl = monitorPrevBlobUrl;
+                monitorPrevBlobUrl = objUrl;
+                streamImgEl.onload = () => {
+                    if (prevUrl && prevUrl !== objUrl) {
+                        try { URL.revokeObjectURL(prevUrl); } catch (e) {}
+                    }
+                    streamImgEl.onload = null;
+                    streamImgEl.onerror = null;
+                };
+                streamImgEl.onerror = () => {
+                    try { URL.revokeObjectURL(objUrl); } catch (e) {}
+                    if (monitorPrevBlobUrl === objUrl) monitorPrevBlobUrl = '';
+                    streamImgEl.onload = null;
+                    streamImgEl.onerror = null;
+                };
+                streamImgEl.src = objUrl;
+                updateVideoVisibility();
+            } catch (e) {
+                if (timeoutId) clearTimeout(timeoutId);
+            } finally {
+                monitorFrameAbortCtrl = null;
+                monitorFrameInFlight = false;
+                if (!isPageUnloading && !isLocalCameraActive && document.visibilityState === 'visible') {
+                    monitorFrameTimer = setTimeout(pollMonitorFrameOnce, 500);
+                }
+            }
+        }
+
+        function startMonitorFallback() {
+            if (isPageUnloading || isLocalCameraActive) return;
+            if (document.visibilityState !== 'visible') return;
+            if (!monitorFrameTimer && !monitorFrameInFlight) {
+                pollMonitorFrameOnce();
+            }
+        }
+
+        function stopLocalCameraTracks() {
+            cameraRequestSeq++;
+            if (cameraUploadTimer) {
+                clearTimeout(cameraUploadTimer);
+                cameraUploadTimer = null;
+            }
+            if (cameraUploadAbortCtrl) {
+                try { cameraUploadAbortCtrl.abort(); } catch (e) {}
+                cameraUploadAbortCtrl = null;
+            }
+            cameraUploadInFlight = false;
+
+            if (localMediaStream) {
+                try {
+                    localMediaStream.getTracks().forEach(track => {
+                        try { track.stop(); } catch (e) {}
+                    });
+                } catch (e) {}
+                localMediaStream = null;
+            }
+            if (camVideoEl) {
+                camVideoEl.srcObject = null;
+                camVideoEl.classList.remove('mirrored');
+            }
+        }
+
+        function updateCamControlButtons() {
+            if (btnCamToggleEl) {
+                btnCamToggleEl.classList.toggle('is-active', isLocalCameraActive);
+                btnCamToggleEl.textContent = isLocalCameraActive ? '⏹️ 카메라 끄기' : '📷 카메라 켜기';
+            }
+            if (btnCamFlipEl) {
+                btnCamFlipEl.style.display = isLocalCameraActive ? 'inline-flex' : 'none';
+            }
+            if (camVideoEl) {
+                camVideoEl.classList.toggle('mirrored', isLocalCameraActive && currentFacingMode === 'user');
+            }
+        }
+
+        function scheduleCameraFrameUpload() {
+            if (isPageUnloading || !isLocalCameraActive || document.visibilityState !== 'visible') return;
+            if (cameraUploadTimer) clearTimeout(cameraUploadTimer);
+            cameraUploadTimer = setTimeout(uploadLocalCameraFrameOnce, 120);
+        }
+
+        function uploadLocalCameraFrameOnce() {
+            if (isPageUnloading || !isLocalCameraActive || document.visibilityState !== 'visible') return;
+            if (cameraUploadInFlight || !camVideoEl || !captureCanvasEl || !camVideoEl.videoWidth || !camVideoEl.videoHeight) {
+                scheduleCameraFrameUpload();
+                return;
+            }
+            const vw = camVideoEl.videoWidth;
+            const vh = camVideoEl.videoHeight;
+            const maxDim = 720;
+            const scale = Math.min(maxDim / Math.max(vw, vh), 1);
+            const cw = Math.max(1, Math.round(vw * scale));
+            const ch = Math.max(1, Math.round(vh * scale));
+            if (captureCanvasEl.width !== cw || captureCanvasEl.height !== ch) {
+                captureCanvasEl.width = cw;
+                captureCanvasEl.height = ch;
+            }
+            const ctx = captureCanvasEl.getContext('2d', { alpha: false });
+            if (!ctx) {
+                scheduleCameraFrameUpload();
+                return;
+            }
+            if (currentFacingMode === 'user') {
+                ctx.save();
+                ctx.scale(-1, 1);
+                ctx.drawImage(camVideoEl, -cw, 0, cw, ch);
+                ctx.restore();
+            } else {
+                ctx.drawImage(camVideoEl, 0, 0, cw, ch);
+            }
+
+            cameraUploadInFlight = true;
+            captureCanvasEl.toBlob(async (blob) => {
+                if (!blob || isPageUnloading || !isLocalCameraActive) {
+                    cameraUploadInFlight = false;
+                    scheduleCameraFrameUpload();
+                    return;
+                }
+                const seq = ++cameraFrameSeq;
+                const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                cameraUploadAbortCtrl = ctrl;
+                const timeoutId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 2500) : null;
+                try {
+                    await fetch(obsUrl(`/api/camera/frame?cam=1&seq=${seq}&src=mobile_host`), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'image/jpeg' },
+                        body: blob,
+                        signal: ctrl ? ctrl.signal : undefined
+                    });
+                } catch (e) {
+                } finally {
+                    if (timeoutId) clearTimeout(timeoutId);
+                    cameraUploadAbortCtrl = null;
+                    cameraUploadInFlight = false;
+                    scheduleCameraFrameUpload();
+                }
+            }, 'image/jpeg', 0.65);
+        }
+
+        async function startLocalCamera() {
+            setCamHint('');
+            // 기존 스트림과 모니터 폴링/WebRTC 정리 및 진행 중 요청 무효화
+            stopLocalCameraTracks();
+            stopMonitorFramePolling();
+            stopMonitorWebRtc();
+            const mySeq = ++cameraRequestSeq;
+
+            if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+                isLocalCameraActive = false;
+                updateCamControlButtons();
+                updateVideoVisibility();
+                setCamHint('이 브라우저/환경에서는 카메라를 열 수 없습니다. 방송 모니터 모드를 유지합니다.');
+                startMonitorFallback();
+                return;
+            }
+
+            try {
+                const constraintsList = [
+                    { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+                    { video: { facingMode: currentFacingMode }, audio: false },
+                    { video: true, audio: false }
+                ];
+                let stream = null;
+                let lastErr = null;
+                for (const c of constraintsList) {
+                    if (isPageUnloading || mySeq !== cameraRequestSeq) return;
+                    try {
+                        const candidateStream = await navigator.mediaDevices.getUserMedia(c);
+                        if (isPageUnloading || mySeq !== cameraRequestSeq) {
+                            if (candidateStream) {
+                                candidateStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+                            }
+                            return;
+                        }
+                        if (candidateStream) {
+                            stream = candidateStream;
+                            break;
+                        }
+                    } catch (err) {
+                        if (isPageUnloading || mySeq !== cameraRequestSeq) return;
+                        lastErr = err;
+                    }
+                }
+                if (!stream) {
+                    throw lastErr || new Error('카메라 장치를 찾을 수 없습니다.');
+                }
+                if (isPageUnloading || mySeq !== cameraRequestSeq) {
+                    stream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+                    return;
+                }
+
+                localMediaStream = stream;
+                if (camVideoEl) {
+                    camVideoEl.muted = true;
+                    camVideoEl.srcObject = stream;
+                    try {
+                        const playPromise = camVideoEl.play();
+                        if (playPromise && typeof playPromise.catch === 'function') {
+                            playPromise.catch(() => {});
+                        }
+                    } catch (e) {}
+                }
+                isLocalCameraActive = true;
+                updateCamControlButtons();
+                updateVideoVisibility();
+                scheduleCameraFrameUpload();
+            } catch (err) {
+                if (isPageUnloading || mySeq !== cameraRequestSeq) return;
+                stopLocalCameraTracks();
+                isLocalCameraActive = false;
+                updateCamControlButtons();
+                updateVideoVisibility();
+                const errName = (err && err.name) ? String(err.name) : '';
+                if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+                    setCamHint('카메라 권한이 거부되었습니다. 방송 모니터 모드를 유지합니다.');
+                } else {
+                    setCamHint('사용 가능한 카메라가 없어 방송 모니터 모드를 유지합니다.');
+                }
+                startMonitorFallback();
+            }
+        }
+
+        function stopLocalCamera() {
+            stopLocalCameraTracks();
+            isLocalCameraActive = false;
+            setCamHint('');
+            updateCamControlButtons();
+            updateVideoVisibility();
+            startMonitorFallback();
+        }
+
+        if (btnCamToggleEl) {
+            btnCamToggleEl.addEventListener('click', () => {
+                if (isLocalCameraActive) {
+                    stopLocalCamera();
+                } else {
+                    startLocalCamera();
+                }
+            });
+        }
+
+        if (btnCamFlipEl) {
+            btnCamFlipEl.addEventListener('click', () => {
+                currentFacingMode = currentFacingMode === 'user' ? 'environment' : 'user';
+                if (isLocalCameraActive) {
+                    startLocalCamera();
+                } else {
+                    updateCamControlButtons();
+                }
+            });
+        }
+
+        /* =========================================================
+           실시간 데이터 폴링 & BroadcastChannel 동기화
+           ========================================================= */
+        function resetForNewBroadcast() {
+            cachedRecentChats = [];
+            lastRenderedFilterKey = null;
+            broadcastStartMs = null;
+            isBroadcastLive = false;
+            updatePromptClock();
+            renderPromptCue(null);
+            renderPromptQuestion(null);
+            renderPromptTimer(null);
+            updatePromptAlertBadge();
+            renderPinnedProduct(null);
+            renderAllProductsList([], null);
+            renderPromptSpecsAndViewers(null, null, null, null);
+            renderChatList([], true, 0);
+        }
+
+        async function fetchHostData(forceImmediate = false) {
+            if (isPageUnloading) return;
+            if (!forceImmediate && document.visibilityState !== 'visible') return;
+            if (isFetchingHostData) {
+                if (forceImmediate) pendingHostRefresh = true;
+                return;
+            }
+            isFetchingHostData = true;
+            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            hostDataAbortCtrl = ctrl;
+            try {
+                const res = await fetch(obsUrl('/api/host/data?v=site2'), {
+                    cache: 'no-store',
+                    signal: ctrl ? ctrl.signal : undefined
+                });
+                if (!res.ok || isPageUnloading) return;
+                const data = await res.json();
+                if (isPageUnloading) return;
+
+                if (data.host_reload_seq !== undefined) {
+                    if (lastHostReloadSeq !== null && data.host_reload_seq !== lastHostReloadSeq) {
+                        window.location.reload();
+                        return;
+                    }
+                    lastHostReloadSeq = data.host_reload_seq;
+                }
+
+                let forceReset = false;
+                if (data.broadcast_reset_seq !== undefined) {
+                    if (lastBroadcastResetSeq !== null && data.broadcast_reset_seq !== lastBroadcastResetSeq) {
+                        resetForNewBroadcast();
+                        forceReset = true;
+                    }
+                    lastBroadcastResetSeq = data.broadcast_reset_seq;
+                }
+
+                const incomingChats = data.recent_chats || data.recent_questions || [];
+                const totalChatsCount = (data.stats && typeof data.stats.chats === 'number') ? data.stats.chats : incomingChats.length;
+                if (incomingChats.length === 0 && totalChatsCount === 0 && cachedRecentChats.length > 0) {
+                    resetForNewBroadcast();
+                    forceReset = true;
+                }
+
+                isBroadcastLive = Boolean(data.is_live);
+                broadcastStartMs = (isBroadcastLive && data.broadcast_started_ms) ? Number(data.broadcast_started_ms) : null;
+                updatePromptClock();
+
+                if (data.host_view_mode && data.host_view_mode.mode) {
+                    const m = String(data.host_view_mode.mode).toUpperCase();
+                    hostViewMode = ['YOUTUBE', 'TIKTOK', 'INSTAGRAM'].includes(m) ? m : 'MONITOR';
+                } else {
+                    hostViewMode = 'MONITOR';
+                }
+
+                if (data.camera_switcher && data.camera_switcher.active_main_cam) {
+                    activeMainCam = Number(data.camera_switcher.active_main_cam) === 2 ? 2 : 1;
+                }
+
+                renderPromptCue(data.latest_cue);
+                renderPromptQuestion(data.pinned_question);
+                renderPromptTimer(data.timer);
+                updatePromptAlertBadge();
+
+                renderPinnedProduct(data.pinned_product || null);
+                renderAllProductsList(data.all_products || [], data.pinned_product || null);
+                renderPromptSpecsAndViewers(
+                    data.pinned_product || null,
+                    data.youtube_viewers || null,
+                    data.tiktok_viewers || null,
+                    data.instagram_viewers || null
+                );
+
+                mergeChatsIntoCache(incomingChats);
+                renderChatList(cachedRecentChats, forceReset, totalChatsCount);
+            } catch (e) {
+                // 네트워크 일시 오류 및 abort 무시
+            } finally {
+                hostDataAbortCtrl = null;
+                isFetchingHostData = false;
+                if (pendingHostRefresh && !isPageUnloading) {
+                    pendingHostRefresh = false;
+                    fetchHostData(false);
+                }
+            }
+        }
+
+        function initBroadcastSync() {
+            if (typeof BroadcastChannel === 'undefined') return;
+            try {
+                hostSyncChannel = new BroadcastChannel('obs_overlay_sync');
+                hostSyncChannel.onmessage = (event) => {
+                    if (!event.data || isPageUnloading) return;
+                    const msgType = event.data.type;
+                    if (msgType === 'RELOAD_HOST_VIEW') {
+                        window.location.reload();
+                    } else if (msgType === 'NEW_BROADCAST_RESET' || msgType === 'RESTORE_BROADCAST') {
+                        resetForNewBroadcast();
+                        fetchHostData(true);
+                    } else if (
+                        msgType === 'PIN_PRODUCT' ||
+                        msgType === 'TIMER_UPDATE' ||
+                        msgType === 'LIVE_CHAT_SENT' ||
+                        msgType === 'CAMERA_SWITCHER_UPDATE' ||
+                        msgType === 'HOST_VIEW_MODE_UPDATE' ||
+                        msgType === 'SETTINGS_UPDATE'
+                    ) {
+                        fetchHostData(true);
+                    }
+                };
+            } catch (e) {}
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (isPageUnloading) return;
+            if (document.visibilityState === 'visible') {
+                fetchHostData(true);
+                if (isLocalCameraActive) {
+                    scheduleCameraFrameUpload();
+                } else {
+                    startMonitorFallback();
+                }
+            } else {
+                stopMonitorFramePolling();
+                if (cameraUploadTimer) {
+                    clearTimeout(cameraUploadTimer);
+                    cameraUploadTimer = null;
+                }
+            }
+        });
+
+        function cleanupAllResources() {
+            if (isPageUnloading) return;
+            isPageUnloading = true;
+            if (hostDataPollTimer) {
+                clearInterval(hostDataPollTimer);
+                hostDataPollTimer = null;
+            }
+            if (clockTimer) {
+                clearInterval(clockTimer);
+                clockTimer = null;
+            }
+            if (hostDataAbortCtrl) {
+                try { hostDataAbortCtrl.abort(); } catch (e) {}
+                hostDataAbortCtrl = null;
+            }
+            stopMonitorFramePolling();
+            stopMonitorWebRtc();
+            stopLocalCameraTracks();
+            revokeMonitorBlobUrl();
+            if (hostSyncChannel) {
+                try { hostSyncChannel.close(); } catch (e) {}
+                hostSyncChannel = null;
+            }
+        }
+
+        window.addEventListener('pagehide', cleanupAllResources);
+
+        // 초기 구동
+        setActiveBottomPanel('chat');
+        updateCamControlButtons();
+        updateVideoVisibility();
+        updatePromptClock();
+        clockTimer = setInterval(updatePromptClock, 1000);
+        initBroadcastSync();
+        fetchHostData(true);
+        hostDataPollTimer = setInterval(() => fetchHostData(false), 1000);
+        startMonitorFallback();
+    </script>
+</body>
+</html>

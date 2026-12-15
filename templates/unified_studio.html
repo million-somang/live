@@ -76,6 +76,10 @@
                             <span>⛶ 실제 송출 창 열기</span>
                             <span>↗</span>
                         </a>
+                        <a id="btnMenuMobileHost" href="{{ (obs_base_url + '/host/mobile') if obs_base_url else '/host/mobile' }}" target="_blank" class="header-more-item">
+                            <span>📲 모바일 전용 호스트</span>
+                            <span>↗</span>
+                        </a>
                         <div class="header-more-divider"></div>
                         <a href="{{ (obs_base_url + '/inventory') if obs_base_url else '/inventory' }}" target="_blank" class="header-more-item">
                             <span>📦 상품·재고 관리</span>
@@ -345,11 +349,12 @@
                                 <div class="side-card" style="border-color:#f9a8d4;">
                                     <div class="side-card-title">
                                         <span style="color:#be185d;">🎬 쇼호스트 실시간 지시</span>
-                                        <div style="display:flex; align-items:center; gap:5px;">
+                                        <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                                             <button type="button" class="btn-header" id="btnReloadHostView" onclick="reloadHostPrompterView()" title="열려 있는 쇼호스트 화면을 즉시 새로고침합니다">
                                                 🔄 호스트 새로고침
                                             </button>
                                             <a href="{{ (obs_base_url + '/host') if obs_base_url else '/host' }}" target="_blank" class="btn-header">📱 새창 열기 ↗</a>
+                                            <a id="btnOpenMobileHostDirecting" href="{{ (obs_base_url + '/host/mobile') if obs_base_url else '/host/mobile' }}" target="_blank" class="btn-header">📲 모바일 호스트 ↗</a>
                                         </div>
                                     </div>
 

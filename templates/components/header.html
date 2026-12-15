@@ -119,6 +119,7 @@
         <a href="{{ obs_base_url }}/portal" class="nav-item {% if active_page == 'portal' %}active{% endif %}">🏢 메인 포털</a>
         <a href="{{ (obs_base_url + '/live-studio') if obs_base_url else '/live-studio' }}" class="nav-item {% if active_page in ('live_studio', 'broadcast', 'obs', 'studio') %}active{% endif %}">📡 통합 방송·OBS 스튜디오</a>
         <a href="{{ obs_base_url }}/host" target="_blank" class="nav-item {% if active_page == 'host' %}active{% endif %}">📱 쇼호스트 뷰</a>
+        <a id="gnbMobileHostLink" href="{{ obs_base_url }}/host/mobile" target="_blank" class="nav-item {% if active_page == 'host_mobile' %}active{% endif %}">📲 모바일 호스트</a>
         <a href="{{ obs_base_url }}/inventory" class="nav-item {% if active_page == 'inventory' %}active{% endif %}">📦 재고 관리</a>
         <a href="{{ obs_base_url }}/cs" class="nav-item {% if active_page == 'cs' %}active{% endif %}">💬 CS 관리</a>
         <a href="{{ obs_base_url }}/analytics" class="nav-item {% if active_page == 'analytics' %}active{% endif %}">📊 판매량 분석</a>
