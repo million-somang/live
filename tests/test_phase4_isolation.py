@@ -406,3 +406,81 @@ def test_runtime_singletons_isolated_per_tenant(isolated_env):
     studio_a = c_a.get("/alpha/obs/studio")
     assert studio_a.status_code == 200
     assert "obs_overlay_sync:" in studio_a.get_data(as_text=True)
+
+
+def test_host_prompter_and_site_controller_tenant_isolation(isolated_env, monkeypatch):
+    _, t_a = _create_and_provision("alpha", "user_alpha", isolated_env)
+    _, t_b = _create_and_provision("beta", "user_beta", isolated_env)
+
+    # 단위 테스트 중 실제 Playwright 브라우저 워커 기동 방지
+    monkeypatch.setattr(live_commerce_server.HostSiteMirrorManager, "_ensure_worker", lambda self: None)
+
+    c_a = live_commerce_server.app.test_client()
+    c_b = live_commerce_server.app.test_client()
+    assert _login_studio_user(c_a, "user_alpha").status_code in (200, 302)
+    assert _login_studio_user(c_b, "user_beta").status_code in (200, 302)
+
+    # 1) 쇼호스트 프롬프트 HTML 내 테넌트 경로 바인딩 검증
+    host_a = c_a.get("/alpha/obs/host")
+    assert host_a.status_code == 200
+    host_html = host_a.get_data(as_text=True)
+    assert "/alpha/obs/overlay?mode=monitor" in host_html
+    assert 'src="/overlay/obs?mode=monitor"' not in host_html
+    assert "obsUrl('/host/site-controller?url='" in host_html
+    assert "obsUrl('/api/host/site-mirror/frame.jpg?t='" in host_html
+    assert "window.__OBS_BASE_URL__" in host_html
+
+    # 2) 사이트 컨트롤러 HTML 내 테넌트 경로 바인딩 검증
+    ctrl_a = c_a.get("/alpha/obs/host/site-controller")
+    assert ctrl_a.status_code == 200
+    ctrl_html = ctrl_a.get_data(as_text=True)
+    assert "/alpha/obs/api/host/site-mirror/frame.jpg?t=0" in ctrl_html
+    assert 'src="/api/host/site-mirror/frame.jpg?t=0"' not in ctrl_html
+    assert "obsUrl('/api/host/site-mirror/frame.jpg?t='" in ctrl_html
+
+    # 3) 회원 A가 view-mode 전환 시 회원 B의 view-mode 및 host/data가 격리됨
+    with c_a.session_transaction() as sess:
+        csrf_a = sess.get("_csrf_token") or ""
+    vm_a = c_a.post(
+        "/alpha/obs/api/host/view-mode",
+        headers={"X-CSRF-Token": csrf_a},
+        json={"mode": "YOUTUBE", "url": "https://www.youtube.com/watch?v=alpha123"},
+    )
+    assert vm_a.status_code == 200
+    vm_a_data = vm_a.get_json() or {}
+    assert vm_a_data["host_view_mode"]["mode"] == "YOUTUBE"
+    assert vm_a_data["site_mirror"]["active"] is True
+
+    data_b = c_b.get("/beta/obs/api/host/data?v=site2")
+    assert data_b.status_code == 200
+    b_json = data_b.get_json() or {}
+    assert b_json["host_view_mode"]["mode"] == "MONITOR"
+    assert b_json["site_mirror"]["active"] is False
+
+    # 4) 구버전 /host 강제 리로드 경로도 테넌트 경로(/alpha/obs/host)를 사용함
+    legacy_a = c_a.get(
+        "/alpha/obs/api/host/data",
+        headers={"Referer": "http://localhost/alpha/obs/host"},
+    )
+    assert legacy_a.status_code == 200
+    pinned_q = ((legacy_a.get_json() or {}).get("pinned_question") or {}).get("question") or ""
+    assert "/alpha/obs/host?r=" in pinned_q
+
+    # 5) 회원 B의 site_mirror를 켠 뒤 회원 A teardown 시 B는 유지되고 A만 종료됨
+    with c_b.session_transaction() as sess:
+        csrf_b = sess.get("_csrf_token") or ""
+    vm_b = c_b.post(
+        "/beta/obs/api/host/view-mode",
+        headers={"X-CSRF-Token": csrf_b},
+        json={"mode": "TIKTOK", "url": "https://www.tiktok.com/@beta"},
+    )
+    assert vm_b.status_code == 200
+    assert (vm_b.get_json() or {})["site_mirror"]["active"] is True
+
+    td_a = live_commerce_server._teardown_live_server_runtime_for_tenant("alpha", "test_teardown")
+    assert "host_site_mirror" in td_a["stopped"]
+
+    with database.tenant_obs_db_context(t_a["obs_db_path"], tenant_slug="alpha"):
+        assert live_commerce_server.host_site_mirror.active is False
+    with database.tenant_obs_db_context(t_b["obs_db_path"], tenant_slug="beta"):
+        assert live_commerce_server.host_site_mirror.active is True

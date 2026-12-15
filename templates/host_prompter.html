@@ -1296,7 +1296,7 @@
                         <div id="hostSubCamBadgeOverlay" style="position:absolute; top:6px; left:6px; background:rgba(15,23,42,0.85); color:#38bdf8; border:1px solid rgba(56,189,248,0.55); font-size:0.65rem; font-weight:900; padding:2px 6px; border-radius:5px; letter-spacing:0.3px;">SUB · CAM 2</div>
                     </div>
                     <iframe id="hostMonitorVdoIframe" class="host-monitor-video-layer" style="display:none; border:none; pointer-events:none;" allow="autoplay; camera; microphone; fullscreen; picture-in-picture"></iframe>
-                    <iframe id="hostOverlayIframe" src="/overlay/obs?mode=monitor" class="host-monitor-overlay-iframe"></iframe>
+                    <iframe id="hostOverlayIframe" src="{{ (obs_base_url + '/overlay?mode=monitor') if obs_base_url else '/overlay/obs?mode=monitor' }}" class="host-monitor-overlay-iframe"></iframe>
                 </div>
             </section>
 
@@ -1415,6 +1415,17 @@
     </div>
 
     <script>
+        window.__OBS_BASE_URL__ = window.__OBS_BASE_URL__ || {{ (obs_base_url or '') | tojson }};
+        function obsUrl(path) {
+            const base = String(window.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
+            const cleanPath = String(path || '').startsWith('/') ? String(path || '') : ('/' + String(path || ''));
+            if (!base) return cleanPath;
+            if (cleanPath === base || cleanPath.startsWith(base + '/')) return cleanPath;
+            if (cleanPath.startsWith('/overlay/obs')) {
+                return base + '/overlay' + cleanPath.slice('/overlay/obs'.length);
+            }
+            return base + cleanPath;
+        }
         let broadcastStartMs = null;
         let isBroadcastLive = false;
 
@@ -2213,7 +2224,7 @@
 
         async function loadSingleCameraFrame(camSlot, targetImgEl) {
             if (!targetImgEl || !isHostMonitorStreamActive) return;
-            const rawUrl = `/api/camera/latest-frame?cam=${camSlot}&t=${Date.now()}`;
+            const rawUrl = obsUrl(`/api/camera/latest-frame?cam=${camSlot}&t=${Date.now()}`);
             const nextUrl = (typeof window.resolveStudioCameraUrl === 'function')
                 ? window.resolveStudioCameraUrl(rawUrl, camSlot)
                 : rawUrl;
@@ -2293,7 +2304,7 @@
                 clearTimeout(imgEl._mjpegRetryTimer);
                 imgEl._mjpegRetryTimer = null;
             }
-            const rawUrl = `/api/camera/stream?cam=${slot}&t=${Date.now()}`;
+            const rawUrl = obsUrl(`/api/camera/stream?cam=${slot}&t=${Date.now()}`);
             const nextUrl = (typeof window.resolveStudioCameraUrl === 'function')
                 ? window.resolveStudioCameraUrl(rawUrl, slot)
                 : rawUrl;
@@ -2428,7 +2439,7 @@
             hostSiteFrameLoopRunning = true;
             const img = document.getElementById('hostSiteMirrorImg');
             while (isHostSiteMirrorActive) {
-                const frameUrl = '/api/host/site-mirror/frame.jpg?t=' + Date.now();
+                const frameUrl = obsUrl('/api/host/site-mirror/frame.jpg?t=' + Date.now());
                 await new Promise((resolve) => {
                     const loader = new Image();
                     const timer = setTimeout(resolve, 1200);
@@ -2507,7 +2518,7 @@
         function openHostSiteControllerFromPrompter() {
             const targetUrl = currentHostLiveWebUrl || 'https://www.youtube.com';
             window.open(
-                '/host/site-controller?url=' + encodeURIComponent(targetUrl),
+                obsUrl('/host/site-controller?url=' + encodeURIComponent(targetUrl)),
                 'HostSiteControllerWindow',
                 'width=1360,height=920,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes'
             );
@@ -2633,7 +2644,7 @@
 
             box.style.display = 'flex';
             if (!img.getAttribute('src') || !isHostSiteMirrorActive || modeChanged) {
-                img.src = '/api/host/site-mirror/frame.jpg?t=' + Date.now();
+                img.src = obsUrl('/api/host/site-mirror/frame.jpg?t=' + Date.now());
             }
             isHostSiteMirrorActive = true;
             runHostSiteFrameLoop();
@@ -3341,7 +3352,7 @@
                         stopHostPipWebRtc();
                         video.style.display = 'none';
                         if (!img.src || !img.src.includes('/api/camera/stream')) {
-                            img.src = '/api/camera/stream?t=' + Date.now();
+                            img.src = obsUrl('/api/camera/stream?t=' + Date.now());
                         }
                         img.style.display = 'block';
                         if (hostPipWebRtcAttempts < MAX_HOST_PIP_WEBRTC_ATTEMPTS) {
@@ -3440,7 +3451,7 @@
             } else if (source === 'mobile' || source === 'cam1' || source === 'cam2') {
                 video.style.display = 'none';
                 const camParam = source === 'cam1' ? '&cam=1' : (source === 'cam2' ? '&cam=2' : '');
-                img.src = '/api/camera/stream?t=' + Date.now() + camParam;
+                img.src = obsUrl('/api/camera/stream?t=' + Date.now() + camParam);
                 img.style.display = 'block';
                 isHostPipMobileActive = true;
                 hostPipWebRtcAttempts = 0;

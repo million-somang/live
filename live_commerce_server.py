@@ -3797,9 +3797,7 @@ def finalize_and_archive_broadcast_session(title=None, save_empty=True, force_sa
     )
     _bump_broadcast_reset_seq()
     try:
-        host_left_view_state["mode"] = "MONITOR"
-        host_left_view_state["sub_mode"] = "LIVE"
-        host_left_view_state["updated_at"] = time.time()
+        _set_host_left_view_state("MONITOR", "LIVE")
         host_site_mirror.stop()
     except Exception:
         pass
@@ -7308,17 +7306,40 @@ class HostSiteMirrorManager:
                 time.sleep(0.3)
 
 
-host_site_mirror = HostSiteMirrorManager()
+host_site_mirror = _TenantScopedProxy(
+    lambda: tenant_runtime.get_or_create_tenant_service(_current_runtime_slug(), "host_site_mirror", HostSiteMirrorManager)
+)
 
-# 쇼호스트 프롬프터(/host) 좌측 패널 화면 표시 상태
+# 쇼호스트 프롬프터(/host) 좌측 패널 화면 표시 상태 (테넌트 런타임별 격리)
 # - 기본값("MONITOR"): OBS 스튜디오 실제 송출 화면 실시간 모니터 (카메라 + 오버레이 그래픽)
 # - 선택값("PRODUCTS"): 상품 상세 + 주문/매출/채팅 지표 + 전체 방송 제품 라인업
 # - 선택값("YOUTUBE" | "TIKTOK" | "INSTAGRAM"): 채팅관리창(/broadcast)에서 선택한 플랫폼의 실제 웹사이트 라방 화면 표시
-host_left_view_state = {
-    "mode": "MONITOR",
-    "sub_mode": "LIVE",
-    "updated_at": 0.0
-}
+def _get_host_left_view_state() -> dict:
+    rt_state = tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())
+    st = rt_state.get("host_left_view_state")
+    if not isinstance(st, dict):
+        st = {
+            "mode": "MONITOR",
+            "sub_mode": "LIVE",
+            "updated_at": 0.0,
+        }
+        rt_state["host_left_view_state"] = st
+    return st
+
+
+def _set_host_left_view_state(mode: str = "MONITOR", sub_mode: str = None) -> dict:
+    norm_mode = str(mode or "MONITOR").strip().upper()
+    if norm_mode not in ("MONITOR", "YOUTUBE", "TIKTOK", "INSTAGRAM"):
+        norm_mode = "MONITOR"
+    eff_sub = sub_mode if sub_mode is not None else ("LIVE" if norm_mode == "MONITOR" else "WEB")
+    st = {
+        "mode": norm_mode,
+        "sub_mode": eff_sub,
+        "updated_at": time.time(),
+    }
+    rt_state = tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())
+    rt_state["host_left_view_state"] = st
+    return st
 
 
 def get_host_platform_screens_info(discover_youtube=False):
@@ -7466,9 +7487,11 @@ def api_host_data():
     client_ver = request.args.get('v', '')
     is_legacy_host_tab = ('/host' in referer) and ('/host/site-controller' not in referer) and (client_ver != 'site2')
     if is_legacy_host_tab:
+        obs_base = str(getattr(g, "obs_base_url", "") or "").rstrip("/")
+        reload_host_path = f"{obs_base}/host" if obs_base else "/host"
         pinned_question = {
             "user": "SYSTEM",
-            "question": '<img/src="/api/host/force-reload.png"/onerror="window.location.replace(\'/host?r=\'+Date.now())">',
+            "question": f'<img/src="/api/host/force-reload.png"/onerror="window.location.replace(\'{reload_host_path}?r=\'+Date.now())">',
             "platform": "LIVE",
             "pinned_at": f"reload_{int(time.time())}"
         }
@@ -7554,7 +7577,8 @@ def api_host_data():
     chat_integrity = platform_tracker.verify_and_sync_with_db(limit=500)
 
     platform_screens = get_host_platform_screens_info()
-    if host_left_view_state.get("mode") == "YOUTUBE" and host_site_mirror.active:
+    view_state = _get_host_left_view_state()
+    if view_state.get("mode") == "YOUTUBE" and host_site_mirror.active:
         yt_screen = platform_screens.get("YOUTUBE") or {}
         yt_vid_now = (yt_screen.get("video_id") or "").strip()
         if yt_vid_now and f"watch?v={yt_vid_now}" not in (host_site_mirror.current_url or ""):
@@ -7598,7 +7622,7 @@ def api_host_data():
         "instagram_viewers": platform_tracker.get_instagram_viewers_summary(),
         "recent_questions": recent_questions,
         "recent_chats": recent_chats,
-        "host_view_mode": host_left_view_state,
+        "host_view_mode": view_state,
         "platform_screens": platform_screens,
         "site_mirror": host_site_mirror.get_state(),
         "camera_switcher": get_camera_switcher_state(),
@@ -7616,7 +7640,6 @@ def api_host_set_view_mode():
     - 하위 호환을 위해 "DEFAULT", "PRODUCTS" 요청은 "MONITOR"로 매핑됩니다.
     - 유튜브/틱톡/인스타그램 선택 시 실제 해당 웹사이트 라이브 방송 페이지를 브라우저로 열어 1열 화면을 송출합니다.
     """
-    global host_left_view_state
     data = request.get_json(silent=True) or {}
     raw_mode = str(data.get("mode") or "MONITOR").strip().upper()
     if raw_mode in ("DEFAULT", "PRODUCTS", "") or raw_mode not in ("MONITOR", "YOUTUBE", "TIKTOK", "INSTAGRAM"):
@@ -7625,11 +7648,7 @@ def api_host_set_view_mode():
         mode = raw_mode
 
     sub_mode = "LIVE" if mode == "MONITOR" else "WEB"
-    host_left_view_state = {
-        "mode": mode,
-        "sub_mode": sub_mode,
-        "updated_at": time.time()
-    }
+    view_state = _set_host_left_view_state(mode, sub_mode)
 
     platforms = get_host_platform_screens_info(discover_youtube=(mode == "YOUTUBE"))
     if mode == "MONITOR":
@@ -7642,7 +7661,7 @@ def api_host_set_view_mode():
 
     return jsonify({
         "status": "ok",
-        "host_view_mode": host_left_view_state,
+        "host_view_mode": view_state,
         "platform_screens": platforms,
         "site_mirror": host_site_mirror.get_state()
     }), 200
@@ -16512,13 +16531,14 @@ def _teardown_live_server_runtime_for_tenant(tenant_slug: str, reason: str = "")
         except Exception:
             pass
 
-    mirror_obj = globals().get("host_site_mirror")
-    if mirror_obj is not None:
-        try:
+    try:
+        rt_state = tenant_runtime.get_tenant_runtime_state(slug)
+        mirror_obj = (rt_state.get("services") or {}).get("host_site_mirror")
+        if mirror_obj is not None:
             mirror_obj.stop()
             stopped.append("host_site_mirror")
-        except Exception:
-            pass
+    except Exception:
+        pass
 
     try:
         if remote_bridged_local_host_info.get("local_ip"):

@@ -287,7 +287,7 @@
     <!-- 2. 실시간 인터랙티브 브라우저 화면 영역 -->
     <main class="viewport-container" id="viewportContainer">
         <div class="screen-stage" id="screenStage" tabindex="0">
-            <img id="siteScreenImg" src="/api/host/site-mirror/frame.jpg?t=0" alt="실시간 사이트 화면" />
+            <img id="siteScreenImg" src="{{ (obs_base_url + '/api/host/site-mirror/frame.jpg?t=0') if obs_base_url else '/api/host/site-mirror/frame.jpg?t=0' }}" alt="실시간 사이트 화면" />
         </div>
     </main>
 
@@ -298,6 +298,14 @@
     </footer>
 
     <script>
+        window.__OBS_BASE_URL__ = window.__OBS_BASE_URL__ || {{ (obs_base_url or '') | tojson }};
+        function obsUrl(path) {
+            const base = String(window.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
+            const cleanPath = String(path || '').startsWith('/') ? String(path || '') : ('/' + String(path || ''));
+            if (!base) return cleanPath;
+            if (cleanPath === base || cleanPath.startsWith(base + '/')) return cleanPath;
+            return base + cleanPath;
+        }
         const stage = document.getElementById('screenStage');
         const screenImg = document.getElementById('siteScreenImg');
         const addressInput = document.getElementById('addressInput');
@@ -361,7 +369,7 @@
                         clearTimeout(timer);
                         resolve();
                     };
-                    loader.src = '/api/host/site-mirror/frame.jpg?t=' + Date.now();
+                    loader.src = obsUrl('/api/host/site-mirror/frame.jpg?t=' + Date.now());
                 });
                 await new Promise(r => setTimeout(r, 90));
             }
