@@ -167,6 +167,24 @@ def test_pc_viewport_50_50_split_no_overflow_and_no_overlap(live_server_url, vie
             )
             assert overflow["sw"] <= overflow["iw"], f"PC 가로 넘침 발생: {overflow}"
 
+            # 상단 카메라 제어 바 + 좌측 카메라 1(위)/2(아래) + 우측 미리보기 좌우 배치 검증
+            strip_box = page.locator("#camQuickControlStrip").bounding_box()
+            ws_box = page.locator("#monitorWorkspaceRow").bounding_box()
+            dock_box = page.locator("#dualCamMultiviewDock").bounding_box()
+            right_col_box = page.locator(".monitor-right-column").bounding_box()
+            cam1_box = page.locator("#multiviewCardCam1").bounding_box()
+            cam2_box = page.locator("#multiviewCardCam2").bounding_box()
+            assert strip_box and ws_box and dock_box and right_col_box and cam1_box and cam2_box
+            assert strip_box["y"] + strip_box["height"] <= ws_box["y"] + 2, (
+                f"PC #camQuickControlStrip가 #monitorWorkspaceRow 위에 있지 않음: strip={strip_box}, ws={ws_box}"
+            )
+            assert dock_box["x"] + dock_box["width"] <= right_col_box["x"] + 2, (
+                f"PC 좌측 카메라 도크와 우측 미리보기 좌우 배치 오류: dock={dock_box}, right={right_col_box}"
+            )
+            assert cam1_box["y"] + cam1_box["height"] <= cam2_box["y"] + 2, (
+                f"PC 카메라 1(위)/2(아래) 세로 배치 오류: cam1={cam1_box}, cam2={cam2_box}"
+            )
+
             # 한국어 표기 및 구 영문 UI 미노출 검증
             body_text = page.locator("body").inner_text()
             for expected_ko in ("통합 방송실", "실시간 채팅", "송출·카메라", "상품·타이머", "자막·디자인", "방송 진단"):
@@ -222,6 +240,24 @@ def test_mobile_and_tablet_tab_switching_and_no_zero_iframe(live_server_url, vie
             iframe_box = page.locator("#overlayIframe").bounding_box()
             assert vp_box and vp_box["width"] > 0 and vp_box["height"] > 0, f"viewportBox 0px 오류: {vp_box}"
             assert iframe_box and iframe_box["width"] > 0 and iframe_box["height"] > 0, f"overlayIframe 0px 오류: {iframe_box}"
+
+            # 모바일/태블릿에서도 상단 1줄 제어 바 + 좌측 카메라 1(위)/2(아래) + 우측 미리보기 좌우 배치 유지 검증
+            strip_box = page.locator("#camQuickControlStrip").bounding_box()
+            ws_box = page.locator("#monitorWorkspaceRow").bounding_box()
+            dock_box = page.locator("#dualCamMultiviewDock").bounding_box()
+            right_col_box = page.locator(".monitor-right-column").bounding_box()
+            cam1_box = page.locator("#multiviewCardCam1").bounding_box()
+            cam2_box = page.locator("#multiviewCardCam2").bounding_box()
+            assert strip_box and ws_box and dock_box and right_col_box and cam1_box and cam2_box
+            assert strip_box["y"] + strip_box["height"] <= ws_box["y"] + 2, (
+                f"모바일 #camQuickControlStrip가 #monitorWorkspaceRow 위에 있지 않음: strip={strip_box}, ws={ws_box}"
+            )
+            assert dock_box["x"] + dock_box["width"] <= right_col_box["x"] + 2, (
+                f"모바일 좌측 카메라 도크와 우측 미리보기 좌우 배치 오류: dock={dock_box}, right={right_col_box}"
+            )
+            assert cam1_box["y"] + cam1_box["height"] <= cam2_box["y"] + 2, (
+                f"모바일 카메라 1(위)/2(아래) 세로 배치 오류: cam1={cam1_box}, cam2={cam2_box}"
+            )
 
             # OBS 4대 탭 모두 접근 및 표시 확인
             for tab_id, target_sel in [

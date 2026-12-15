@@ -558,32 +558,34 @@
                         </div>
                     </div>
 
-                    <div class="monitor-workspace-row" id="monitorWorkspaceRow">
-                        <!-- 좌측 컴팩트 카메라 스위처 (단일화) -->
-                        <div id="dualCamMultiviewDock" class="dual-cam-dock">
-                            <div style="display:flex; justify-content:space-between; align-items:center; gap:4px; flex-shrink:0;">
-                                <span style="font-size:0.72rem; font-weight:900; color:#0f172a;">🎥 카메라 선택</span>
-                                <button type="button" onclick="toggleDualCamPreviewCollapse()" id="btnToggleDualCamCollapse" class="btn-guide-mini" title="카메라 목록 접기/펼치기">◀ 접기</button>
+                    <div id="camQuickControlStrip" class="cam-quick-control-strip">
+                        <div id="dualCamControlsWrap" class="dual-cam-controls-wrap">
+                            <button type="button" onclick="toggleMainCameraSwitch()" class="cam-switch-main-btn" title="단축키 Alt+S">
+                                🔄 카메라 1 ↔ 2 전환
+                            </button>
+                            <div class="cam-layout-btn-group">
+                                <button type="button" class="cam-layout-btn" id="btnCamLayout_single" onclick="setCameraLayoutMode('single')" style="border-color:#2563eb; background:#eff6ff; color:#1d4ed8;">단독</button>
+                                <button type="button" class="cam-layout-btn" id="btnCamLayout_pip" onclick="setCameraLayoutMode('pip')" style="border-color:#cbd5e1; background:#ffffff; color:#475569;">작은창</button>
+                                <button type="button" class="cam-layout-btn" id="btnCamLayout_split_v" onclick="setCameraLayoutMode('split_v')" style="border-color:#cbd5e1; background:#ffffff; color:#475569;">상하</button>
+                                <button type="button" class="cam-layout-btn" id="btnCamLayout_split_h" onclick="setCameraLayoutMode('split_h')" style="border-color:#cbd5e1; background:#ffffff; color:#475569;">좌우</button>
                             </div>
+                            <div id="pipPositionConfigRow" class="pip-position-config-row" style="display:none;">
+                                <select id="pipPositionSelect" class="composer-select" onchange="setPipPosition(this.value)">
+                                    <option value="bottom-right">작은창: 우측 하단</option>
+                                    <option value="bottom-left">작은창: 좌측 하단</option>
+                                    <option value="top-right">작은창: 우측 상단</option>
+                                    <option value="top-left">작은창: 좌측 상단</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
 
-                            <div id="dualCamControlsWrap" style="display:flex; flex-direction:column; gap:4px; flex-shrink:0;">
-                                <button type="button" onclick="toggleMainCameraSwitch()" style="width:100%; background:linear-gradient(135deg,#ef4444,#f97316); border:none; color:#fff; font-size:0.7rem; font-weight:900; padding:5px 6px; border-radius:6px; cursor:pointer;" title="단축키 Alt+S">
-                                    🔄 카메라 1 ↔ 2 전환
-                                </button>
-                                <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:3px;">
-                                    <button type="button" class="cam-layout-btn" id="btnCamLayout_single" onclick="setCameraLayoutMode('single')" style="font-size:0.64rem; font-weight:800; padding:4px 2px; border-radius:5px; border:1px solid #2563eb; background:#eff6ff; color:#1d4ed8; cursor:pointer;">단독</button>
-                                    <button type="button" class="cam-layout-btn" id="btnCamLayout_pip" onclick="setCameraLayoutMode('pip')" style="font-size:0.64rem; font-weight:800; padding:4px 2px; border-radius:5px; border:1px solid #cbd5e1; background:#ffffff; color:#475569; cursor:pointer;">작은창</button>
-                                    <button type="button" class="cam-layout-btn" id="btnCamLayout_split_v" onclick="setCameraLayoutMode('split_v')" style="font-size:0.64rem; font-weight:800; padding:4px 2px; border-radius:5px; border:1px solid #cbd5e1; background:#ffffff; color:#475569; cursor:pointer;">상하</button>
-                                    <button type="button" class="cam-layout-btn" id="btnCamLayout_split_h" onclick="setCameraLayoutMode('split_h')" style="font-size:0.64rem; font-weight:800; padding:4px 2px; border-radius:5px; border:1px solid #cbd5e1; background:#ffffff; color:#475569; cursor:pointer;">좌우</button>
-                                </div>
-                                <div id="pipPositionConfigRow" style="display:none; align-items:center; gap:4px;">
-                                    <select id="pipPositionSelect" class="composer-select" onchange="setPipPosition(this.value)" style="width:100%; font-size:0.68rem; padding:3px 5px;">
-                                        <option value="bottom-right">작은창: 우측 하단</option>
-                                        <option value="bottom-left">작은창: 좌측 하단</option>
-                                        <option value="top-right">작은창: 우측 상단</option>
-                                        <option value="top-left">작은창: 좌측 상단</option>
-                                    </select>
-                                </div>
+                    <div class="monitor-workspace-row" id="monitorWorkspaceRow">
+                        <!-- 좌측 컴팩트 카메라 스위처 (순수 2단 카메라 배치) -->
+                        <div id="dualCamMultiviewDock" class="dual-cam-dock">
+                            <div class="dual-cam-dock-header">
+                                <span>🎥 카메라</span>
+                                <button type="button" onclick="toggleDualCamPreviewCollapse()" id="btnToggleDualCamCollapse" class="btn-guide-mini" title="카메라 목록 접기/펼치기">◀ 접기</button>
                             </div>
 
                             <div id="dualCamPreviewGrid" class="dual-cam-grid">

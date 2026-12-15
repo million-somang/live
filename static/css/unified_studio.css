@@ -1370,20 +1370,88 @@ body {
     font-weight: 700;
 }
 
+.cam-quick-control-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 6px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    flex-wrap: wrap;
+    width: 100%;
+    min-width: 0;
+}
+
+.dual-cam-controls-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    width: 100%;
+    min-width: 0;
+}
+
+.cam-switch-main-btn {
+    background: linear-gradient(135deg, #ef4444, #f97316);
+    border: none;
+    color: #ffffff;
+    font-size: 0.7rem;
+    font-weight: 900;
+    padding: 5px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.cam-layout-btn-group {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+    flex: 1;
+    min-width: 170px;
+    max-width: 280px;
+}
+
+.cam-layout-btn {
+    font-size: 0.68rem;
+    font-weight: 800;
+    padding: 4px 6px;
+    border-radius: 5px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #475569;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.pip-position-config-row {
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.pip-position-config-row select {
+    width: 100%;
+    font-size: 0.68rem;
+    padding: 3px 6px;
+}
+
 .monitor-workspace-row {
     display: flex;
     flex-direction: row;
     align-items: stretch;
     gap: 8px;
-    height: 255px;
-    min-height: 220px;
-    max-height: 300px;
+    height: 270px;
+    min-height: 240px;
+    max-height: 310px;
     width: 100%;
     min-width: 0;
 }
 
 .dual-cam-dock {
-    width: 220px;
+    width: 185px;
     flex-shrink: 0;
     background: #f8fafc;
     border: 1px solid #cbd5e1;
@@ -1395,14 +1463,30 @@ body {
     min-height: 0;
 }
 
+.dual-cam-dock-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.dual-cam-dock-header > span {
+    font-size: 0.72rem;
+    font-weight: 900;
+    color: #0f172a;
+    white-space: nowrap;
+}
+
 .dual-cam-dock.is-collapsed {
-    width: 120px;
+    width: 96px;
 }
 
 .dual-cam-grid {
     flex: 1;
     min-height: 0;
     display: grid;
+    grid-template-columns: 1fr;
     grid-template-rows: 1fr 1fr;
     gap: 5px;
 }
@@ -2316,24 +2400,54 @@ details.advanced-accordion > .advanced-accordion-body {
 }
 
 @media (max-width: 767px) {
+    .cam-quick-control-strip {
+        padding: 4px;
+        gap: 4px;
+    }
+
+    .cam-switch-main-btn {
+        font-size: 0.65rem;
+        padding: 4px 7px;
+    }
+
+    .cam-layout-btn-group {
+        min-width: 0;
+        max-width: none;
+        flex: 1;
+    }
+
+    .cam-layout-btn {
+        font-size: 0.62rem;
+        padding: 4px 2px;
+    }
+
     .monitor-workspace-row {
-        flex-direction: column;
-        height: auto;
-        max-height: none;
+        flex-direction: row;
+        height: 220px;
+        min-height: 200px;
+        max-height: 250px;
+        gap: 6px;
     }
 
     .dual-cam-dock {
-        width: 100%;
+        width: 128px;
+        padding: 4px;
+        gap: 4px;
+    }
+
+    .dual-cam-dock.is-collapsed {
+        width: 84px;
     }
 
     .dual-cam-grid {
-        grid-template-columns: 1fr 1fr;
-        grid-template-rows: auto;
-        min-height: 140px;
+        grid-template-columns: 1fr;
+        grid-template-rows: 1fr 1fr;
+        gap: 4px;
     }
 
     .monitor-viewport-wrapper {
-        min-height: 210px;
+        min-height: 0;
+        height: 100%;
     }
 
     .history-modal-grid {

@@ -207,6 +207,18 @@ def test_unified_studio_dom_contract_no_duplicates_and_korean_labels(isolated_en
         "monitorStreamImg",
         "monitorVdoIframe",
         "dualCamMultiviewDock",
+        "camQuickControlStrip",
+        "dualCamControlsWrap",
+        "btnCamLayout_single",
+        "btnCamLayout_pip",
+        "btnCamLayout_split_v",
+        "btnCamLayout_split_h",
+        "pipPositionConfigRow",
+        "pipPositionSelect",
+        "dualCamPreviewGrid",
+        "multiviewCardCam1",
+        "multiviewCardCam2",
+        "monitorWorkspaceRow",
         "btnWebcam",
         "btnMobileCam",
         "qrModal",
@@ -253,6 +265,12 @@ def test_unified_studio_dom_contract_no_duplicates_and_korean_labels(isolated_en
 
     # 외부 CSS/JS 모듈 연결 확인
     assert "/static/css/unified_studio.css" in html
+    # 카메라 제어 바가 미리보기 작업 행 상단에 배치되었는지 확인
+    strip_idx = html.index('id="camQuickControlStrip"')
+    controls_idx = html.index('id="dualCamControlsWrap"')
+    ws_idx = html.index('id="monitorWorkspaceRow"')
+    dock_idx = html.index('id="dualCamMultiviewDock"')
+    assert strip_idx < controls_idx < ws_idx < dock_idx
     assert "/static/js/unified_studio_shell.js" in html
     assert "/static/js/unified_studio_broadcast.js" in html
     assert "/static/js/unified_studio_obs.js" in html
