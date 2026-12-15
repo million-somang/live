@@ -24,6 +24,23 @@
         return String(global.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
     }
 
+    function resolveCameraUrl(rawUrl, camSlot) {
+        if (typeof global.resolveStudioCameraUrl === 'function') {
+            return global.resolveStudioCameraUrl(rawUrl, camSlot);
+        }
+        const url = String(rawUrl || '').trim();
+        if (!url) return '';
+        if (/^(?:https?:)?\/\//i.test(url) || url.startsWith('data:') || url.startsWith('blob:')) {
+            return url;
+        }
+        const base = getObsBase();
+        if (!base || url === base || url.startsWith(base + '/')) return url;
+        return url.startsWith('/api/') ? `${base}${url}` : url;
+    }
+    if (typeof global.resolveStudioCameraUrl !== 'function') {
+        global.resolveStudioCameraUrl = resolveCameraUrl;
+    }
+
     function isSubWindowRole() {
         return Boolean(global.UnifiedStudio && global.UnifiedStudio.isWindowSubRole);
     }
@@ -449,7 +466,7 @@
                         video.srcObject = null;
                         video.style.display = 'none';
                         if (!img.src || !img.src.includes('/api/camera/stream')) {
-                            img.src = '/api/camera/stream?t=' + Date.now();
+                            img.src = resolveCameraUrl('/api/camera/stream?t=' + Date.now());
                         }
                         img.style.display = 'block';
                         if (studioWebRtcAttempts < MAX_STUDIO_WEBRTC_ATTEMPTS) {
@@ -474,7 +491,7 @@
 
             if (!isMobileActive || studioWebRtcPc !== pc) return;
             const activeMainCam = camSwitcherState.active_main_cam ? Number(camSwitcherState.active_main_cam) : 1;
-            await fetch(`/api/camera/webrtc/offer?cam=${activeMainCam}`, {
+            await fetch(resolveCameraUrl(`/api/camera/webrtc/offer?cam=${activeMainCam}`, activeMainCam), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -498,7 +515,7 @@
                     return;
                 }
                 try {
-                    const res = await fetch('/api/camera/webrtc/answer/' + peerId);
+                    const res = await fetch(resolveCameraUrl('/api/camera/webrtc/answer/' + peerId));
                     const data = await res.json();
                     if (data.status === 'answered' && data.sdp) {
                         await pc.setRemoteDescription(new RTCSessionDescription({ type: data.type || 'answer', sdp: data.sdp }));
@@ -509,7 +526,7 @@
                                 video.srcObject = null;
                                 video.style.display = 'none';
                                 if (!img.src || !img.src.includes('/api/camera/stream')) {
-                                    img.src = '/api/camera/stream?t=' + Date.now();
+                                    img.src = resolveCameraUrl('/api/camera/stream?t=' + Date.now());
                                 }
                                 img.style.display = 'block';
                             }
@@ -532,7 +549,7 @@
             if (!isMobileActive) return;
             setTimeout(() => {
                 if (isMobileActive && img.style.display !== 'none') {
-                    img.src = '/api/camera/stream?t=' + Date.now();
+                    img.src = resolveCameraUrl('/api/camera/stream?t=' + Date.now());
                 }
             }, 1200);
         };
@@ -551,7 +568,7 @@
             const hasRealWebRtcVideo = !isVdoConnected && video && video.srcObject && video.readyState >= 2 && video.videoWidth > 0;
             if (!hasRealWebRtcVideo && img) {
                 if (forceReloadStream || !img.src || !img.src.includes('/api/camera/stream')) {
-                    img.src = '/api/camera/stream?t=' + Date.now();
+                    img.src = resolveCameraUrl('/api/camera/stream?t=' + Date.now());
                 }
                 img.style.display = 'block';
                 if (video) video.style.display = 'none';

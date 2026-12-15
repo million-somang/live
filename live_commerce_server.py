@@ -7696,7 +7696,13 @@ def api_host_broadcast_frame():
                 frame = None
     if not frame:
         with latest_camera_lock:
-            frame = latest_camera_frame
+            sw_state = get_camera_switcher_state()
+            try:
+                active_cam = int(sw_state.get("active_main_cam", 1) or 1)
+            except (TypeError, ValueError):
+                active_cam = 1
+            ch = camera_channels.get(active_cam) or {}
+            frame = ch.get("frame") or latest_camera_frame
     if not frame:
         frame = host_site_mirror.get_waiting_frame() or b""
     resp = Response(frame, mimetype='image/jpeg')

@@ -320,3 +320,41 @@ def test_gnb_and_portal_consolidated_while_preserving_monitor_layout(isolated_en
         "selectMonitorHostPrompter",
     ):
         assert f'id="{monitor_id}"' in portal_html
+
+
+def test_tenant_mobile_host_camera_frame_connects_to_studio(isolated_env):
+    tenant_user = _create_approved_tenant("cam-live", "cam_owner", isolated_env["tmp_dir"])
+    client = live_commerce_server.app.test_client()
+    _set_studio_session(client, tenant_user)
+
+    # 1. /<slug>/obs/live-studio HTML의 멀티뷰 img src에 테넌트 프리픽스 포함 확인
+    studio_resp = client.get("/cam-live/obs/live-studio")
+    assert studio_resp.status_code == 200
+    studio_html = studio_resp.get_data(as_text=True)
+    assert 'id="cam1MultiviewImg" src="/cam-live/obs/api/camera/latest-frame?cam=1"' in studio_html
+    assert 'id="cam2MultiviewImg" src="/cam-live/obs/api/camera/latest-frame?cam=2"' in studio_html
+
+    # 2. 모바일 호스트가 /<slug>/obs/api/camera/frame으로 프레임 업로드
+    dummy_jpeg = b"\xff\xd8\xff\xe0TENANT_CAM1_FRAME\xff\xd9"
+    upload_resp = client.post(
+        "/cam-live/obs/api/camera/frame?cam=1&seq=1",
+        data=dummy_jpeg,
+        content_type="image/jpeg",
+    )
+    assert upload_resp.status_code == 200
+
+    # 3. /<slug>/obs/api/camera/host-info에서 cam1_active=True 확인
+    info_resp = client.get("/cam-live/obs/api/camera/host-info")
+    assert info_resp.status_code == 200
+    info_data = info_resp.get_json()
+    assert info_data["cam1_active"] is True
+
+    # 4. /<slug>/obs/api/camera/latest-frame?cam=1에서 업로드한 프레임 조회 확인
+    frame_resp = client.get("/cam-live/obs/api/camera/latest-frame?cam=1")
+    assert frame_resp.status_code == 200
+    assert frame_resp.data == dummy_jpeg
+
+    # 5. /<slug>/obs/api/host/broadcast-frame.jpg 정상 JPEG 응답 확인
+    bcast_resp = client.get("/cam-live/obs/api/host/broadcast-frame.jpg")
+    assert bcast_resp.status_code == 200
+    assert bcast_resp.data.startswith(b"\xff\xd8\xff")

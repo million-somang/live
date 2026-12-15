@@ -12,6 +12,24 @@
     if (typeof global.obsTenantStorageKey !== 'function') {
         global.obsTenantStorageKey = function (k) { return k; };
     }
+    if (typeof global.resolveStudioCameraUrl !== 'function') {
+        global.resolveStudioCameraUrl = function (rawUrl, camSlot) {
+            const url = String(rawUrl || '').trim();
+            if (!url) return '';
+            if (/^(?:https?:)?\/\//i.test(url) || url.startsWith('data:') || url.startsWith('blob:')) {
+                return url;
+            }
+            const base = String(global.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
+            if (!base) return url;
+            if (url === base || url.startsWith(base + '/')) {
+                return url;
+            }
+            if (url.startsWith('/api/')) {
+                return `${base}${url}`;
+            }
+            return url;
+        };
+    }
 
     // 2. 단일 BroadcastChannel('obs_overlay_sync') 공유 인스턴스
     if (!global.__UNIFIED_SYNC_CHANNEL__) {
