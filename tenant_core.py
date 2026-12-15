@@ -19,6 +19,7 @@ RESERVED_SLUGS = frozenset({
     "overlay",
     "obs",
     "obs-studio",
+    "live-studio",
     "studio",
     "host",
     "inventory",

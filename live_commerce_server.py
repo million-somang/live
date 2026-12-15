@@ -739,6 +739,7 @@ def _studio_security_gateway():
         if user_slug:
             _legacy_obs_redirect_map = {
                 "/portal": "",
+                "/live-studio": "/live-studio",
                 "/broadcast": "/broadcast",
                 "/overlay/studio": "/studio",
                 "/obs-studio": "/obs-studio",
@@ -2646,11 +2647,22 @@ def api_studio_admin_deprecated(subpath):
 # ==========================================
 # 2. 📡 실시간 웹방송 관제탑
 # ==========================================
+@app.route('/live-studio', methods=['GET'])
+def live_studio_view():
+    """통합 웹방송 관제탑 · OBS 스튜디오 화면"""
+    ctx = get_dashboard_context()
+    ctx["entry_mode"] = "unified"
+    ctx["active_page"] = "live_studio"
+    return render_template('unified_studio.html', **ctx)
+
+
 @app.route('/broadcast', methods=['GET'])
 def broadcast_view():
-    """실시간 웹방송 관제탑 전용 화면"""
+    """실시간 웹방송 관제탑 진입점 (통합 스튜디오 직접 렌더링)"""
     ctx = get_dashboard_context()
-    return render_template('broadcast.html', **ctx)
+    ctx["entry_mode"] = "broadcast"
+    ctx["active_page"] = "live_studio"
+    return render_template('unified_studio.html', **ctx)
 
 
 _dedup_lock = Lock()
@@ -3971,8 +3983,11 @@ def obs_overlay_view():
 @app.route('/obs-studio', methods=['GET'])
 @app.route('/studio', methods=['GET'])
 def obs_studio_view():
-    """OBS 오버레이 전용 세팅 스튜디오 컨트롤러 화면"""
-    return render_template('obs_studio.html')
+    """OBS 오버레이 스튜디오 진입점 (통합 스튜디오 직접 렌더링)"""
+    ctx = get_dashboard_context()
+    ctx["entry_mode"] = "obs"
+    ctx["active_page"] = "live_studio"
+    return render_template('unified_studio.html', **ctx)
 
 
 DEFAULT_OVERLAY_SETTINGS = {
@@ -16530,6 +16545,8 @@ class TenantGatewayMiddleware:
     _OBS_SUBPATH_ALIASES = {
         "": "/portal",
         "/": "/portal",
+        "/live-studio": "/live-studio",
+        "/live-studio/": "/live-studio",
         "/studio": "/overlay/studio",
         "/overlay": "/overlay/obs",
     }

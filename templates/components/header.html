@@ -117,8 +117,7 @@
     <div class="nav-links">
         <a href="/" class="nav-item">🌐 홍보 홈</a>
         <a href="{{ obs_base_url }}/portal" class="nav-item {% if active_page == 'portal' %}active{% endif %}">🏢 메인 포털</a>
-        <a href="javascript:void(0)" class="nav-item {% if active_page == 'broadcast' %}active{% endif %}" onclick="openBroadcastWindow(event)">📡 웹방송 관제탑</a>
-        <a href="{{ (obs_base_url + '/studio') if obs_base_url else '/overlay/studio' }}" target="_blank" class="nav-item {% if active_page == 'obs' or active_page == 'studio' %}active{% endif %}">🖥️ OBS 오버레이 스튜디오</a>
+        <a href="{{ (obs_base_url + '/live-studio') if obs_base_url else '/live-studio' }}" class="nav-item {% if active_page in ('live_studio', 'broadcast', 'obs', 'studio') %}active{% endif %}">📡 통합 방송·OBS 스튜디오</a>
         <a href="{{ obs_base_url }}/host" target="_blank" class="nav-item {% if active_page == 'host' %}active{% endif %}">📱 쇼호스트 뷰</a>
         <a href="{{ obs_base_url }}/inventory" class="nav-item {% if active_page == 'inventory' %}active{% endif %}">📦 재고 관리</a>
         <a href="{{ obs_base_url }}/cs" class="nav-item {% if active_page == 'cs' %}active{% endif %}">💬 CS 관리</a>
@@ -147,7 +146,7 @@
             const left = Math.max(0, (window.screen.width - w) / 2);
             const top = Math.max(0, (window.screen.height - h) / 2);
             window.open(
-                (window.__OBS_BASE_URL__ || '') + '/broadcast',
+                (window.__OBS_BASE_URL__ || '') + '/live-studio',
                 'LiveBroadcastControlWindow',
                 `width=${w},height=${h},left=${left},top=${top},menubar=no,status=no,toolbar=no,location=no,resizable=yes,scrollbars=yes`
             );

@@ -1,0 +1,5675 @@
+/**
+ * Live Bridge — 통합 스튜디오 우측 OBS 스튜디오 모듈
+ * - 실시간 송출 미리보기 스케일링·해상도·비율·배경·미러링
+ * - 2대 카메라 스위처(CAM 1 / CAM 2, 단독/작은창/상하/좌우), PC 웹캠, 무선 폰카메라, VDO.Ninja, 화면 공유
+ * - 상품 선택·화면 고정(applyPinProduct 단일화)·재고 카드·특가 타이머·상단 자막·디자인/로고/이미지
+ * - 유튜브/틱톡/인스타 RTMP 동시 송출, 자동 브릿지, 48kHz 마이크/모니터링, 영상·음성 정밀 진단, 새 방송/이전 기록 모달
+ */
+(function (global) {
+    'use strict';
+
+    const tKey = (k) => (typeof global.obsTenantStorageKey === 'function' ? global.obsTenantStorageKey(k) : k);
+    const toast = (msg) => {
+        if (typeof global.showToast === 'function') global.showToast(msg);
+    };
+    const syncChannel = global.__UNIFIED_SYNC_CHANNEL__ || (function () {
+        try {
+            return new BroadcastChannel('obs_overlay_sync');
+        } catch (e) {
+            return { postMessage: function () {}, addEventListener: function () {} };
+        }
+    })();
+
+    function getObsBase() {
+        return String(global.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
+    }
+
+    function isSubWindowRole() {
+        return Boolean(global.UnifiedStudio && global.UnifiedStudio.isWindowSubRole);
+    }
+
+    function escapeStudioHtml(str) {
+        const div = document.createElement('div');
+        div.textContent = str == null ? '' : String(str);
+        return div.innerHTML;
+    }
+
+    // ------------------------------------------------------------------
+    // 1. 실시간 송출 미리보기 뷰포트 리사이징 & 비율/해상도
+    // ------------------------------------------------------------------
+    let screenStream = null;
+    let webcamStream = null;
+    let isMobileActive = false;
+    let isMirrored = false;
+    let currentBgMode = 'transparent';
+    let currentAspectRatio = '9:16';
+    let currentResW = 720;
+    let currentResH = 1280;
+
+    function resizeMonitorViewport() {
+        const box = document.getElementById('viewportBox');
+        const iframe = document.getElementById('overlayIframe');
+        if (!box || !iframe) return;
+        const boxW = box.clientWidth;
+        const boxH = box.clientHeight;
+        if (!boxW || !boxH || !currentResW || !currentResH) return;
+
+        const scaleW = boxW / currentResW;
+        const scaleH = boxH / currentResH;
+        const scale = Math.min(scaleW, scaleH);
+
+        iframe.style.width = currentResW + 'px';
+        iframe.style.height = currentResH + 'px';
+        iframe.style.transform = `scale(${scale})`;
+        iframe.style.transformOrigin = 'top left';
+
+        const scaledW = currentResW * scale;
+        const scaledH = currentResH * scale;
+        const leftOffset = Math.max(0, (boxW - scaledW) / 2);
+        const topOffset = Math.max(0, (boxH - scaledH) / 2);
+        iframe.style.left = leftOffset + 'px';
+        iframe.style.top = topOffset + 'px';
+    }
+
+    let monitorResizeObserver = null;
+    function setupMonitorObserver() {
+        const box = document.getElementById('viewportBox');
+        if (!box || typeof ResizeObserver === 'undefined') return;
+        if (monitorResizeObserver) monitorResizeObserver.disconnect();
+        monitorResizeObserver = new ResizeObserver(() => {
+            resizeMonitorViewport();
+        });
+        monitorResizeObserver.observe(box);
+    }
+
+    global.addEventListener('resize', resizeMonitorViewport);
+    global.addEventListener('load', () => {
+        setupMonitorObserver();
+        resizeMonitorViewport();
+    });
+
+    function onAspectRatioChange(ratio) {
+        currentAspectRatio = ratio;
+        const presetSelect = document.getElementById('resolutionPresetSelect');
+        const customRow = document.getElementById('customResRow');
+        if (ratio === '16:9') {
+            if (presetSelect) presetSelect.value = '1280x720';
+            currentResW = 1280;
+            currentResH = 720;
+            if (customRow) customRow.style.display = 'none';
+        } else if (ratio === '9:16') {
+            if (presetSelect) presetSelect.value = '720x1280';
+            currentResW = 720;
+            currentResH = 1280;
+            if (customRow) customRow.style.display = 'none';
+        } else if (ratio === '1:1') {
+            if (presetSelect) presetSelect.value = '1080x1080';
+            currentResW = 1080;
+            currentResH = 1080;
+            if (customRow) customRow.style.display = 'none';
+        } else if (ratio === '4:3') {
+            if (presetSelect) presetSelect.value = '1440x1080';
+            currentResW = 1440;
+            currentResH = 1080;
+            if (customRow) customRow.style.display = 'none';
+        } else if (ratio === 'custom') {
+            if (presetSelect) presetSelect.value = 'custom';
+            if (customRow) customRow.style.display = 'flex';
+        }
+        updateMonitorViewportRatio();
+        saveWidgetSettings();
+    }
+
+    function onResolutionPresetChange(val) {
+        const customRow = document.getElementById('customResRow');
+        const aspectSelect = document.getElementById('aspectRatioSelect');
+        if (val === 'custom') {
+            if (customRow) customRow.style.display = 'flex';
+            if (aspectSelect) aspectSelect.value = 'custom';
+            currentAspectRatio = 'custom';
+            return;
+        }
+        if (customRow) customRow.style.display = 'none';
+        const parts = String(val || '').split('x');
+        if (parts.length === 2) {
+            currentResW = parseInt(parts[0], 10);
+            currentResH = parseInt(parts[1], 10);
+            if ((currentResW === 1920 && currentResH === 1080) || (currentResW === 1280 && currentResH === 720)) {
+                currentAspectRatio = '16:9';
+            } else if ((currentResW === 1080 && currentResH === 1920) || (currentResW === 720 && currentResH === 1280)) {
+                currentAspectRatio = '9:16';
+            } else if (currentResW === 1080 && currentResH === 1080) {
+                currentAspectRatio = '1:1';
+            } else if (currentResW === 1440 && currentResH === 1080) {
+                currentAspectRatio = '4:3';
+            }
+            if (aspectSelect) aspectSelect.value = currentAspectRatio;
+        }
+        updateMonitorViewportRatio();
+        saveWidgetSettings();
+    }
+
+    function applyCustomResolution() {
+        const wInput = document.getElementById('inputResW');
+        const hInput = document.getElementById('inputResH');
+        const w = parseInt(wInput ? wInput.value : '0', 10);
+        const h = parseInt(hInput ? hInput.value : '0', 10);
+        if (!w || !h || w < 320 || h < 320) {
+            toast('너비와 높이는 최소 320px 이상이어야 합니다.');
+            return;
+        }
+        currentResW = w;
+        currentResH = h;
+        currentAspectRatio = 'custom';
+        const aspectSel = document.getElementById('aspectRatioSelect');
+        const presetSel = document.getElementById('resolutionPresetSelect');
+        if (aspectSel) aspectSel.value = 'custom';
+        if (presetSel) presetSel.value = 'custom';
+        updateMonitorViewportRatio();
+        saveWidgetSettings();
+        toast(`해상도가 ${w} × ${h} 으로 적용되었습니다.`);
+    }
+
+    function updateMonitorViewportRatio() {
+        const box = document.getElementById('viewportBox');
+        const tag = document.getElementById('monitorAspectTag');
+        const badge = document.getElementById('currentResBadge');
+        const obsW = document.getElementById('obsGuideW');
+        const obsH = document.getElementById('obsGuideH');
+
+        const label = `${currentResW} × ${currentResH} (${currentAspectRatio})`;
+        if (tag) tag.innerText = label;
+        if (badge) badge.innerText = label;
+        if (obsW) obsW.innerText = currentResW;
+        if (obsH) obsH.innerText = currentResH;
+
+        if (box) {
+            if (currentAspectRatio === '9:16') {
+                box.style.aspectRatio = '9 / 16';
+                box.style.maxWidth = '435px';
+            } else if (currentAspectRatio === '1:1') {
+                box.style.aspectRatio = '1 / 1';
+                box.style.maxWidth = '580px';
+            } else if (currentAspectRatio === '4:3') {
+                box.style.aspectRatio = '4 / 3';
+                box.style.maxWidth = '760px';
+            } else if (currentAspectRatio === '16:9') {
+                box.style.aspectRatio = '16 / 9';
+                box.style.maxWidth = '960px';
+            } else {
+                box.style.aspectRatio = `${currentResW} / ${currentResH}`;
+                box.style.maxWidth = (currentResW < currentResH) ? '435px' : '960px';
+            }
+        }
+        resizeMonitorViewport();
+        requestAnimationFrame(resizeMonitorViewport);
+    }
+
+    // ------------------------------------------------------------------
+    // 2. 4대 탭 & 5단 서브탭 전환 (좌측 .filter-tabs와 충돌 방지를 위해 .studio-tabs 스코프)
+    // ------------------------------------------------------------------
+    function switchTab(tabId) {
+        if (tabId === 'tab-style') tabId = 'tab-ticker';
+        document.querySelectorAll('.studio-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('#panelObsStudio .tab-content').forEach((c) => c.classList.remove('active'));
+        const targetContent = document.getElementById(tabId);
+        if (targetContent) targetContent.classList.add('active');
+
+        const ev = global.event;
+        if (ev && ev.currentTarget && ev.currentTarget.classList && ev.currentTarget.classList.contains('tab-btn') && ev.currentTarget.closest('.studio-tabs')) {
+            ev.currentTarget.classList.add('active');
+        } else {
+            const matchBtn = document.querySelector(`.studio-tabs .tab-btn[onclick*="${tabId}"]`);
+            if (matchBtn) matchBtn.classList.add('active');
+        }
+    }
+
+    function switchYtSubTab(subTabId, btnEl) {
+        document.querySelectorAll('#tab-screen .yt-subtab-btn').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('#tab-screen .yt-subtab-panel').forEach((p) => p.classList.remove('active'));
+        const targetPanel = document.getElementById(subTabId);
+        if (targetPanel) targetPanel.classList.add('active');
+        const activeBtn = btnEl || document.querySelector(`#tab-screen .yt-subtab-btn[data-subtab="${subTabId}"]`);
+        if (activeBtn) activeBtn.classList.add('active');
+        try {
+            localStorage.setItem(tKey('obs_studio_yt_subtab'), subTabId);
+        } catch (e) {}
+    }
+
+    // ------------------------------------------------------------------
+    // 3. 실제 화면 공유 / PC 웹캠 / 스마트폰 카메라 (모바일 미지원 가드 포함)
+    // ------------------------------------------------------------------
+    async function startScreenShare() {
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+            toast('현재 브라우저에서는 화면 공유 기능을 지원하지 않습니다. 카메라 연결을 이용해 주세요.');
+            return;
+        }
+        try {
+            screenStream = await navigator.mediaDevices.getDisplayMedia({
+                video: {
+                    cursor: 'always',
+                    displaySurface: 'window',
+                    frameRate: { ideal: 30, max: 60 }
+                },
+                audio: {
+                    echoCancellation: false,
+                    noiseSuppression: false,
+                    autoGainControl: false
+                },
+                systemAudio: 'include'
+            });
+
+            const video = document.getElementById('monitorVideo');
+            const img = document.getElementById('monitorStreamImg');
+            const vdoIframe = document.getElementById('monitorVdoIframe');
+            const btnStart = document.getElementById('btnScreenShare');
+            const btnStop = document.getElementById('btnStopScreen');
+
+            if (video) {
+                video.srcObject = screenStream;
+                video.style.display = 'block';
+            }
+            if (img) img.style.display = 'none';
+            if (vdoIframe) vdoIframe.style.display = 'none';
+            if (btnStart) btnStart.style.display = 'none';
+            if (btnStop) btnStop.style.display = 'inline-flex';
+
+            if (screenStream.getAudioTracks && screenStream.getAudioTracks().length > 0) {
+                connectExternalAudioStreamToRtmp(screenStream, '화면/VDO.Ninja 오디오');
+            }
+            changeBgMode('screen');
+            syncChannel.postMessage({ type: 'SCREEN_SHARE_ACTIVE', active: true });
+
+            const vTracks = screenStream.getVideoTracks();
+            if (vTracks && vTracks[0]) {
+                vTracks[0].onended = () => stopScreenShare();
+            }
+
+            const hasAudio = screenStream.getAudioTracks && screenStream.getAudioTracks().length > 0;
+            toast(hasAudio ? '✅ 화면 + 48kHz 오디오 동시 캡처가 연결되었습니다.' : '✅ PC/OBS 실제 화면 캡처가 연결되었습니다.');
+        } catch (err) {
+            console.warn('화면 캡처 취소/실패:', err);
+            if (err && err.name !== 'AbortError' && err.name !== 'NotAllowedError') {
+                toast('화면 공유 시작 실패: ' + err.message);
+            }
+        }
+    }
+
+    function stopScreenShare() {
+        if (screenStream) {
+            screenStream.getTracks().forEach((track) => track.stop());
+            screenStream = null;
+        }
+        const video = document.getElementById('monitorVideo');
+        if (video) {
+            video.srcObject = null;
+            video.style.display = 'none';
+        }
+        const btnStart = document.getElementById('btnScreenShare');
+        const btnStop = document.getElementById('btnStopScreen');
+        if (btnStart) btnStart.style.display = 'inline-flex';
+        if (btnStop) btnStop.style.display = 'none';
+
+        changeBgMode('transparent');
+        syncChannel.postMessage({ type: 'SCREEN_SHARE_ACTIVE', active: false });
+        toast('화면 캡처가 중지되었습니다.');
+    }
+
+    async function toggleWebcam() {
+        const btn = document.getElementById('btnWebcam');
+        const video = document.getElementById('monitorVideo');
+        const img = document.getElementById('monitorStreamImg');
+
+        if (webcamStream) {
+            webcamStream.getTracks().forEach((t) => t.stop());
+            webcamStream = null;
+            if (video) {
+                video.srcObject = null;
+                video.style.display = 'none';
+            }
+            if (btn) {
+                btn.classList.remove('active');
+                btn.innerHTML = '<span>💻 PC 웹캠 켜기</span>';
+            }
+            changeBgMode('transparent');
+            syncChannel.postMessage({ type: 'WEBCAM_TOGGLE', active: false });
+        } else {
+            if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+                toast('현재 브라우저에서 웹캠 접근을 지원하지 않습니다.');
+                return;
+            }
+            try {
+                webcamStream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false });
+                if (video) {
+                    video.srcObject = webcamStream;
+                    video.style.display = 'block';
+                }
+                if (img) img.style.display = 'none';
+                if (btn) {
+                    btn.classList.add('active');
+                    btn.innerHTML = '<span>💻 PC 웹캠 끄기</span>';
+                }
+                changeBgMode('screen');
+                syncChannel.postMessage({ type: 'WEBCAM_TOGGLE', active: true });
+                toast('📷 PC 웹캠이 켜졌습니다.');
+            } catch (e) {
+                toast('웹캠 접근 권한을 확인해 주세요: ' + e.message);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 4. 스마트폰 무선 카메라 + WebRTC P2P + 2대 카메라 스위처
+    // ------------------------------------------------------------------
+    let studioWebRtcPc = null;
+    let studioWebRtcRetryTimer = null;
+    let studioWebRtcAttempts = 0;
+    const MAX_STUDIO_WEBRTC_ATTEMPTS = 2;
+    let userManuallyDisabledMobileCam = false;
+
+    function stopStudioMobileWebRtc() {
+        if (studioWebRtcRetryTimer) {
+            clearTimeout(studioWebRtcRetryTimer);
+            studioWebRtcRetryTimer = null;
+        }
+        if (studioWebRtcPc) {
+            try { studioWebRtcPc.close(); } catch (e) {}
+            studioWebRtcPc = null;
+        }
+    }
+
+    async function connectStudioMobileWebRtc() {
+        stopStudioMobileWebRtc();
+        if (!isMobileActive || !global.RTCPeerConnection) return;
+        if (studioWebRtcAttempts >= MAX_STUDIO_WEBRTC_ATTEMPTS) return;
+        studioWebRtcAttempts++;
+
+        const video = document.getElementById('monitorVideo');
+        const img = document.getElementById('monitorStreamImg');
+        if (!video || !img) return;
+        const peerId = 'studio_' + Math.random().toString(36).substring(2, 9);
+
+        try {
+            const pc = new RTCPeerConnection({
+                iceServers: [
+                    { urls: 'stun:stun.l.google.com:19302' },
+                    { urls: 'stun:stun1.l.google.com:19302' }
+                ]
+            });
+            studioWebRtcPc = pc;
+            pc.addTransceiver('video', { direction: 'recvonly' });
+
+            let connected = false;
+            const activateStudioWebRtcVideoIfReady = () => {
+                if (!isMobileActive || studioWebRtcPc !== pc || connected) return;
+                if (video.videoWidth > 0 && video.readyState >= 2) {
+                    connected = true;
+                    studioWebRtcAttempts = 0;
+                    video.style.display = 'block';
+                    img.src = '';
+                    img.style.display = 'none';
+                    toast('⚡ 스마트폰 초저지연 카메라 연결이 완료되었습니다.');
+                }
+            };
+
+            pc.ontrack = (event) => {
+                if (!isMobileActive) return;
+                if (event.streams && event.streams[0]) {
+                    video.srcObject = event.streams[0];
+                    video.onloadeddata = activateStudioWebRtcVideoIfReady;
+                    video.onplaying = activateStudioWebRtcVideoIfReady;
+                    video.play().then(activateStudioWebRtcVideoIfReady).catch(() => {});
+                }
+            };
+
+            pc.onconnectionstatechange = () => {
+                if (!isMobileActive) return;
+                if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+                    stopStudioMobileWebRtc();
+                    if (isMobileActive) {
+                        video.srcObject = null;
+                        video.style.display = 'none';
+                        if (!img.src || !img.src.includes('/api/camera/stream')) {
+                            img.src = '/api/camera/stream?t=' + Date.now();
+                        }
+                        img.style.display = 'block';
+                        if (studioWebRtcAttempts < MAX_STUDIO_WEBRTC_ATTEMPTS) {
+                            studioWebRtcRetryTimer = setTimeout(connectStudioMobileWebRtc, 3000);
+                        }
+                    }
+                }
+            };
+
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            await new Promise((resolve) => {
+                if (pc.iceGatheringState === 'complete') return resolve();
+                const timer = setTimeout(resolve, 1200);
+                pc.onicegatheringstatechange = () => {
+                    if (pc.iceGatheringState === 'complete') {
+                        clearTimeout(timer);
+                        resolve();
+                    }
+                };
+            });
+
+            if (!isMobileActive || studioWebRtcPc !== pc) return;
+            const activeMainCam = camSwitcherState.active_main_cam ? Number(camSwitcherState.active_main_cam) : 1;
+            await fetch(`/api/camera/webrtc/offer?cam=${activeMainCam}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    peer_id: peerId,
+                    cam: activeMainCam,
+                    sdp: pc.localDescription.sdp,
+                    type: pc.localDescription.type
+                })
+            });
+
+            const startWait = Date.now();
+            const pollAnswer = async () => {
+                if (!isMobileActive || studioWebRtcPc !== pc) return;
+                if (Date.now() - startWait > 8000) {
+                    if (!connected) {
+                        stopStudioMobileWebRtc();
+                        if (isMobileActive && studioWebRtcAttempts < MAX_STUDIO_WEBRTC_ATTEMPTS) {
+                            studioWebRtcRetryTimer = setTimeout(connectStudioMobileWebRtc, 3000);
+                        }
+                    }
+                    return;
+                }
+                try {
+                    const res = await fetch('/api/camera/webrtc/answer/' + peerId);
+                    const data = await res.json();
+                    if (data.status === 'answered' && data.sdp) {
+                        await pc.setRemoteDescription(new RTCSessionDescription({ type: data.type || 'answer', sdp: data.sdp }));
+                        setTimeout(() => {
+                            activateStudioWebRtcVideoIfReady();
+                            if (studioWebRtcPc === pc && !connected) {
+                                stopStudioMobileWebRtc();
+                                video.srcObject = null;
+                                video.style.display = 'none';
+                                if (!img.src || !img.src.includes('/api/camera/stream')) {
+                                    img.src = '/api/camera/stream?t=' + Date.now();
+                                }
+                                img.style.display = 'block';
+                            }
+                        }, 4500);
+                        return;
+                    }
+                } catch (e) {}
+                studioWebRtcRetryTimer = setTimeout(pollAnswer, 600);
+            };
+            pollAnswer();
+        } catch (err) {
+            stopStudioMobileWebRtc();
+        }
+    }
+
+    function ensureMobileStreamImgHandlers(img) {
+        if (!img || img._hasStreamRetryHandler) return;
+        img._hasStreamRetryHandler = true;
+        img.onerror = () => {
+            if (!isMobileActive) return;
+            setTimeout(() => {
+                if (isMobileActive && img.style.display !== 'none') {
+                    img.src = '/api/camera/stream?t=' + Date.now();
+                }
+            }, 1200);
+        };
+    }
+
+    function setMobileCamState(active, silent = false, forceReloadStream = false) {
+        const btn = document.getElementById('btnMobileCam');
+        const img = document.getElementById('monitorStreamImg');
+        const video = document.getElementById('monitorVideo');
+        if (img) ensureMobileStreamImgHandlers(img);
+
+        isMobileActive = !!active;
+        if (isMobileActive) {
+            studioWebRtcAttempts = 0;
+            const isVdoConnected = !!(vdoNinjaConfig && vdoNinjaConfig.receiver && vdoNinjaConfig.receiver.connected);
+            const hasRealWebRtcVideo = !isVdoConnected && video && video.srcObject && video.readyState >= 2 && video.videoWidth > 0;
+            if (!hasRealWebRtcVideo && img) {
+                if (forceReloadStream || !img.src || !img.src.includes('/api/camera/stream')) {
+                    img.src = '/api/camera/stream?t=' + Date.now();
+                }
+                img.style.display = 'block';
+                if (video) video.style.display = 'none';
+            }
+            if (btn) {
+                btn.classList.add('active');
+                btn.innerHTML = '<span>📱 폰카메라 끄기</span>';
+            }
+            changeBgMode('screen');
+            syncChannel.postMessage({ type: 'MOBILE_CAM_TOGGLE', active: true });
+            if (!silent) toast('📱 스마트폰 무선 카메라가 연결되었습니다.');
+            if (!isVdoConnected) connectStudioMobileWebRtc();
+            else stopStudioMobileWebRtc();
+        } else {
+            studioWebRtcAttempts = 0;
+            stopStudioMobileWebRtc();
+            if (video) {
+                video.srcObject = null;
+                video.style.display = 'none';
+            }
+            if (img) {
+                img.src = '';
+                img.style.display = 'none';
+            }
+            if (btn) {
+                btn.classList.remove('active');
+                btn.innerHTML = '<span>📱 내장 폰카메라 연결</span>';
+            }
+            changeBgMode('transparent');
+            syncChannel.postMessage({ type: 'MOBILE_CAM_TOGGLE', active: false });
+        }
+    }
+
+    function toggleMobileCam() {
+        const nextState = !isMobileActive;
+        userManuallyDisabledMobileCam = !nextState;
+        setMobileCamState(nextState, false, true);
+    }
+
+    let lastCameraActiveState = false;
+    let lastCam1ActiveState = false;
+    let lastCam2ActiveState = false;
+
+    async function syncMobileCameraAutoConnect() {
+        cleanupDeadLocalWebcamStreams();
+        if (webcamStream || screenStream) return;
+        try {
+            const res = await fetch('/api/camera/host-info');
+            if (!res.ok) return;
+            const data = await res.json();
+            const isNowActive = !!(data.camera_active || data.vdo_connected);
+            const c1Now = !!data.cam1_active;
+            const c2Now = !!data.cam2_active;
+            const c1Newly = !lastCam1ActiveState && c1Now;
+            const c2Newly = !lastCam2ActiveState && c2Now;
+            lastCam1ActiveState = c1Now;
+            lastCam2ActiveState = c2Now;
+
+            const newlyConnected = (!lastCameraActiveState && isNowActive) || c1Newly || c2Newly;
+            lastCameraActiveState = isNowActive;
+
+            if (c1Newly) {
+                const mv1 = document.getElementById('cam1MultiviewImg');
+                if (mv1) {
+                    const rawU = '/api/camera/latest-frame?cam=1&t=' + Date.now();
+                    mv1.src = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawU, 1) : rawU;
+                }
+                toast('🎥 [카메라 1] 스마트폰이 무선 연결되었습니다.');
+            }
+            if (c2Newly) {
+                const mv2 = document.getElementById('cam2MultiviewImg');
+                if (mv2) {
+                    const rawU2 = '/api/camera/latest-frame?cam=2&t=' + Date.now();
+                    mv2.src = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawU2, 2) : rawU2;
+                }
+                toast('🔎 [카메라 2] 스마트폰이 무선 연결되었습니다.');
+            }
+
+            if (newlyConnected) userManuallyDisabledMobileCam = false;
+            if (!userManuallyDisabledMobileCam && isNowActive) {
+                if (!isMobileActive) {
+                    setMobileCamState(true, true, false);
+                    syncMainMonitorVideoSource(true);
+                } else {
+                    if (currentBgMode === 'transparent') changeBgMode('screen');
+                    const video = document.getElementById('monitorVideo');
+                    const img = document.getElementById('monitorStreamImg');
+                    if (img) ensureMobileStreamImgHandlers(img);
+                    const isVdoConnected = !!(data.vdo_connected || (vdoNinjaConfig && vdoNinjaConfig.receiver && vdoNinjaConfig.receiver.connected));
+                    const hasVideo = !isVdoConnected && video && video.srcObject && video.style.display !== 'none' && video.readyState >= 2 && video.videoWidth > 0 && _isMediaStreamLive(video.srcObject);
+                    if (!hasVideo && img) {
+                        if (video && video.style.display !== 'none') video.style.display = 'none';
+                        const mainSlot = Number((data.switcher && data.switcher.active_main_cam) || camSwitcherState.active_main_cam || 1);
+                        const mvImg = document.getElementById(mainSlot === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
+                        if (mvImg && mvImg.src && mvImg.complete && mvImg.naturalWidth > 0) {
+                            if (!img.src || (img.complete && img.naturalWidth === 0)) img.src = mvImg.src;
+                        } else if (!img.src || (img.complete && img.naturalWidth === 0)) {
+                            const rawStreamUrl = `/api/camera/latest-frame?cam=${mainSlot}&t=${Date.now()}`;
+                            img.src = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawStreamUrl, mainSlot) : rawStreamUrl;
+                        }
+                        img.style.display = 'block';
+                    }
+                }
+            }
+            if (data.switcher) {
+                applyDualCameraSwitcherUI(data.switcher, data.cameras || null);
+            }
+        } catch (e) {}
+    }
+
+    let camSwitcherState = {
+        active_main_cam: 1,
+        layout_mode: 'single',
+        pip_position: 'bottom-right',
+        pip_scale: 0.30,
+        cam1_label: '카메라 1',
+        cam2_label: '보조 · 카메라 2',
+        cam1_mirrored: false,
+        cam2_mirrored: false
+    };
+    let cam1LocalWebcamStream = null;
+    let cam2LocalWebcamStream = null;
+    let isDualCamPreviewCollapsed = false;
+
+    function toggleDualCamPreviewCollapse() {
+        isDualCamPreviewCollapsed = !isDualCamPreviewCollapsed;
+        const dock = document.getElementById('dualCamMultiviewDock');
+        const grid = document.getElementById('dualCamPreviewGrid');
+        const btn = document.getElementById('btnToggleDualCamCollapse');
+        if (dock) dock.classList.toggle('is-collapsed', isDualCamPreviewCollapsed);
+        if (grid) grid.style.display = isDualCamPreviewCollapsed ? 'none' : '';
+        if (btn) btn.innerText = isDualCamPreviewCollapsed ? '▶ 펼치기' : '◀ 접기';
+        requestAnimationFrame(resizeMonitorViewport);
+    }
+
+    async function switchMainCamera(camId) {
+        const targetCam = Number(camId) === 2 ? 2 : 1;
+        isMobileActive = true;
+        userManuallyDisabledMobileCam = false;
+        try {
+            const res = await fetch('/api/camera/switcher', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ active_main_cam: targetCam })
+            });
+            const data = await res.json();
+            if (data.switcher) {
+                applyDualCameraSwitcherUI(data.switcher, data.cameras || null);
+                syncMainMonitorVideoSource(true);
+                syncChannel.postMessage({ type: 'CAMERA_SWITCHER_UPDATE', switcher: data.switcher });
+                if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+                toast(targetCam === 1 ? '🎥 [카메라 1]로 송출 화면이 전환되었습니다.' : '🔎 [카메라 2]로 송출 화면이 전환되었습니다.');
+            }
+        } catch (e) {
+            console.warn('카메라 스위칭 실패:', e);
+        }
+    }
+
+    async function toggleMainCameraSwitch() {
+        const nextCam = camSwitcherState.active_main_cam === 1 ? 2 : 1;
+        await switchMainCamera(nextCam);
+    }
+
+    async function setCameraLayoutMode(mode) {
+        const validModes = ['single', 'pip', 'split_v', 'split_h'];
+        const nextMode = validModes.includes(mode) ? mode : 'single';
+        try {
+            const res = await fetch('/api/camera/switcher', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ layout_mode: nextMode })
+            });
+            const data = await res.json();
+            if (data.switcher) {
+                applyDualCameraSwitcherUI(data.switcher, data.cameras || null);
+                syncMainMonitorVideoSource();
+                syncChannel.postMessage({ type: 'CAMERA_SWITCHER_UPDATE', switcher: data.switcher });
+                if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+                const labels = {
+                    single: '단독 화면',
+                    pip: '작은창(PIP) 동시 보기',
+                    split_v: '상하 2분할 보기',
+                    split_h: '좌우 2분할 보기'
+                };
+                toast(`🎬 화면 배치 변경: ${labels[nextMode] || nextMode}`);
+            }
+        } catch (e) {}
+    }
+
+    async function setCameraPipPosition(pos) {
+        try {
+            const res = await fetch('/api/camera/switcher', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ pip_position: pos })
+            });
+            const data = await res.json();
+            if (data.switcher) {
+                applyDualCameraSwitcherUI(data.switcher, data.cameras || null);
+                syncMainMonitorVideoSource();
+                syncChannel.postMessage({ type: 'CAMERA_SWITCHER_UPDATE', switcher: data.switcher });
+            }
+        } catch (e) {}
+    }
+
+    async function toggleCamWebcam(camId) {
+        const targetCam = Number(camId) === 2 ? 2 : 1;
+        const previewVid = document.getElementById(targetCam === 1 ? 'cam1MultiviewVideo' : 'cam2MultiviewVideo');
+        const previewImg = document.getElementById(targetCam === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
+        const btnQuick = document.getElementById(targetCam === 1 ? 'btnCam1QuickWebcam' : 'btnCam2QuickWebcam');
+        const btnSub = document.getElementById(targetCam === 1 ? 'btnCam1WebcamSub' : 'btnCam2WebcamSub');
+        const currentStream = targetCam === 1 ? cam1LocalWebcamStream : cam2LocalWebcamStream;
+
+        if (currentStream) {
+            currentStream.getTracks().forEach((t) => t.stop());
+            if (targetCam === 1) cam1LocalWebcamStream = null;
+            else cam2LocalWebcamStream = null;
+            if (previewVid) {
+                previewVid.srcObject = null;
+                previewVid.style.display = 'none';
+            }
+            if (previewImg) previewImg.style.display = 'block';
+            if (btnQuick) {
+                btnQuick.style.background = 'rgba(15,23,42,0.88)';
+                btnQuick.style.color = '#e2e8f0';
+                btnQuick.innerText = '💻 웹캠';
+            }
+            if (btnSub) btnSub.classList.remove('active');
+            syncMainMonitorVideoSource();
+            toast(`📷 카메라 ${targetCam} PC 웹캠이 해제되었습니다.`);
+            return;
+        }
+
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+            toast('현재 브라우저에서 웹캠 접근을 지원하지 않습니다.');
+            return;
+        }
+
+        try {
+            const constraints = { video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
+            if (navigator.mediaDevices.enumerateDevices) {
+                const devices = await navigator.mediaDevices.enumerateDevices();
+                const videoInputs = devices.filter((d) => d.kind === 'videoinput' && d.deviceId);
+                if (videoInputs.length >= 2) {
+                    const chosen = videoInputs[targetCam === 1 ? 0 : 1];
+                    if (chosen && chosen.deviceId) constraints.video.deviceId = { exact: chosen.deviceId };
+                }
+            }
+            const stream = await navigator.mediaDevices.getUserMedia(constraints);
+            if (targetCam === 1) {
+                cam1LocalWebcamStream = stream;
+                webcamStream = stream;
+            } else {
+                cam2LocalWebcamStream = stream;
+            }
+            if (previewVid) {
+                previewVid.srcObject = stream;
+                previewVid.style.display = 'block';
+            }
+            if (previewImg) previewImg.style.display = 'none';
+            if (btnQuick) {
+                btnQuick.style.background = '#10b981';
+                btnQuick.style.color = '#ffffff';
+                btnQuick.innerText = '💻 켜짐';
+            }
+            if (btnSub) btnSub.classList.add('active');
+            changeBgMode('screen');
+            syncMainMonitorVideoSource();
+            toast(`📷 카메라 ${targetCam} PC 웹캠이 연결되었습니다.`);
+        } catch (e) {
+            toast(`카메라 ${targetCam} 웹캠 연결 실패: ` + e.message);
+        }
+    }
+
+    function _isMediaStreamLive(stream) {
+        if (!stream || typeof stream.getVideoTracks !== 'function') return false;
+        const tracks = stream.getVideoTracks();
+        return tracks.length > 0 && tracks.some((t) => t && t.readyState === 'live' && t.enabled !== false);
+    }
+
+    function cleanupDeadLocalWebcamStreams() {
+        if (webcamStream && !_isMediaStreamLive(webcamStream)) webcamStream = null;
+        if (cam1LocalWebcamStream && !_isMediaStreamLive(cam1LocalWebcamStream)) {
+            cam1LocalWebcamStream = null;
+            const v1 = document.getElementById('cam1MultiviewVideo');
+            const i1 = document.getElementById('cam1MultiviewImg');
+            if (v1) { v1.srcObject = null; v1.style.display = 'none'; }
+            if (i1) i1.style.display = 'block';
+        }
+        if (cam2LocalWebcamStream && !_isMediaStreamLive(cam2LocalWebcamStream)) {
+            cam2LocalWebcamStream = null;
+            const v2 = document.getElementById('cam2MultiviewVideo');
+            const i2 = document.getElementById('cam2MultiviewImg');
+            if (v2) { v2.srcObject = null; v2.style.display = 'none'; }
+            if (i2) i2.style.display = 'block';
+        }
+        if (screenStream && !_isMediaStreamLive(screenStream)) screenStream = null;
+    }
+
+    function syncMainMonitorVideoSource(forceReload = false) {
+        cleanupDeadLocalWebcamStreams();
+        if (screenStream) return;
+        const activeCam = Number(camSwitcherState.active_main_cam || 1);
+        const subCam = activeCam === 1 ? 2 : 1;
+        const layout = camSwitcherState.layout_mode || 'single';
+        const mainVideo = document.getElementById('monitorVideo');
+        const mainImg = document.getElementById('monitorStreamImg');
+        const subWrap = document.getElementById('subCamLayerWrap');
+        const subVideo = document.getElementById('subMonitorVideo');
+        const subImg = document.getElementById('subMonitorStreamImg');
+        const subBadge = document.getElementById('subCamBadgeOverlay');
+
+        const topCamId = (layout === 'split_v' || layout === 'split_h') ? 1 : activeCam;
+        const secondCamId = (layout === 'split_v' || layout === 'split_h') ? 2 : subCam;
+        const topWebcam = topCamId === 1 ? (cam1LocalWebcamStream || webcamStream) : cam2LocalWebcamStream;
+        const secondWebcam = secondCamId === 1 ? (cam1LocalWebcamStream || webcamStream) : cam2LocalWebcamStream;
+
+        if (mainVideo && mainImg) {
+            const posCss = (layout === 'split_v')
+                ? { top: '0%', left: '0%', width: '100%', height: '50%' }
+                : (layout === 'split_h')
+                    ? { top: '0%', left: '0%', width: '50%', height: '100%' }
+                    : { top: '0%', left: '0%', width: '100%', height: '100%' };
+            [mainVideo, mainImg].forEach((el) => {
+                el.style.top = posCss.top;
+                el.style.left = posCss.left;
+                el.style.width = posCss.width;
+                el.style.height = posCss.height;
+                el.style.objectFit = (layout === 'split_v' || layout === 'split_h') ? 'cover' : 'contain';
+            });
+
+            if (topWebcam && _isMediaStreamLive(topWebcam)) {
+                if (mainVideo.srcObject !== topWebcam) mainVideo.srcObject = topWebcam;
+                mainVideo.style.display = 'block';
+                mainImg.style.display = 'none';
+            } else {
+                const hasLiveWebRtc = mainVideo.srcObject && !topWebcam && mainVideo.readyState >= 2 && mainVideo.videoWidth > 0 && _isMediaStreamLive(mainVideo.srcObject);
+                if (!hasLiveWebRtc) {
+                    mainVideo.style.display = 'none';
+                    const mvImg = document.getElementById(topCamId === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
+                    if (mvImg && mvImg.src && mvImg.complete && mvImg.naturalWidth > 0) {
+                        mainImg.src = mvImg.src;
+                    } else {
+                        const rawDesired = `/api/camera/latest-frame?cam=${topCamId}&t=${Date.now()}`;
+                        mainImg.src = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawDesired, topCamId) : rawDesired;
+                    }
+                    mainImg.style.display = 'block';
+                }
+            }
+        }
+
+        if (subWrap && subVideo && subImg) {
+            if (layout === 'single') {
+                subWrap.style.display = 'none';
+            } else {
+                subWrap.style.display = 'block';
+                if (layout === 'pip') {
+                    const pos = camSwitcherState.pip_position || 'bottom-right';
+                    subWrap.style.width = '30%';
+                    subWrap.style.height = '30%';
+                    subWrap.style.borderRadius = '12px';
+                    subWrap.style.border = '2.5px solid #38bdf8';
+                    subWrap.style.boxShadow = '0 8px 24px rgba(0,0,0,0.6)';
+                    subWrap.style.top = pos.includes('top') ? '3.5%' : 'auto';
+                    subWrap.style.bottom = pos.includes('bottom') ? '14%' : 'auto';
+                    subWrap.style.left = pos.includes('left') ? '3.5%' : 'auto';
+                    subWrap.style.right = pos.includes('right') ? '3.5%' : 'auto';
+                    if (subBadge) subBadge.innerText = `보조 · 카메라 ${secondCamId}`;
+                } else if (layout === 'split_v') {
+                    subWrap.style.top = '50%';
+                    subWrap.style.bottom = 'auto';
+                    subWrap.style.left = '0%';
+                    subWrap.style.right = 'auto';
+                    subWrap.style.width = '100%';
+                    subWrap.style.height = '50%';
+                    subWrap.style.borderRadius = '0px';
+                    subWrap.style.border = 'none';
+                    subWrap.style.borderTop = '2px solid #38bdf8';
+                    subWrap.style.boxShadow = 'none';
+                    if (subBadge) subBadge.innerText = '🔎 카메라 2 (하단)';
+                } else if (layout === 'split_h') {
+                    subWrap.style.top = '0%';
+                    subWrap.style.bottom = 'auto';
+                    subWrap.style.left = '50%';
+                    subWrap.style.right = 'auto';
+                    subWrap.style.width = '50%';
+                    subWrap.style.height = '100%';
+                    subWrap.style.borderRadius = '0px';
+                    subWrap.style.border = 'none';
+                    subWrap.style.borderLeft = '2px solid #38bdf8';
+                    subWrap.style.boxShadow = 'none';
+                    if (subBadge) subBadge.innerText = '🔎 카메라 2 (우측)';
+                }
+
+                if (secondWebcam) {
+                    if (subVideo.srcObject !== secondWebcam) subVideo.srcObject = secondWebcam;
+                    subVideo.style.display = 'block';
+                    subImg.style.display = 'none';
+                } else {
+                    subVideo.style.display = 'none';
+                    const rawSubUrl = `/api/camera/stream?cam=${secondCamId}&t=${Date.now()}`;
+                    const targetSubUrl = typeof global.resolveStudioCameraUrl === 'function'
+                        ? global.resolveStudioCameraUrl(rawSubUrl, secondCamId)
+                        : rawSubUrl;
+                    if (forceReload || !subImg.src || !subImg.src.includes(`cam=${secondCamId}`)) {
+                        subImg.src = targetSubUrl;
+                    }
+                    subImg.style.display = 'block';
+                }
+            }
+        }
+    }
+
+    function applyDualCameraSwitcherUI(sw, camerasInfo) {
+        if (!sw) return;
+        const prevCam = camSwitcherState.active_main_cam;
+        const prevLayout = camSwitcherState.layout_mode;
+        camSwitcherState = Object.assign({}, camSwitcherState, sw);
+        const activeCam = Number(camSwitcherState.active_main_cam || 1);
+        const layout = camSwitcherState.layout_mode || 'single';
+        const layoutKrMap = { single: '', pip: ' · 작은창', split_v: ' · 상하', split_h: ' · 좌우' };
+        const badgeText = `🔴 메인: 카메라 ${activeCam}${layoutKrMap[layout] || ''}`;
+
+        const topBadge = document.getElementById('activeMainCamTopBadge');
+        if (topBadge) {
+            topBadge.innerText = badgeText;
+            topBadge.style.borderColor = activeCam === 1 ? '#ef4444' : '#0284c7';
+            topBadge.style.color = activeCam === 1 ? '#b91c1c' : '#0369a1';
+            topBadge.style.background = activeCam === 1 ? '#fef2f2' : '#f0f9ff';
+        }
+        // 제거된 중복 ID (btnTopSwitchCam1, btnTopSwitchCam2 등) Null-Safe 가드
+        const btnTop1 = document.getElementById('btnTopSwitchCam1');
+        const btnTop2 = document.getElementById('btnTopSwitchCam2');
+        if (btnTop1) btnTop1.classList.toggle('active', activeCam === 1);
+        if (btnTop2) btnTop2.classList.toggle('active', activeCam === 2);
+
+        const card1 = document.getElementById('multiviewCardCam1');
+        const card2 = document.getElementById('multiviewCardCam2');
+        const tally1 = document.getElementById('cam1TallyBadge');
+        const tally2 = document.getElementById('cam2TallyBadge');
+        if (card1 && tally1) {
+            const isMain1 = (activeCam === 1 || layout === 'split_v' || layout === 'split_h');
+            card1.style.borderColor = isMain1 ? '#ef4444' : '#10b981';
+            tally1.innerText = activeCam === 1 ? '🔴 송출 중' : '🟢 대기';
+            tally1.style.background = activeCam === 1 ? '#ef4444' : 'rgba(16,185,129,0.25)';
+            tally1.style.color = activeCam === 1 ? '#ffffff' : '#6ee7b7';
+        }
+        if (card2 && tally2) {
+            const isMain2 = (activeCam === 2 || layout === 'split_v' || layout === 'split_h');
+            card2.style.borderColor = isMain2 ? '#ef4444' : '#10b981';
+            tally2.innerText = activeCam === 2 ? '🔴 송출 중' : '🟢 대기';
+            tally2.style.background = activeCam === 2 ? '#ef4444' : 'rgba(16,185,129,0.25)';
+            tally2.style.color = activeCam === 2 ? '#ffffff' : '#6ee7b7';
+        }
+
+        ['single', 'pip', 'split_v', 'split_h'].forEach((m) => {
+            const b = document.getElementById('btnCamLayout_' + m);
+            if (!b) return;
+            const active = (layout === m);
+            b.style.borderColor = active ? '#2563eb' : '#cbd5e1';
+            b.style.background = active ? '#eff6ff' : '#ffffff';
+            b.style.color = active ? '#1d4ed8' : '#475569';
+        });
+
+        const pipRow = document.getElementById('pipPositionConfigRow');
+        if (pipRow) pipRow.style.display = (layout === 'pip') ? 'flex' : 'none';
+        const pipSel = document.getElementById('pipPositionSelect');
+        if (pipSel && camSwitcherState.pip_position) pipSel.value = camSwitcherState.pip_position;
+
+        if (camerasInfo) {
+            const c1 = camerasInfo['1'] || camerasInfo[1] || {};
+            const c2 = camerasInfo['2'] || camerasInfo[2] || {};
+            const st1 = document.getElementById('cam1ConnStatusText');
+            const st2 = document.getElementById('cam2ConnStatusText');
+            const c1Active = !!(c1.active || c1.client_state === 'streaming' || cam1LocalWebcamStream || (activeCam === 1 && webcamStream));
+            const c2Active = !!(c2.active || c2.client_state === 'streaming' || cam2LocalWebcamStream);
+            const setStatus = (el, camObj, isAct, hasWc) => {
+                if (!el) return;
+                if (isAct) {
+                    el.innerText = hasWc ? '웹캠' : `수신 (${camObj.fps || 0}f)`;
+                    el.style.color = '#34d399';
+                } else if (camObj.client_state === 'page_loaded' || camObj.client_state === 'requesting_camera') {
+                    el.innerText = '권한 대기';
+                    el.style.color = '#fde047';
+                } else {
+                    el.innerText = '대기';
+                    el.style.color = '#94a3b8';
+                }
+            };
+            setStatus(st1, c1, c1Active, !!cam1LocalWebcamStream);
+            setStatus(st2, c2, c2Active, !!cam2LocalWebcamStream);
+        }
+
+        if (prevCam !== activeCam || prevLayout !== layout) {
+            syncMainMonitorVideoSource();
+        }
+    }
+
+    function initDualCameraMultiview() {
+        const img1 = document.getElementById('cam1MultiviewImg');
+        const img2 = document.getElementById('cam2MultiviewImg');
+
+        function startMultiviewFramePump(imgEl, camSlot) {
+            if (!imgEl) return;
+            let loading = false;
+            const tick = () => {
+                cleanupDeadLocalWebcamStreams();
+                const localWc = camSlot === 1 ? cam1LocalWebcamStream : cam2LocalWebcamStream;
+                if (!localWc && !loading && document.visibilityState !== 'hidden') {
+                    loading = true;
+                    const rawUrl = `/api/camera/latest-frame?cam=${camSlot}&t=${Date.now()}`;
+                    const nextUrl = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawUrl, camSlot) : rawUrl;
+                    const pre = new Image();
+                    pre.onload = () => {
+                        imgEl.src = nextUrl;
+                        try {
+                            if (!screenStream) {
+                                const activeCam = Number(camSwitcherState.active_main_cam || 1);
+                                const layout = camSwitcherState.layout_mode || 'single';
+                                const topCamId = (layout === 'split_v' || layout === 'split_h') ? 1 : activeCam;
+                                const secondCamId = (layout === 'split_v' || layout === 'split_h') ? 2 : (activeCam === 1 ? 2 : 1);
+                                const topWc = topCamId === 1 ? (cam1LocalWebcamStream || webcamStream) : cam2LocalWebcamStream;
+                                const secondWc = secondCamId === 1 ? (cam1LocalWebcamStream || webcamStream) : cam2LocalWebcamStream;
+
+                                if (camSlot === topCamId && !topWc) {
+                                    const mainVideo = document.getElementById('monitorVideo');
+                                    const mainImg = document.getElementById('monitorStreamImg');
+                                    const hasLiveWebRtc = mainVideo && mainVideo.srcObject && mainVideo.style.display !== 'none' && mainVideo.readyState >= 2 && mainVideo.videoWidth > 0 && _isMediaStreamLive(mainVideo.srcObject);
+                                    if (!hasLiveWebRtc && mainImg) {
+                                        if (mainVideo && mainVideo.style.display !== 'none') mainVideo.style.display = 'none';
+                                        mainImg.src = nextUrl;
+                                        if (mainImg.style.display !== 'block') mainImg.style.display = 'block';
+                                    }
+                                }
+                                if (layout !== 'single' && camSlot === secondCamId && !secondWc) {
+                                    const subImg = document.getElementById('subMonitorStreamImg');
+                                    const subVideo = document.getElementById('subMonitorVideo');
+                                    if (subImg) {
+                                        if (subVideo && subVideo.style.display !== 'none') subVideo.style.display = 'none';
+                                        subImg.src = nextUrl;
+                                        if (subImg.style.display !== 'block') subImg.style.display = 'block';
+                                    }
+                                }
+                            }
+                        } catch (err) {}
+                        loading = false;
+                    };
+                    pre.onerror = () => { loading = false; };
+                    pre.src = nextUrl;
+                }
+                setTimeout(tick, 120);
+            };
+            tick();
+        }
+
+        startMultiviewFramePump(img1, 1);
+        startMultiviewFramePump(img2, 2);
+
+        global.addEventListener('keydown', (ev) => {
+            if (ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+                if (ev.code === 'KeyS') {
+                    ev.preventDefault();
+                    toggleMainCameraSwitch();
+                } else if (ev.code === 'Digit1') {
+                    ev.preventDefault();
+                    switchMainCamera(1);
+                } else if (ev.code === 'Digit2') {
+                    ev.preventDefault();
+                    switchMainCamera(2);
+                }
+            }
+        });
+    }
+
+    function toggleMirror() {
+        isMirrored = !isMirrored;
+        const vid = document.getElementById('monitorVideo');
+        const img = document.getElementById('monitorStreamImg');
+        const btn = document.getElementById('btnMirror');
+        if (vid) vid.classList.toggle('mirrored', isMirrored);
+        if (img) img.classList.toggle('mirrored', isMirrored);
+        if (btn) btn.classList.toggle('active', isMirrored);
+        syncChannel.postMessage({ type: 'MIRROR_TOGGLE', isMirrored: isMirrored });
+        saveWidgetSettings();
+    }
+
+    function changeBgMode(mode) {
+        currentBgMode = mode;
+        const box = document.getElementById('viewportBox');
+        const label = document.getElementById('currentBgModeLabel');
+        const pattern = document.getElementById('checkerPattern');
+        const sel = document.getElementById('bgModeSelect');
+        if (sel) sel.value = mode;
+        if (box) box.classList.remove('preview-bg-chromakey', 'preview-bg-dark');
+        if (pattern) pattern.style.display = (mode === 'transparent') ? 'block' : 'none';
+
+        if (mode === 'chromakey') {
+            if (box) box.classList.add('preview-bg-chromakey');
+            if (label) label.innerText = '배경: 크로마키 (#00FF00)';
+        } else if (mode === 'dark') {
+            if (box) box.classList.add('preview-bg-dark');
+            if (label) label.innerText = '배경: 블랙 (#000000)';
+        } else if (mode === 'screen') {
+            if (label) label.innerText = '배경: 카메라/화면';
+        } else {
+            if (label) label.innerText = '배경: 투명';
+        }
+        syncChannel.postMessage({ type: 'BG_MODE_CHANGE', mode: mode });
+        saveWidgetSettings();
+    }
+
+    // ------------------------------------------------------------------
+    // 5. 상품 선택 · 화면 고정(applyPinProduct 단일화) · 재고 상세 카드 · 특가 타이머
+    // ------------------------------------------------------------------
+    let cachedProducts = [];
+
+    async function loadProductList() {
+        try {
+            const res = await fetch('/api/products');
+            if (!res.ok) return;
+            const data = await res.json();
+            cachedProducts = data.products || data.items || [];
+            const sel = document.getElementById('productSelect');
+            if (sel) {
+                const prevVal = sel.value;
+                sel.innerHTML = '<option value="">-- 소개할 상품을 선택하세요 --</option>';
+                cachedProducts.forEach((p) => {
+                    const opt = document.createElement('option');
+                    const pNum = p.num || p.db_id;
+                    opt.value = pNum;
+                    const stock = p.total_stock !== undefined ? p.total_stock : 0;
+                    const priceFormatted = Number(p.price || 0).toLocaleString();
+                    opt.text = `${pNum}번: ${p.name} (${priceFormatted}원 | 잔여: ${stock}개)`;
+                    sel.appendChild(opt);
+                });
+                if (prevVal) sel.value = prevVal;
+                renderVisualProductPicker(sel.value);
+            }
+            const updatedByServerPin = await checkCurrentlyPinnedProduct();
+            if (!updatedByServerPin && sel && sel.value) {
+                onProductSelectChange(sel.value, false);
+            }
+        } catch (e) {
+            console.warn('상품 목록 로드 실패:', e);
+        }
+    }
+
+    function renderVisualProductPicker(selectedNum) {
+        const listEl = document.getElementById('visualProductPickerList');
+        const countEl = document.getElementById('visualProductCountText');
+        if (countEl) countEl.innerText = `${cachedProducts.length}개 상품`;
+        if (!listEl) return;
+
+        if (!cachedProducts || cachedProducts.length === 0) {
+            listEl.innerHTML = `<div style="padding:14px; text-align:center; font-size:0.78rem; color:#64748b; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;">등록된 판매 상품이 없습니다.</div>`;
+            return;
+        }
+
+        listEl.innerHTML = cachedProducts.map((p) => {
+            const pNum = p.num || p.db_id;
+            const isSelected = selectedNum && String(pNum) === String(selectedNum);
+            const stock = p.total_stock !== undefined ? Number(p.total_stock) : 0;
+            const priceFormatted = Number(p.price || 0).toLocaleString();
+            const imgUrl = (p.image_url || '').trim();
+            const opts = Array.isArray(p.options) ? p.options : [];
+            const optSummary = opts.length > 0
+                ? opts.slice(0, 4).map((o) => `${o.color || ''}/${o.size || ''}(${o.stock ?? 0})`).join(', ') + (opts.length > 4 ? ' 외' : '')
+                : '단일 옵션';
+            return `
+                <div onclick="selectVisualProduct('${pNum}')" style="display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:10px; cursor:pointer; transition:all 0.15s; background:${isSelected ? '#eff6ff' : '#f8fafc'}; border:${isSelected ? '2px solid #2563eb' : '1px solid #e2e8f0'};">
+                    <div style="width:68px; height:68px; border-radius:8px; overflow:hidden; background:#e2e8f0; border:1px solid #cbd5e1; flex-shrink:0; display:flex; align-items:center; justify-content:center;">
+                        ${imgUrl
+                            ? `<img src="${escapeStudioHtml(imgUrl)}" alt="" style="width:100%; height:100%; object-fit:cover; display:block;" onerror="this.style.display='none';" />`
+                            : `<span style="font-size:1.5rem; opacity:0.6;">🛍️</span>`
+                        }
+                    </div>
+                    <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:3px;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                            <span style="font-size:0.82rem; font-weight:800; color:#0f172a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                                <span style="background:${isSelected ? '#2563eb' : '#e0e7ff'}; color:${isSelected ? '#ffffff' : '#3730a3'}; font-size:0.7rem; padding:1px 6px; border-radius:5px; margin-right:5px;">${pNum}번</span>${escapeStudioHtml(p.name || '')}
+                            </span>
+                            ${isSelected ? `<span style="font-size:0.68rem; font-weight:800; color:#1d4ed8; background:#dbeafe; border:1px solid #93c5fd; padding:1px 6px; border-radius:6px; white-space:nowrap;">📌 선택됨</span>` : ''}
+                        </div>
+                        <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.78rem;">
+                            <strong style="color:#dc2626; font-size:0.84rem;">${priceFormatted}원</strong>
+                            <span style="font-size:0.72rem; font-weight:800; color:${stock <= 5 ? '#dc2626' : '#059669'};">
+                                ${stock === 0 ? '품절' : `잔여 ${stock}개`}
+                            </span>
+                        </div>
+                        <div style="font-size:0.7rem; color:#64748b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                            ${escapeStudioHtml(optSummary)}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }).join('');
+    }
+
+    function selectVisualProduct(num) {
+        const sel = document.getElementById('productSelect');
+        if (sel) sel.value = String(num);
+        onProductSelectChange(num, true);
+    }
+
+    function onProductSelectChange(num, autoTrigger = true) {
+        const card = document.getElementById('selectedProductStockCard');
+        renderVisualProductPicker(num);
+        if (!num) {
+            if (card) card.style.display = 'none';
+            if (autoTrigger) clearPinProduct(true);
+            return;
+        }
+        const product = cachedProducts.find((p) => String(p.num) === String(num))
+            || cachedProducts.find((p) => String(p.num || p.db_id) === String(num));
+        if (!product) {
+            if (card) card.style.display = 'none';
+            return;
+        }
+        const actualNum = (product.num !== undefined && product.num !== null) ? product.num : num;
+
+        if (card) card.style.display = 'flex';
+        const stockImg = document.getElementById('stockCardImg');
+        const stockPh = document.getElementById('stockCardImgPlaceholder');
+        if (stockImg && stockPh) {
+            if (product.image_url && String(product.image_url).trim()) {
+                stockImg.src = product.image_url;
+                stockImg.style.display = 'block';
+                stockPh.style.display = 'none';
+            } else {
+                stockImg.src = '';
+                stockImg.style.display = 'none';
+                stockPh.style.display = 'flex';
+            }
+        }
+        const nameEl = document.getElementById('stockCardName');
+        const priceEl = document.getElementById('stockCardPrice');
+        const consEl = document.getElementById('stockCardConsumerPrice');
+        if (nameEl) nameEl.innerText = `${actualNum}번. ${product.name}`;
+        const liveOrSell = Number(product.live_price || product.price || 0);
+        if (priceEl) priceEl.innerText = `${liveOrSell.toLocaleString()}원`;
+        if (consEl) consEl.innerText = `정가 ${Number(product.consumer_price || product.price || liveOrSell).toLocaleString()}원`;
+
+        const total = product.total_stock !== undefined ? product.total_stock : 0;
+        const tag = document.getElementById('stockCardTotalTag');
+        if (tag) {
+            tag.innerText = `잔여 ${total}개`;
+            if (total <= 5) {
+                tag.style.background = '#fef2f2';
+                tag.style.borderColor = '#ef4444';
+                tag.style.color = '#b91c1c';
+            } else {
+                tag.style.background = '#ecfdf5';
+                tag.style.borderColor = '#10b981';
+                tag.style.color = '#047857';
+            }
+        }
+
+        const optList = document.getElementById('stockCardOptionsList');
+        if (optList) {
+            optList.innerHTML = '';
+            const options = product.options || [];
+            if (options.length > 0) {
+                options.forEach((opt) => {
+                    const chip = document.createElement('span');
+                    chip.style.cssText = 'background:#ffffff; border:1px solid #cbd5e1; border-radius:6px; padding:2px 7px; font-size:0.72rem; color:#334155; font-weight:700;';
+                    const col = opt.color || opt.color_name || '';
+                    const sz = opt.size || opt.size_name || '';
+                    const stk = opt.stock !== undefined ? opt.stock : 0;
+                    chip.innerHTML = `${escapeStudioHtml(col)} ${escapeStudioHtml(sz)}: <strong style="color:${stk <= 2 ? '#dc2626' : '#0284c7'}">${stk}개</strong>`;
+                    optList.appendChild(chip);
+                });
+            } else {
+                optList.innerHTML = '<span style="font-size:0.72rem; color:#64748b;">(단일 기본 옵션)</span>';
+            }
+        }
+
+        const autoPinChk = document.getElementById('toggleAutoPin');
+        if (autoTrigger && (!autoPinChk || autoPinChk.checked)) {
+            applyPinProduct(actualNum, true);
+        }
+    }
+
+    async function checkCurrentlyPinnedProduct() {
+        try {
+            const res = await fetch('/api/overlay/data');
+            if (!res.ok) return false;
+            const data = await res.json();
+            const badge = document.getElementById('pinStatusBadge');
+            const btn = document.getElementById('btnPinProduct');
+            if (data.pinned_product) {
+                const pNum = data.pinned_product.num || data.pinned_product.db_id;
+                const sel = document.getElementById('productSelect');
+                const autoPinChk = document.getElementById('toggleAutoPin');
+                const userInspectingOther = Boolean(autoPinChk && !autoPinChk.checked && sel && sel.value && String(sel.value) !== String(pNum));
+                if (badge) {
+                    badge.innerHTML = `🔴 송출 중: ${pNum}번`;
+                    badge.style.color = '#b91c1c';
+                    badge.style.background = '#fef2f2';
+                    badge.style.border = '1px solid #fca5a5';
+                }
+                if (btn) {
+                    btn.classList.add('active');
+                    btn.innerHTML = `<span>📌 ${pNum}번 송출 중</span>`;
+                }
+                if (userInspectingOther) {
+                    return false;
+                }
+                if (sel && sel.value !== String(pNum)) sel.value = pNum;
+                onProductSelectChange(pNum, false);
+                return true;
+            } else {
+                if (badge) {
+                    badge.innerText = '대기 중 (고정 없음)';
+                    badge.style.color = '#475569';
+                    badge.style.background = '#f1f5f9';
+                    badge.style.border = '1px solid #cbd5e1';
+                }
+                if (btn) {
+                    btn.classList.remove('active');
+                    btn.innerHTML = '<span>📌 상품 화면에 고정</span>';
+                }
+                return false;
+            }
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // SPEC §5.3 단일 시그니처: applyPinProduct(targetNum, isAuto = false)
+    async function applyPinProduct(targetNum, isAuto = false) {
+        const sel = document.getElementById('productSelect');
+        const num = targetNum || (sel ? sel.value : null);
+        if (!num) {
+            toast('화면에 고정할 상품을 먼저 선택해 주세요.');
+            return;
+        }
+        const pinnedToggle = document.getElementById('togglePinnedShow');
+        if (!isAuto && pinnedToggle && !pinnedToggle.checked) {
+            await syncPinnedToggles(true, false);
+        }
+        try {
+            const res = await fetch('/api/overlay/pin-product', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ product_num: num })
+            });
+            if (res.ok) {
+                toast(isAuto ? `⚡ ${num}번 상품이 방송 화면에 즉시 표시되었습니다.` : `📌 ${num}번 상품이 방송 화면에 고정되었습니다.`);
+                syncChannel.postMessage({ type: 'PIN_PRODUCT', product_num: num });
+                const iframe = document.getElementById('overlayIframe');
+                if (iframe && iframe.contentWindow) {
+                    try {
+                        iframe.contentWindow.postMessage({ type: 'PIN_PRODUCT', product_num: num }, '*');
+                        if (typeof iframe.contentWindow.fetchOverlayData === 'function') iframe.contentWindow.fetchOverlayData();
+                    } catch (err) {}
+                }
+                const badge = document.getElementById('pinStatusBadge');
+                if (badge) {
+                    badge.innerHTML = `🔴 송출 중: ${num}번`;
+                    badge.style.color = '#b91c1c';
+                    badge.style.background = '#fef2f2';
+                    badge.style.border = '1px solid #fca5a5';
+                }
+                const btn = document.getElementById('btnPinProduct');
+                if (btn) {
+                    btn.classList.add('active');
+                    btn.innerHTML = `<span>📌 ${num}번 송출 중</span>`;
+                }
+            }
+        } catch (e) {
+            toast('상품 화면 고정 실패: ' + e.message);
+        }
+    }
+
+    async function clearPinProduct(isAuto = false) {
+        try {
+            const res = await fetch('/api/overlay/pin-product', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ product_num: null })
+            });
+            if (res.ok) {
+                const sel = document.getElementById('productSelect');
+                if (!isAuto && sel) sel.value = '';
+                const card = document.getElementById('selectedProductStockCard');
+                if (!isAuto && card) card.style.display = 'none';
+                if (!isAuto) renderVisualProductPicker('');
+
+                syncChannel.postMessage({ type: 'PIN_PRODUCT', product_num: null });
+                const iframe = document.getElementById('overlayIframe');
+                if (iframe && iframe.contentWindow) {
+                    try {
+                        iframe.contentWindow.postMessage({ type: 'PIN_PRODUCT', product_num: null }, '*');
+                        if (typeof iframe.contentWindow.fetchOverlayData === 'function') iframe.contentWindow.fetchOverlayData();
+                    } catch (err) {}
+                }
+                const badge = document.getElementById('pinStatusBadge');
+                if (badge) {
+                    badge.innerText = '대기 중 (고정 없음)';
+                    badge.style.color = '#475569';
+                    badge.style.background = '#f1f5f9';
+                    badge.style.border = '1px solid #cbd5e1';
+                }
+                const btn = document.getElementById('btnPinProduct');
+                if (btn) {
+                    btn.classList.remove('active');
+                    btn.innerHTML = '<span>📌 상품 화면에 고정</span>';
+                }
+                if (!isAuto) toast('상품 화면 고정이 해제되었습니다.');
+            }
+        } catch (e) {}
+    }
+
+    async function startTimer(minutes) {
+        const labelInput = document.getElementById('timerLabelInput');
+        const label = (labelInput ? labelInput.value.trim() : '') || '⚡ 타임특가 마감까지';
+        const timerToggle = document.getElementById('toggleTimerShow');
+        if (timerToggle && !timerToggle.checked) {
+            await syncTimerToggles(true);
+        }
+        const res = await fetch('/api/overlay/timer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ active: true, minutes: minutes, label: label })
+        });
+        if (res.ok) {
+            toast(`⚡ ${minutes}분 특가 타이머가 시작되었습니다.`);
+            syncChannel.postMessage({ type: 'TIMER_CHANGE', active: true, minutes: minutes, label: label });
+            const iframe = document.getElementById('overlayIframe');
+            if (iframe && iframe.contentWindow) {
+                try {
+                    iframe.contentWindow.postMessage({ type: 'TIMER_CHANGE', active: true, minutes: minutes, label: label }, '*');
+                    if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
+                } catch (e) {}
+            }
+            if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+        }
+    }
+
+    async function stopTimer() {
+        const res = await fetch('/api/overlay/timer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ active: false })
+        });
+        if (res.ok) {
+            toast('⏹️ 방송 화면 특가 타이머가 종료되었습니다.');
+            syncChannel.postMessage({ type: 'TIMER_CHANGE', active: false });
+            const iframe = document.getElementById('overlayIframe');
+            if (iframe && iframe.contentWindow) {
+                try {
+                    iframe.contentWindow.postMessage({ type: 'TIMER_CHANGE', active: false }, '*');
+                    if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
+                } catch (e) {}
+            }
+            if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 6. 상단 자막 · 디자인 · 위젯 토글 · 로고 · 외부 이미지 (Null-Safe)
+    // ------------------------------------------------------------------
+    async function sendTickerMessage() {
+        const inp = document.getElementById('tickerInput');
+        const msg = inp ? inp.value.trim() : '';
+        if (!msg) {
+            toast('송출할 안내 자막 문구를 입력해 주세요.');
+            if (inp) inp.focus();
+            return;
+        }
+        const tickerToggle = document.getElementById('toggleTicker');
+        if (tickerToggle && !tickerToggle.checked) {
+            await syncTickerToggles(true);
+        }
+        const res = await fetch('/api/overlay/ticker', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: msg })
+        });
+        if (res.ok) {
+            toast('📢 상단 안내 자막이 방송 화면에 적용되었습니다.');
+            syncChannel.postMessage({ type: 'TICKER_CHANGE', message: msg });
+            const iframe = document.getElementById('overlayIframe');
+            if (iframe && iframe.contentWindow) {
+                try {
+                    iframe.contentWindow.postMessage({ type: 'TICKER_CHANGE', message: msg }, '*');
+                    if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
+                } catch (e) {}
+            }
+            if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+        }
+    }
+
+    function setQuickTicker(text) {
+        const inp = document.getElementById('tickerInput');
+        if (inp) inp.value = text;
+        sendTickerMessage();
+    }
+
+    let currentCustomImageUrl = '';
+    function onCustomImageToggle() {
+        const toggle = document.getElementById('toggleCustomImage');
+        const isChecked = toggle ? toggle.checked : false;
+        updateCustomImageBadge(isChecked);
+        saveWidgetSettings();
+    }
+
+    function updateCustomImageBadge(active) {
+        const badge = document.getElementById('customImageStatusBadge');
+        if (!badge) return;
+        badge.innerText = active ? '송출 활성' : '미사용';
+        badge.style.color = active ? '#047857' : '#64748b';
+        badge.style.background = active ? '#ecfdf5' : '#ffffff';
+        badge.style.border = active ? '1px solid #6ee7b7' : '1px solid #cbd5e1';
+    }
+
+    async function uploadCustomImageFile(input) {
+        if (!input || !input.files || !input.files[0]) return;
+        const file = input.files[0];
+        const formData = new FormData();
+        formData.append('file', file);
+        try {
+            const res = await fetch('/api/overlay/upload-image', { method: 'POST', body: formData });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                currentCustomImageUrl = data.url;
+                const urlInput = document.getElementById('customImageUrlInput');
+                if (urlInput) urlInput.value = data.url;
+                updateCustomImagePreview(data.url, file.name);
+                const toggle = document.getElementById('toggleCustomImage');
+                if (toggle) toggle.checked = true;
+                updateCustomImageBadge(true);
+                saveWidgetSettings();
+                toast('🖼️ 외부 이미지가 적용되었습니다.');
+            } else {
+                toast('이미지 업로드 실패: ' + (data.message || '오류'));
+            }
+        } catch (err) {
+            toast('이미지 업로드 오류: ' + err.message);
+        }
+    }
+
+    function applyCustomImageUrl() {
+        const urlInput = document.getElementById('customImageUrlInput');
+        const url = urlInput ? urlInput.value.trim() : '';
+        if (!url) {
+            toast('이미지 주소(URL)를 입력해 주세요.');
+            return;
+        }
+        currentCustomImageUrl = url;
+        updateCustomImagePreview(url, '외부 웹 이미지');
+        const toggle = document.getElementById('toggleCustomImage');
+        if (toggle) toggle.checked = true;
+        updateCustomImageBadge(true);
+        saveWidgetSettings();
+        toast('🖼️ 외부 이미지가 적용되었습니다.');
+    }
+
+    function updateCustomImagePreview(url, name) {
+        const box = document.getElementById('customImagePreviewBox');
+        const img = document.getElementById('customImagePreview');
+        const nameEl = document.getElementById('customImageName');
+        const btnRemove = document.getElementById('btnRemoveCustomImage');
+        if (url) {
+            if (img) img.src = url;
+            if (nameEl) nameEl.innerText = name || url;
+            if (box) box.style.display = 'block';
+            if (btnRemove) btnRemove.style.display = 'inline-block';
+        } else {
+            if (box) box.style.display = 'none';
+            if (btnRemove) btnRemove.style.display = 'none';
+        }
+    }
+
+    function removeCustomImage() {
+        currentCustomImageUrl = '';
+        const urlInput = document.getElementById('customImageUrlInput');
+        if (urlInput) urlInput.value = '';
+        const fileInput = document.getElementById('customImageFileInput');
+        if (fileInput) fileInput.value = '';
+        updateCustomImagePreview('', '');
+        const toggle = document.getElementById('toggleCustomImage');
+        if (toggle) toggle.checked = false;
+        updateCustomImageBadge(false);
+        saveWidgetSettings();
+    }
+
+    function onCustomImageSizeChange(val) {
+        const widthValEl = document.getElementById('customImageWidthVal');
+        if (widthValEl) widthValEl.innerText = val + 'px';
+        saveWidgetSettings();
+    }
+
+    function onCustomImageOpacityChange(val) {
+        const opacityValEl = document.getElementById('customImageOpacityVal');
+        if (opacityValEl) opacityValEl.innerText = val + '%';
+        saveWidgetSettings();
+    }
+
+    let currentLogoUrl = '';
+    function syncLogoToggles(checked) {
+        const t1 = document.getElementById('toggleLogoShow');
+        const t2 = document.getElementById('toggleLogoQuick');
+        if (t1) t1.checked = checked;
+        if (t2) t2.checked = checked;
+        updateLogoStatusBadge(checked);
+        saveWidgetSettings();
+    }
+
+    function updateLogoStatusBadge(active) {
+        const badge = document.getElementById('logoStatusBadge');
+        if (!badge) return;
+        badge.innerText = active ? '송출 중' : '숨김';
+        badge.style.color = active ? '#be185d' : '#64748b';
+        badge.style.background = active ? '#fdf2f8' : '#ffffff';
+        badge.style.border = active ? '1px solid #f9a8d4' : '1px solid #cbd5e1';
+    }
+
+    async function uploadLogoFile(input) {
+        if (!input || !input.files || !input.files[0]) return;
+        const file = input.files[0];
+        const formData = new FormData();
+        formData.append('file', file);
+        try {
+            const res = await fetch('/api/overlay/upload-image', { method: 'POST', body: formData });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                currentLogoUrl = data.url;
+                const urlInput = document.getElementById('logoUrlInput');
+                if (urlInput) urlInput.value = data.url;
+                updateLogoPreview(data.url, file.name);
+                syncLogoToggles(true);
+                toast('🏷️ 브랜드 로고가 업로드되어 화면에 적용되었습니다.');
+            } else {
+                toast('로고 업로드 실패: ' + (data.message || '오류'));
+            }
+        } catch (err) {
+            toast('로고 업로드 오류: ' + err.message);
+        }
+    }
+
+    function applyLogoUrl() {
+        const urlInput = document.getElementById('logoUrlInput');
+        const url = urlInput ? urlInput.value.trim() : '';
+        if (!url) {
+            toast('로고 이미지 주소를 입력해 주세요.');
+            return;
+        }
+        currentLogoUrl = url;
+        updateLogoPreview(url, '웹 로고 이미지');
+        syncLogoToggles(true);
+        toast('🏷️ 로고 이미지가 화면에 적용되었습니다.');
+    }
+
+    function updateLogoPreview(url, name) {
+        const box = document.getElementById('logoPreviewBox');
+        const img = document.getElementById('logoPreviewImg');
+        const nameEl = document.getElementById('logoPreviewName');
+        const btnRemove = document.getElementById('btnRemoveLogo');
+        if (url) {
+            if (img) img.src = url;
+            if (nameEl) nameEl.innerText = name || url;
+            if (box) box.style.display = 'block';
+            if (btnRemove) btnRemove.style.display = 'inline-block';
+        } else {
+            if (box) box.style.display = 'none';
+            if (btnRemove) btnRemove.style.display = 'none';
+        }
+    }
+
+    function removeLogoImage() {
+        currentLogoUrl = '';
+        const urlInput = document.getElementById('logoUrlInput');
+        if (urlInput) urlInput.value = '';
+        const fileInput = document.getElementById('logoFileInput');
+        if (fileInput) fileInput.value = '';
+        updateLogoPreview('', '');
+        saveWidgetSettings();
+        toast('로고 이미지가 제거되었습니다.');
+    }
+
+    function onLogoWidthChange(val) {
+        const el = document.getElementById('logoWidthVal');
+        if (el) el.innerText = val + 'px';
+        saveWidgetSettings();
+    }
+
+    function onLogoOffsetChange() {
+        const xSlider = document.getElementById('logoOffsetXSlider');
+        const ySlider = document.getElementById('logoOffsetYSlider');
+        const xVal = document.getElementById('logoOffsetXVal');
+        const yVal = document.getElementById('logoOffsetYVal');
+        if (xVal && xSlider) xVal.innerText = xSlider.value + 'px';
+        if (yVal && ySlider) yVal.innerText = ySlider.value + 'px';
+        saveWidgetSettings();
+    }
+
+    function onLogoOpacityChange(val) {
+        const el = document.getElementById('logoOpacityVal');
+        if (el) el.innerText = val + '%';
+        saveWidgetSettings();
+    }
+
+    function setOverlayScaleUI(type, val) {
+        const num = Math.max(80, Math.min(180, parseInt(val, 10) || (type === 'product' ? 125 : 120)));
+        if (type === 'product') {
+            const s1 = document.getElementById('productScaleSlider');
+            const s2 = document.getElementById('productScaleSliderTab2');
+            const v1 = document.getElementById('productScaleVal');
+            const v2 = document.getElementById('productScaleValTab2');
+            if (s1) s1.value = num;
+            if (s2) s2.value = num;
+            if (v1) v1.innerText = num + '%';
+            if (v2) v2.innerText = num + '%';
+        } else {
+            const s1 = document.getElementById('tickerScaleSlider');
+            const s2 = document.getElementById('tickerScaleSliderTab3');
+            const v1 = document.getElementById('tickerScaleVal');
+            const v2 = document.getElementById('tickerScaleValTab3');
+            if (s1) s1.value = num;
+            if (s2) s2.value = num;
+            if (v1) v1.innerText = num + '%';
+            if (v2) v2.innerText = num + '%';
+        }
+    }
+
+    function onOverlayScaleChange(type, val) {
+        setOverlayScaleUI(type, val);
+        saveWidgetSettings();
+    }
+
+    function updatePinnedVisStatusUI(checked) {
+        const badge = document.getElementById('pinnedVisStatusBadge');
+        const btnShow = document.getElementById('btnShowPinnedLive');
+        const btnHide = document.getElementById('btnHidePinnedLive');
+        if (badge) {
+            badge.innerText = checked ? '🟢 화면 표시 중' : '⚪ 화면 숨김';
+            badge.style.color = checked ? '#047857' : '#b91c1c';
+            badge.style.background = checked ? '#ecfdf5' : '#fef2f2';
+            badge.style.borderColor = checked ? '#6ee7b7' : '#fecaca';
+        }
+        if (btnShow && btnHide) {
+            btnShow.classList.toggle('active', !!checked);
+            btnHide.classList.toggle('active', !checked);
+        }
+    }
+
+    async function syncPinnedToggles(checked, showNotice = false) {
+        ['togglePinnedShow', 'togglePinnedQuick', 'togglePinnedBottomQuick'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.checked = !!checked;
+        });
+        updatePinnedVisStatusUI(!!checked);
+        await saveWidgetSettings();
+        if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+        if (showNotice) toast(checked ? '👁️ 방송 화면에 상품 카드를 표시합니다.' : '🙈 방송 화면에서 상품 카드를 숨겼습니다.');
+    }
+
+    async function syncTimerToggles(checked) {
+        ['toggleTimerShow', 'toggleTimerQuick', 'toggleTimerBottomQuick'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.checked = !!checked;
+        });
+        await saveWidgetSettings();
+        if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+    }
+
+    function updateTickerStatusBadgeUI(checked) {
+        const badge = document.getElementById('tickerStatusBadge');
+        if (!badge) return;
+        badge.innerText = checked ? '송출 중' : '숨김';
+        badge.style.color = checked ? '#047857' : '#b91c1c';
+        badge.style.background = checked ? '#ecfdf5' : '#fef2f2';
+        badge.style.borderColor = checked ? '#6ee7b7' : '#fecaca';
+    }
+
+    async function syncTickerToggles(checked) {
+        ['toggleTicker', 'toggleTickerQuick', 'toggleTickerStyle'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.checked = !!checked;
+        });
+        updateTickerStatusBadgeUI(!!checked);
+        await saveWidgetSettings();
+        if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+    }
+
+    async function hideTickerBanner() {
+        await syncTickerToggles(false);
+        toast('📢 상단 안내 자막 배너를 숨겼습니다.');
+    }
+
+    function syncToastToggles(checked) {
+        ['toggleToast', 'toggleToastQuick'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.checked = !!checked;
+        });
+        saveWidgetSettings();
+    }
+
+    async function saveWidgetSettings() {
+        const toastEl = document.getElementById('toggleToast');
+        const toastQuickEl = document.getElementById('toggleToastQuick');
+        const tickerEl = document.getElementById('toggleTicker');
+        const tickerQuickEl = document.getElementById('toggleTickerQuick');
+        const tickerStyleEl = document.getElementById('toggleTickerStyle');
+        const timerEl = document.getElementById('toggleTimerShow');
+        const timerQuickEl = document.getElementById('toggleTimerQuick');
+        const timerBottomQuickEl = document.getElementById('toggleTimerBottomQuick');
+        const pinnedEl = document.getElementById('togglePinnedShow');
+        const pinnedQuickEl = document.getElementById('togglePinnedQuick');
+        const pinnedBottomQuickEl = document.getElementById('togglePinnedBottomQuick');
+        const telemetryEl = document.getElementById('toggleTelemetryShow');
+        const hostMirrorEl = document.getElementById('toggleHostMonitorMirror');
+        const hostOverlayEl = document.getElementById('toggleHostMonitorOverlay');
+        const posEl = document.getElementById('productPosSelect');
+        const themeEl = document.getElementById('themeSelect');
+        const prodScaleEl = document.getElementById('productScaleSlider') || document.getElementById('productScaleSliderTab2');
+        const tickScaleEl = document.getElementById('tickerScaleSlider') || document.getElementById('tickerScaleSliderTab3');
+
+        if (toastEl && toastQuickEl) toastQuickEl.checked = toastEl.checked;
+        if (tickerEl) {
+            if (tickerQuickEl) tickerQuickEl.checked = tickerEl.checked;
+            if (tickerStyleEl) tickerStyleEl.checked = tickerEl.checked;
+            updateTickerStatusBadgeUI(tickerEl.checked);
+        }
+        if (timerEl) {
+            if (timerQuickEl) timerQuickEl.checked = timerEl.checked;
+            if (timerBottomQuickEl) timerBottomQuickEl.checked = timerEl.checked;
+        }
+        if (pinnedEl) {
+            if (pinnedQuickEl) pinnedQuickEl.checked = pinnedEl.checked;
+            if (pinnedBottomQuickEl) pinnedBottomQuickEl.checked = pinnedEl.checked;
+            updatePinnedVisStatusUI(pinnedEl.checked);
+        }
+
+        const customToggleEl = document.getElementById('toggleCustomImage');
+        const customPosEl = document.getElementById('customImagePosSelect');
+        const customWidthEl = document.getElementById('customImageWidthSlider');
+        const customOpacityEl = document.getElementById('customImageOpacitySlider');
+        const customUrlEl = document.getElementById('customImageUrlInput');
+
+        const logoToggleEl = document.getElementById('toggleLogoShow');
+        const logoQuickEl = document.getElementById('toggleLogoQuick');
+        const logoUrlEl = document.getElementById('logoUrlInput');
+        const logoTextEl = document.getElementById('logoTextInput');
+        const logoPosEl = document.getElementById('logoPosSelect');
+        const logoWidthEl = document.getElementById('logoWidthSlider');
+        const logoOffsetXEl = document.getElementById('logoOffsetXSlider');
+        const logoOffsetYEl = document.getElementById('logoOffsetYSlider');
+        const logoOpacityEl = document.getElementById('logoOpacitySlider');
+
+        if (logoToggleEl && logoQuickEl) logoQuickEl.checked = logoToggleEl.checked;
+
+        const settings = {
+            bg_mode: currentBgMode,
+            is_mirrored: isMirrored,
+            host_monitor_mirrored: hostMirrorEl ? !!hostMirrorEl.checked : false,
+            host_monitor_show_overlay: hostOverlayEl ? !!hostOverlayEl.checked : true,
+            aspect_ratio: currentAspectRatio,
+            resolution_w: currentResW,
+            resolution_h: currentResH,
+            product_position: posEl ? posEl.value : 'top-left',
+            theme: themeEl ? themeEl.value : 'neon-dark',
+            product_scale: prodScaleEl ? parseInt(prodScaleEl.value, 10) : 125,
+            ticker_scale: tickScaleEl ? parseInt(tickScaleEl.value, 10) : 120,
+            show_toast: toastEl ? toastEl.checked : true,
+            show_ticker: tickerEl ? tickerEl.checked : true,
+            show_timer: timerEl ? timerEl.checked : true,
+            show_pinned: pinnedEl ? pinnedEl.checked : true,
+            show_telemetry: telemetryEl ? telemetryEl.checked : true,
+            show_custom_image: customToggleEl ? customToggleEl.checked : false,
+            custom_image_url: customUrlEl ? customUrlEl.value.trim() : (currentCustomImageUrl || ''),
+            custom_image_pos: customPosEl ? customPosEl.value : 'top-right',
+            custom_image_width: customWidthEl ? parseInt(customWidthEl.value, 10) : 250,
+            custom_image_opacity: customOpacityEl ? parseInt(customOpacityEl.value, 10) : 100,
+            show_logo: logoToggleEl ? logoToggleEl.checked : false,
+            logo_url: logoUrlEl ? logoUrlEl.value.trim() : (currentLogoUrl || ''),
+            logo_text: logoTextEl ? logoTextEl.value.trim() : '라이브 커머스',
+            logo_pos: logoPosEl ? logoPosEl.value : 'top-right',
+            logo_width: logoWidthEl ? parseInt(logoWidthEl.value, 10) : 200,
+            logo_offset_x: logoOffsetXEl ? parseInt(logoOffsetXEl.value, 10) : 35,
+            logo_offset_y: logoOffsetYEl ? parseInt(logoOffsetYEl.value, 10) : 30,
+            logo_opacity: logoOpacityEl ? parseInt(logoOpacityEl.value, 10) : 100
+        };
+
+        syncChannel.postMessage({ type: 'SETTINGS_UPDATE', settings: settings });
+        const iframe = document.getElementById('overlayIframe');
+        if (iframe && iframe.contentWindow) {
+            try { iframe.contentWindow.postMessage({ type: 'SETTINGS_UPDATE', settings: settings }, '*'); } catch (e) {}
+        }
+        try {
+            await fetch('/api/overlay/settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(settings)
+            });
+        } catch (e) {}
+    }
+
+    async function loadInitialSettings() {
+        try {
+            const res = await fetch('/api/overlay/settings');
+            if (!res.ok) return;
+            const data = await res.json();
+            const s = data.settings || {};
+
+            const hasActiveCamNow = !!(isMobileActive || webcamStream || screenStream || (vdoNinjaConfig && vdoNinjaConfig.receiver && vdoNinjaConfig.receiver.connected));
+            if (hasActiveCamNow) changeBgMode('screen');
+            else if (s.bg_mode) changeBgMode(s.bg_mode);
+
+            const posEl = document.getElementById('productPosSelect');
+            if (posEl && s.product_position) posEl.value = s.product_position;
+            const themeEl = document.getElementById('themeSelect');
+            if (themeEl && s.theme) themeEl.value = s.theme;
+            if (s.product_scale !== undefined) setOverlayScaleUI('product', s.product_scale);
+            if (s.ticker_scale !== undefined) setOverlayScaleUI('ticker', s.ticker_scale);
+
+            if (s.show_toast !== undefined) {
+                ['toggleToast', 'toggleToastQuick'].forEach((id) => {
+                    const el = document.getElementById(id);
+                    if (el) el.checked = s.show_toast;
+                });
+            }
+            if (s.show_ticker !== undefined) {
+                ['toggleTicker', 'toggleTickerQuick', 'toggleTickerStyle'].forEach((id) => {
+                    const el = document.getElementById(id);
+                    if (el) el.checked = s.show_ticker;
+                });
+                updateTickerStatusBadgeUI(!!s.show_ticker);
+            }
+            const tickerInputEl = document.getElementById('tickerInput');
+            if (tickerInputEl && s.ticker_message) tickerInputEl.value = s.ticker_message;
+
+            if (s.show_timer !== undefined) {
+                ['toggleTimerShow', 'toggleTimerQuick', 'toggleTimerBottomQuick'].forEach((id) => {
+                    const el = document.getElementById(id);
+                    if (el) el.checked = s.show_timer;
+                });
+            }
+            if (s.show_pinned !== undefined) {
+                ['togglePinnedShow', 'togglePinnedQuick', 'togglePinnedBottomQuick'].forEach((id) => {
+                    const el = document.getElementById(id);
+                    if (el) el.checked = s.show_pinned;
+                });
+                updatePinnedVisStatusUI(!!s.show_pinned);
+            }
+            const telemetryEl = document.getElementById('toggleTelemetryShow');
+            if (telemetryEl && s.show_telemetry !== undefined) telemetryEl.checked = !!s.show_telemetry;
+            const hostMirrorEl = document.getElementById('toggleHostMonitorMirror');
+            const hostOverlayEl = document.getElementById('toggleHostMonitorOverlay');
+            if (hostMirrorEl && s.host_monitor_mirrored !== undefined) hostMirrorEl.checked = !!s.host_monitor_mirrored;
+            if (hostOverlayEl && s.host_monitor_show_overlay !== undefined) hostOverlayEl.checked = (s.host_monitor_show_overlay !== false);
+
+            const customToggleEl = document.getElementById('toggleCustomImage');
+            const customPosEl = document.getElementById('customImagePosSelect');
+            const customWidthEl = document.getElementById('customImageWidthSlider');
+            const customOpacityEl = document.getElementById('customImageOpacitySlider');
+            const customUrlEl = document.getElementById('customImageUrlInput');
+            if (customToggleEl && s.show_custom_image !== undefined) {
+                customToggleEl.checked = s.show_custom_image;
+                updateCustomImageBadge(s.show_custom_image);
+            }
+            if (customPosEl && s.custom_image_pos) customPosEl.value = s.custom_image_pos;
+            if (customWidthEl && s.custom_image_width) {
+                customWidthEl.value = s.custom_image_width;
+                const wVal = document.getElementById('customImageWidthVal');
+                if (wVal) wVal.innerText = s.custom_image_width + 'px';
+            }
+            if (customOpacityEl && s.custom_image_opacity !== undefined) {
+                customOpacityEl.value = s.custom_image_opacity;
+                const oVal = document.getElementById('customImageOpacityVal');
+                if (oVal) oVal.innerText = s.custom_image_opacity + '%';
+            }
+            if (customUrlEl && s.custom_image_url) {
+                customUrlEl.value = s.custom_image_url;
+                currentCustomImageUrl = s.custom_image_url;
+                updateCustomImagePreview(s.custom_image_url, '저장된 이미지');
+            }
+
+            const logoToggleEl = document.getElementById('toggleLogoShow');
+            const logoQuickEl = document.getElementById('toggleLogoQuick');
+            const logoUrlEl = document.getElementById('logoUrlInput');
+            const logoTextEl = document.getElementById('logoTextInput');
+            const logoPosEl = document.getElementById('logoPosSelect');
+            const logoWidthEl = document.getElementById('logoWidthSlider');
+            const logoOffsetXEl = document.getElementById('logoOffsetXSlider');
+            const logoOffsetYEl = document.getElementById('logoOffsetYSlider');
+            const logoOpacityEl = document.getElementById('logoOpacitySlider');
+
+            if (s.show_logo !== undefined) {
+                if (logoToggleEl) logoToggleEl.checked = !!s.show_logo;
+                if (logoQuickEl) logoQuickEl.checked = !!s.show_logo;
+                updateLogoStatusBadge(!!s.show_logo);
+            }
+            if (logoUrlEl && s.logo_url !== undefined) {
+                logoUrlEl.value = s.logo_url;
+                currentLogoUrl = s.logo_url;
+                if (s.logo_url) updateLogoPreview(s.logo_url, '저장된 로고');
+            }
+            if (logoTextEl && s.logo_text !== undefined) logoTextEl.value = s.logo_text;
+            if (logoPosEl && s.logo_pos) logoPosEl.value = s.logo_pos;
+            if (logoWidthEl && s.logo_width) {
+                logoWidthEl.value = s.logo_width;
+                const lwVal = document.getElementById('logoWidthVal');
+                if (lwVal) lwVal.innerText = s.logo_width + 'px';
+            }
+            if (logoOffsetXEl && s.logo_offset_x !== undefined) {
+                logoOffsetXEl.value = s.logo_offset_x;
+                const lxVal = document.getElementById('logoOffsetXVal');
+                if (lxVal) lxVal.innerText = s.logo_offset_x + 'px';
+            }
+            if (logoOffsetYEl && s.logo_offset_y !== undefined) {
+                logoOffsetYEl.value = s.logo_offset_y;
+                const lyVal = document.getElementById('logoOffsetYVal');
+                if (lyVal) lyVal.innerText = s.logo_offset_y + 'px';
+            }
+            if (logoOpacityEl && s.logo_opacity !== undefined) {
+                logoOpacityEl.value = s.logo_opacity;
+                const loVal = document.getElementById('logoOpacityVal');
+                if (loVal) loVal.innerText = s.logo_opacity + '%';
+            }
+
+            if (s.aspect_ratio) {
+                currentAspectRatio = s.aspect_ratio;
+                const aspectSelect = document.getElementById('aspectRatioSelect');
+                if (aspectSelect) aspectSelect.value = s.aspect_ratio;
+            }
+            if (s.resolution_w && s.resolution_h) {
+                currentResW = parseInt(s.resolution_w, 10);
+                currentResH = parseInt(s.resolution_h, 10);
+                const presetSelect = document.getElementById('resolutionPresetSelect');
+                const presetVal = `${currentResW}x${currentResH}`;
+                const customRow = document.getElementById('customResRow');
+                if (presetSelect) {
+                    const matchingOption = Array.from(presetSelect.options).find((o) => o.value === presetVal);
+                    if (matchingOption) {
+                        presetSelect.value = presetVal;
+                        if (customRow) customRow.style.display = 'none';
+                    } else {
+                        presetSelect.value = 'custom';
+                        if (customRow) customRow.style.display = 'flex';
+                    }
+                }
+                const inputW = document.getElementById('inputResW');
+                const inputH = document.getElementById('inputResH');
+                if (inputW) inputW.value = currentResW;
+                if (inputH) inputH.value = currentResH;
+            }
+            updateMonitorViewportRatio();
+
+            try {
+                const ovRes = await fetch('/api/overlay/data');
+                if (ovRes.ok) {
+                    const ovData = await ovRes.json();
+                    const tickerInp = document.getElementById('tickerInput');
+                    if (tickerInp && !tickerInp.value.trim() && ovData.latest_reply) tickerInp.value = ovData.latest_reply;
+                    const timerLblInp = document.getElementById('timerLabelInput');
+                    if (timerLblInp && ovData.timer && ovData.timer.label) timerLblInp.value = ovData.timer.label;
+                }
+            } catch (e) {}
+        } catch (e) {
+            console.warn('초기 설정 로드 실패:', e);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 7. 스마트폰 무선 카메라 QR 모달 & 미리보기 새로고침
+    // ------------------------------------------------------------------
+    let qrStatusInterval = null;
+    let lastHostInfoData = null;
+    let currentQrMode = null;
+    let currentQrCamId = 1;
+    let lastRenderedQrUrl = '';
+
+    function buildCleanCamUrl(rawUrl, camId) {
+        if (!rawUrl) return '';
+        try {
+            const u = new URL(rawUrl, global.location.origin);
+            if (u.pathname.includes('&')) {
+                const segs = u.pathname.split('&');
+                u.pathname = segs[0];
+                const extraParams = new URLSearchParams(segs.slice(1).join('&'));
+                extraParams.forEach((v, k) => {
+                    if (!u.searchParams.has(k)) u.searchParams.set(k, v);
+                });
+            }
+            u.searchParams.set('cam', String(camId));
+            return u.toString();
+        } catch (e) {
+            const parts = String(rawUrl).split('?');
+            const pathParts = parts[0].split('&');
+            const cleanPath = pathParts[0];
+            const queryParts = pathParts.slice(1).concat(parts.slice(1));
+            const params = new URLSearchParams(queryParts.join('&'));
+            params.set('cam', String(camId));
+            return `${cleanPath}?${params.toString()}`;
+        }
+    }
+
+    function selectQrModalCam(camId) {
+        currentQrCamId = Number(camId) === 2 ? 2 : 1;
+        const btn1 = document.getElementById('btnQrTabCam1');
+        const btn2 = document.getElementById('btnQrTabCam2');
+        const tag = document.getElementById('qrCamChannelTag');
+        if (btn1) btn1.classList.toggle('active', currentQrCamId === 1);
+        if (btn2) btn2.classList.toggle('active', currentQrCamId === 2);
+        if (tag) {
+            tag.innerText = currentQrCamId === 1 ? '🎥 카메라 1 (메인) 연결용' : '🔎 카메라 2 (보조) 연결용';
+            tag.style.background = currentQrCamId === 1 ? '#fef08a' : '#bae6fd';
+        }
+        applyQrModalUrl();
+    }
+
+    function applyQrModalUrl(forceRender) {
+        if (!lastHostInfoData) return;
+        let baseUrl = '';
+        if (currentQrMode === 'remote_network' || currentQrMode === 'public') {
+            baseUrl = (currentQrCamId === 2 ? lastHostInfoData.remote_cam2_url : lastHostInfoData.remote_cam1_url)
+                || lastHostInfoData.remote_cam_url
+                || lastHostInfoData.public_cam_url
+                || '';
+        } else if (currentQrMode === 'pc_direct' && lastHostInfoData.pc_direct_https_url) {
+            baseUrl = lastHostInfoData.pc_direct_https_url;
+        } else {
+            baseUrl = (currentQrCamId === 2 ? lastHostInfoData.cam2_url : lastHostInfoData.cam1_url)
+                || lastHostInfoData.local_https_url
+                || lastHostInfoData.cam_url
+                || '';
+        }
+        const targetUrl = buildCleanCamUrl(baseUrl, currentQrCamId);
+
+        if (targetUrl && (forceRender || targetUrl !== lastRenderedQrUrl)) {
+            lastRenderedQrUrl = targetUrl;
+            const urlEl = document.getElementById('qrUrl');
+            const imgEl = document.getElementById('qrImg');
+            if (urlEl) urlEl.innerText = targetUrl;
+            if (imgEl) imgEl.src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(targetUrl)}`;
+        }
+
+        const btnRem = document.getElementById('btnQrModeRemoteNet');
+        const btnLoc = document.getElementById('btnQrModeLocal');
+        const btnPc = document.getElementById('btnQrModePcDirect');
+        const guideEl = document.getElementById('qrGuideText');
+        if (btnRem) btnRem.classList.toggle('active', currentQrMode === 'remote_network' || currentQrMode === 'public');
+        if (btnLoc) btnLoc.classList.toggle('active', currentQrMode === 'local');
+        if (btnPc) btnPc.classList.toggle('active', currentQrMode === 'pc_direct');
+
+        if (guideEl) {
+            if (currentQrMode === 'remote_network' || currentQrMode === 'public') {
+                guideEl.innerHTML = `<strong>[다른 네트워크(모바일)]</strong> LTE/5G 또는 외부 와이파이에서 QR을 스캔하면 원격 카메라 페이지가 열리고 스튜디오로 즉시 연결됩니다.`;
+            } else if (currentQrMode === 'pc_direct') {
+                guideEl.innerHTML = `PC와 동일한 내부망(${escapeStudioHtml(lastHostInfoData.pc_ip || '192.168.x.x')}) 환경에서 스캔하세요.`;
+            } else {
+                guideEl.innerHTML = `<strong>[같은 와이파이 (${escapeStudioHtml(lastHostInfoData.local_ip || '192.168.0.x')})]</strong> 공유기 와이파이에서 <strong>카메라 ${currentQrCamId}</strong> QR을 스캔하세요.`;
+            }
+        }
+    }
+
+    function switchQrUrlMode(mode) {
+        currentQrMode = mode;
+        if (typeof global.applyCameraNetworkModeRouting === 'function') {
+            global.applyCameraNetworkModeRouting(mode);
+        }
+        applyQrModalUrl(true);
+    }
+
+    function copyCurrentQrCameraUrl() {
+        const urlText = (document.getElementById('qrUrl') && document.getElementById('qrUrl').innerText) || '';
+        if (!urlText) return;
+        if (navigator.clipboard) {
+            navigator.clipboard.writeText(urlText).then(() => {
+                toast('📋 스마트폰 카메라 접속 주소가 복사되었습니다.');
+            }).catch(() => {});
+        }
+    }
+
+    async function renewCameraUrl() {
+        const btn = document.getElementById('btnRenewQrUrl');
+        const urlEl = document.getElementById('qrUrl');
+        try {
+            if (btn) {
+                btn.innerText = '⏳ 발급 중...';
+                btn.disabled = true;
+            }
+            if (urlEl) urlEl.innerText = '새로운 카메라 접속 주소를 발급받는 중입니다...';
+            const res = await fetch('/api/camera/renew-url', { method: 'POST' });
+            const data = await res.json();
+            if (data.status === 'ok') {
+                lastHostInfoData = Object.assign({}, lastHostInfoData || {}, data);
+                if (!currentQrMode) currentQrMode = 'remote_network';
+                lastRenderedQrUrl = '';
+                applyQrModalUrl(true);
+                toast('✅ 새로운 스마트폰 카메라 접속 주소가 발급되었습니다.');
+            }
+        } catch (e) {
+            toast('새 주소 발급 실패: ' + e.message);
+        } finally {
+            if (btn) {
+                btn.innerText = '🔄 새 주소 발급';
+                btn.disabled = false;
+            }
+        }
+    }
+
+    async function openQrModal(camId) {
+        if (camId === 1 || camId === 2) currentQrCamId = camId;
+        try {
+            const res = await fetch(`/api/camera/host-info?cam=${currentQrCamId}`);
+            const data = await res.json();
+            lastHostInfoData = data;
+            if (!currentQrMode) {
+                const isRemoteHost = global.__ZERO_TRAFFIC_AGENT_BRIDGE__ && global.__ZERO_TRAFFIC_AGENT_BRIDGE__.isRemoteCloudHost;
+                currentQrMode = isRemoteHost ? 'remote_network' : 'local';
+                if (typeof global.applyCameraNetworkModeRouting === 'function') {
+                    global.applyCameraNetworkModeRouting(currentQrMode);
+                }
+            }
+            selectQrModalCam(currentQrCamId);
+            const modal = document.getElementById('qrModal');
+            if (modal) modal.style.display = 'flex';
+
+            if (qrStatusInterval) clearInterval(qrStatusInterval);
+            qrStatusInterval = setInterval(async () => {
+                try {
+                    const r = await fetch(`/api/camera/host-info?cam=${currentQrCamId}`);
+                    const d = await r.json();
+                    lastHostInfoData = d;
+                    applyQrModalUrl();
+                    const badge = document.getElementById('qrCamStatusBadge');
+                    const c1On = !!d.cam1_active;
+                    const c2On = !!d.cam2_active;
+                    const curCamInfo = (d.cameras && d.cameras[String(currentQrCamId)]) || {};
+                    if (c1On || c2On) {
+                        if (badge) {
+                            badge.style.background = '#ecfdf5';
+                            badge.style.color = '#047857';
+                            badge.innerText = `✅ 연결 상태 — 카메라 1: ${c1On ? '송출 중' : '대기'} | 카메라 2: ${c2On ? '송출 중' : '대기'}`;
+                        }
+                        if (!isMobileActive) toggleMobileCam();
+                    } else if (badge) {
+                        if (curCamInfo.client_state === 'page_loaded' || curCamInfo.client_state === 'requesting_camera') {
+                            badge.style.background = '#fffbeb';
+                            badge.style.color = '#b45309';
+                            badge.innerText = `🟡 카메라 ${currentQrCamId} 폰 접속됨 — 폰 화면에서 시작 버튼을 눌러 주세요.`;
+                        } else {
+                            badge.style.background = '#f1f5f9';
+                            badge.style.color = '#475569';
+                            badge.innerText = `⏳ 카메라 ${currentQrCamId} 스마트폰 연결 대기 중...`;
+                        }
+                    }
+                } catch (err) {}
+            }, 1500);
+        } catch (e) {
+            toast('QR 코드 로드 실패: ' + e.message);
+        }
+    }
+
+    function closeQrModal() {
+        if (qrStatusInterval) {
+            clearInterval(qrStatusInterval);
+            qrStatusInterval = null;
+        }
+        const modal = document.getElementById('qrModal');
+        if (modal) modal.style.display = 'none';
+    }
+
+    function copyOverlayObsUrl() {
+        const base = getObsBase();
+        const url = global.location.origin + (base ? `${base}/overlay` : '/overlay/obs');
+        if (navigator.clipboard) {
+            navigator.clipboard.writeText(url).then(() => {
+                toast(`🔗 방송 화면 주소가 복사되었습니다. (권장 크기: ${currentResW} × ${currentResH})`);
+            }).catch(() => {});
+        }
+    }
+
+    function reloadMonitor() {
+        const iframe = document.getElementById('overlayIframe');
+        if (!iframe) return;
+        const base = getObsBase();
+        iframe.src = (base ? `${base}/overlay` : '/overlay/obs') + '?mode=monitor&t=' + Date.now();
+        toast('🔄 송출 미리보기 화면을 새로고침했습니다.');
+    }
+
+    // ------------------------------------------------------------------
+    // 8. 새 방송 시작 & 이전 방송 기록 모달 (좌측 관제탑 교차 초기화 포함)
+    // ------------------------------------------------------------------
+    let currentSelectedHistorySession = null;
+    let currentHistorySubTab = 'orders';
+
+    async function refreshHistoryBadgeCount() {
+        try {
+            const res = await fetch('/api/broadcast/current-summary');
+            if (!res.ok) return;
+            const data = await res.json();
+            const badge = document.getElementById('historyCountBadge');
+            if (badge && data.history_count !== undefined) badge.innerText = data.history_count;
+        } catch (e) {}
+    }
+
+    async function openNewBroadcastModal() {
+        const modal = document.getElementById('newBroadcastModal');
+        if (!modal) return;
+        modal.style.display = 'flex';
+
+        const titleInput = document.getElementById('newBroadcastTitleInput');
+        const titleRow = document.getElementById('newBroadcastTitleRow');
+        const noticeBox = document.getElementById('nbRestoredSessionNotice');
+        const confirmBtn = document.getElementById('btnConfirmNewBroadcast');
+        const now = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        const defaultName = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())} 라이브 방송`;
+        if (titleInput) titleInput.value = defaultName;
+
+        try {
+            const res = await fetch('/api/broadcast/current-summary');
+            if (res.ok) {
+                const data = await res.json();
+                const cur = data.current || {};
+                const totalChats = cur.total_chats || 0;
+                const totalOrders = cur.total_orders || 0;
+                const totalCs = cur.total_cs || 0;
+                const hasAnyData = (totalChats > 0 || totalOrders > 0 || totalCs > 0);
+
+                const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+                setTxt('nbSummaryChats', `${totalChats}건`);
+                setTxt('nbSummaryOrders', `${totalOrders}건`);
+                setTxt('nbSummaryRevenue', `${Number(cur.total_revenue || 0).toLocaleString()}원`);
+                setTxt('nbSummaryCs', `${totalCs}건`);
+                if (data.default_title && titleInput) titleInput.value = data.default_title;
+                const badge = document.getElementById('historyCountBadge');
+                if (badge && data.history_count !== undefined) badge.innerText = data.history_count;
+
+                if (data.is_restored_session) {
+                    if (noticeBox) {
+                        noticeBox.style.display = 'block';
+                        noticeBox.innerHTML = `🔒 <strong>불러온 [${escapeStudioHtml(data.restored_session_title || '이전 방송')}] 기록입니다.</strong><br><span style="font-size:0.77rem; color:#92400e;">중복 저장 없이 화면만 깨끗하게 초기화해 새 방송을 시작합니다.</span>`;
+                    }
+                    if (titleRow) titleRow.style.display = 'none';
+                    if (confirmBtn) confirmBtn.innerHTML = '<span>🚀 중복 저장 없이 새 방송 시작</span>';
+                } else if (!hasAnyData) {
+                    if (noticeBox) {
+                        noticeBox.style.display = 'block';
+                        noticeBox.innerHTML = `ℹ️ <strong>현재 누적된 채팅·주문 데이터가 없습니다.</strong><br><span style="font-size:0.77rem; color:#475569;">빈 방송은 중복 저장하지 않고 화면만 초기 상태로 리셋합니다.</span>`;
+                    }
+                    if (titleRow) titleRow.style.display = 'none';
+                    if (confirmBtn) confirmBtn.innerHTML = '<span>🚀 화면 초기화 후 새 방송 시작</span>';
+                } else {
+                    if (noticeBox) noticeBox.style.display = 'none';
+                    if (titleRow) titleRow.style.display = 'flex';
+                    if (confirmBtn) confirmBtn.innerHTML = '<span>🚀 보관 후 새 방송 시작</span>';
+                }
+            }
+        } catch (e) {}
+    }
+
+    function closeNewBroadcastModal() {
+        const modal = document.getElementById('newBroadcastModal');
+        if (modal) modal.style.display = 'none';
+    }
+
+    function onHeaderBroadcastControlClick() {
+        if (isYouTubeRtmpActive || isTikTokRtmpActive || isInstagramRtmpActive) {
+            stopSimulcastDirectRtmp();
+            return;
+        }
+        openNewBroadcastModal();
+    }
+
+    function applyBroadcastEndStudioReset(data = {}) {
+        const sel = document.getElementById('productSelect');
+        if (sel) sel.value = '';
+        const stockCard = document.getElementById('selectedProductStockCard');
+        if (stockCard) stockCard.style.display = 'none';
+        renderVisualProductPicker('');
+
+        const pinBadge = document.getElementById('pinStatusBadge');
+        if (pinBadge) {
+            pinBadge.innerText = '대기 중 (고정 없음)';
+            pinBadge.style.color = '#475569';
+            pinBadge.style.background = '#f1f5f9';
+            pinBadge.style.border = '1px solid #cbd5e1';
+        }
+        const btnPin = document.getElementById('btnPinProduct');
+        if (btnPin) {
+            btnPin.classList.remove('active');
+            btnPin.innerHTML = '<span>📌 상품 화면에 고정</span>';
+        }
+
+        const welcomeTicker = data.welcome_ticker || '잠시 후 라이브 커머스 방송이 시작됩니다! 채팅창에 번호와 수량을 입력하여 간편하게 주문해 보세요.';
+        const tickerInput = document.getElementById('tickerInput');
+        if (tickerInput) tickerInput.value = welcomeTicker;
+
+        const histBadge = document.getElementById('historyCountBadge');
+        if (histBadge && data.history_count !== undefined) histBadge.innerText = data.history_count;
+        else refreshHistoryBadgeCount();
+
+        if (global.UnifiedStudio && typeof global.UnifiedStudio.onBroadcastReset === 'function') {
+            global.UnifiedStudio.onBroadcastReset({ welcome_ticker: welcomeTicker });
+        } else {
+            syncChannel.postMessage({ type: 'NEW_BROADCAST_RESET', welcome_ticker: welcomeTicker });
+        }
+
+        const iframe = document.getElementById('overlayIframe');
+        if (iframe && iframe.contentWindow) {
+            try {
+                iframe.contentWindow.postMessage({ type: 'NEW_BROADCAST_RESET', welcome_ticker: welcomeTicker }, '*');
+            } catch (e) {}
+        }
+        loadProductList();
+    }
+
+    async function confirmStartNewBroadcast() {
+        const titleInput = document.getElementById('newBroadcastTitleInput');
+        const btn = document.getElementById('btnConfirmNewBroadcast');
+        const title = titleInput ? titleInput.value.trim() : '';
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<span>⏳ 초기화 진행 중...</span>';
+        }
+        try {
+            const res = await fetch('/api/broadcast/new', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title: title, save_empty: false })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                closeNewBroadcastModal();
+                applyBroadcastEndStudioReset(data);
+                toast('🆕 ' + (data.message || '새로운 방송 화면으로 초기화되었습니다.'));
+            } else {
+                toast('방송 초기화 실패: ' + (data.message || '오류'));
+            }
+        } catch (err) {
+            toast('서버 통신 오류: ' + err.message);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = '<span>🚀 보관 후 새 방송 시작</span>';
+            }
+        }
+    }
+
+    async function openBroadcastHistoryModal() {
+        const modal = document.getElementById('broadcastHistoryModal');
+        if (!modal) return;
+        modal.style.display = 'flex';
+        await loadBroadcastHistoryList();
+    }
+
+    function closeBroadcastHistoryModal() {
+        const modal = document.getElementById('broadcastHistoryModal');
+        if (modal) modal.style.display = 'none';
+    }
+
+    async function loadBroadcastHistoryList(selectId = null) {
+        const listEl = document.getElementById('historySessionList');
+        const badge = document.getElementById('historyCountBadge');
+        if (!listEl) return;
+        try {
+            const res = await fetch('/api/broadcast/history');
+            if (!res.ok) return;
+            const data = await res.json();
+            const sessions = data.sessions || [];
+            if (badge) badge.innerText = sessions.length;
+
+            if (sessions.length === 0) {
+                listEl.innerHTML = `
+                    <div style="text-align:center; color:#64748b; padding:36px 12px; font-size:0.82rem; line-height:1.6;">
+                        <div style="font-size:1.8rem; margin-bottom:8px;">📭</div>
+                        아직 보관된 이전 방송 기록이 없습니다.<br>
+                        상단의 <strong>[🆕 새 방송 시작]</strong>을 누르면 이전 방송 데이터가 이곳에 보관됩니다.
+                    </div>
+                `;
+                const emptyEl = document.getElementById('historyEmptyState');
+                const detailEl = document.getElementById('historyDetailContent');
+                if (emptyEl) emptyEl.style.display = 'flex';
+                if (detailEl) detailEl.style.display = 'none';
+                currentSelectedHistorySession = null;
+                return;
+            }
+
+            listEl.innerHTML = sessions.map((s) => `
+                <div class="history-session-item" id="histSessionItem_${s.id}" onclick="selectBroadcastSession(${s.id})">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+                        <span style="font-size:0.85rem; font-weight:800; color:#0f172a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                            🎬 ${escapeStudioHtml(s.title)}
+                        </span>
+                        <span style="font-size:0.7rem; color:#5b21b6; background:#ede9fe; padding:2px 6px; border-radius:6px; flex-shrink:0; font-weight:700;">
+                            #${s.id}
+                        </span>
+                    </div>
+                    <div style="font-size:0.72rem; color:#64748b;">⏱️ ${escapeStudioHtml(s.ended_at)} 보관</div>
+                    <div style="display:flex; gap:8px; font-size:0.74rem; font-weight:700; margin-top:2px;">
+                        <span style="color:#d97706;">🛒 ${s.total_orders}건</span>
+                        <span style="color:#059669;">💰 ${Number(s.total_revenue || 0).toLocaleString()}원</span>
+                        <span style="color:#2563eb;">💬 ${s.total_chats}</span>
+                    </div>
+                </div>
+            `).join('');
+
+            await selectBroadcastSession(selectId || sessions[0].id);
+        } catch (e) {}
+    }
+
+    async function selectBroadcastSession(sessionId) {
+        document.querySelectorAll('.history-session-item').forEach((el) => el.classList.remove('active'));
+        const activeItem = document.getElementById(`histSessionItem_${sessionId}`);
+        if (activeItem) activeItem.classList.add('active');
+        try {
+            const res = await fetch(`/api/broadcast/history/${sessionId}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            const sess = data.session;
+            if (!sess) return;
+            currentSelectedHistorySession = sess;
+            const emptyEl = document.getElementById('historyEmptyState');
+            const detailBox = document.getElementById('historyDetailContent');
+            if (emptyEl) emptyEl.style.display = 'none';
+            if (detailBox) detailBox.style.display = 'flex';
+
+            const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = v; };
+            setTxt('histDetailTitle', `🎬 ${sess.title}`);
+            setTxt('histDetailPeriod', `방송 시간: ${sess.started_at} ~ ${sess.ended_at} (기록 #${sess.id})`);
+            const dlBtn = document.getElementById('btnHistExcelDownload');
+            if (dlBtn) dlBtn.href = `/api/broadcast/history/${sess.id}/excel`;
+
+            const orders = sess.orders || [];
+            const chats = sess.chats || [];
+            const csList = sess.cs_inquiries || [];
+            setTxt('histKpiOrders', `${sess.total_orders || orders.length}건`);
+            setTxt('histKpiRevenue', `${Number(sess.total_revenue || 0).toLocaleString()}원`);
+            setTxt('histKpiChats', `${sess.total_chats || chats.length}건`);
+            setTxt('histKpiCs', `${sess.total_cs || csList.length}건`);
+            setTxt('histTabCountOrders', orders.length);
+            setTxt('histTabCountChats', chats.length);
+            setTxt('histTabCountCs', csList.length);
+            renderHistorySubTabTable();
+        } catch (e) {}
+    }
+
+    function switchHistorySubTab(tab) {
+        currentHistorySubTab = tab;
+        const b1 = document.getElementById('histTabBtnOrders');
+        const b2 = document.getElementById('histTabBtnChats');
+        const b3 = document.getElementById('histTabBtnCs');
+        if (b1) b1.classList.toggle('active', tab === 'orders');
+        if (b2) b2.classList.toggle('active', tab === 'chats');
+        if (b3) b3.classList.toggle('active', tab === 'cs');
+        renderHistorySubTabTable();
+    }
+
+    function renderHistorySubTabTable() {
+        const container = document.getElementById('histTableContainer');
+        if (!container || !currentSelectedHistorySession) return;
+        const sess = currentSelectedHistorySession;
+        if (currentHistorySubTab === 'orders') {
+            const orders = sess.orders || [];
+            if (orders.length === 0) {
+                container.innerHTML = '<div style="text-align:center; padding:36px; color:#64748b; font-size:0.85rem;">기록된 주문 내역이 없습니다.</div>';
+                return;
+            }
+            const statusBadge = (st) => {
+                if (st === 'CONFIRMED') return '<span style="color:#047857; font-weight:800;">확인완료</span>';
+                if (st === 'REJECTED') return '<span style="color:#dc2626; font-weight:800;">반려됨</span>';
+                return '<span style="color:#d97706; font-weight:800;">대기중</span>';
+            };
+            container.innerHTML = `
+                <table class="history-table">
+                    <thead><tr><th>주문시간</th><th>플랫폼</th><th>구매자</th><th>상품 / 옵션</th><th>수량</th><th>결제금액</th><th>상태</th></tr></thead>
+                    <tbody>
+                        ${orders.map((o) => `
+                            <tr>
+                                <td style="color:#64748b; white-space:nowrap;">${escapeStudioHtml(o.order_time)}</td>
+                                <td><strong style="color:#4338ca;">${escapeStudioHtml(o.platform)}</strong></td>
+                                <td style="font-weight:700;">@${escapeStudioHtml(o.buyer_name)}</td>
+                                <td>${escapeStudioHtml(o.item_name)} <span style="color:#64748b;">(${escapeStudioHtml(o.color)}/${escapeStudioHtml(o.size)})</span></td>
+                                <td>${o.quantity}개</td>
+                                <td style="color:#b45309; font-weight:800;">${Number(o.total_price || 0).toLocaleString()}원</td>
+                                <td>${statusBadge(o.status)}</td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            `;
+        } else if (currentHistorySubTab === 'chats') {
+            const chats = sess.chats || [];
+            if (chats.length === 0) {
+                container.innerHTML = '<div style="text-align:center; padding:36px; color:#64748b; font-size:0.85rem;">기록된 채팅 내역이 없습니다.</div>';
+                return;
+            }
+            container.innerHTML = `
+                <table class="history-table">
+                    <thead><tr><th>시간</th><th>플랫폼</th><th>작성자</th><th>분류</th><th>채팅 메시지</th><th>답변</th></tr></thead>
+                    <tbody>
+                        ${chats.map((c) => `
+                            <tr>
+                                <td style="color:#64748b; white-space:nowrap;">${escapeStudioHtml(c.chat_time)}</td>
+                                <td><strong style="color:#4338ca;">${escapeStudioHtml(c.platform)}</strong></td>
+                                <td style="font-weight:700;">@${escapeStudioHtml(c.sender)}</td>
+                                <td><span style="font-size:0.72rem; padding:2px 6px; border-radius:4px; background:#f1f5f9;">${escapeStudioHtml(c.category)}</span></td>
+                                <td>${escapeStudioHtml(c.message)}</td>
+                                <td style="color:#0284c7;">${escapeStudioHtml(c.ai_reply || '-')}</td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            `;
+        } else {
+            const csList = sess.cs_inquiries || [];
+            if (csList.length === 0) {
+                container.innerHTML = '<div style="text-align:center; padding:36px; color:#64748b; font-size:0.85rem;">기록된 문의 내역이 없습니다.</div>';
+                return;
+            }
+            container.innerHTML = `
+                <table class="history-table">
+                    <thead><tr><th>문의시간</th><th>플랫폼</th><th>작성자</th><th>유형</th><th>질문 내용</th><th>답변 내용</th></tr></thead>
+                    <tbody>
+                        ${csList.map((cs) => `
+                            <tr>
+                                <td style="color:#64748b; white-space:nowrap;">${escapeStudioHtml(cs.inquiry_time)}</td>
+                                <td><strong style="color:#4338ca;">${escapeStudioHtml(cs.platform)}</strong></td>
+                                <td style="font-weight:700;">@${escapeStudioHtml(cs.sender)}</td>
+                                <td><span style="color:#0284c7; font-weight:700;">${escapeStudioHtml(cs.category_type)}</span></td>
+                                <td>${escapeStudioHtml(cs.question)}</td>
+                                <td style="color:#047857;">${escapeStudioHtml(cs.answer || '-')}</td>
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                </table>
+            `;
+        }
+    }
+
+    async function restoreSelectedBroadcastSession() {
+        if (!currentSelectedHistorySession) return;
+        const sess = currentSelectedHistorySession;
+        if (!confirm(`'${sess.title}' 방송 데이터(주문 ${sess.total_orders}건, 채팅 ${sess.total_chats}건)를 현재 화면으로 불러오시겠습니까?`)) return;
+        try {
+            const res = await fetch(`/api/broadcast/restore/${sess.id}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ auto_backup_current: false })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                closeBroadcastHistoryModal();
+                if (global.UnifiedStudio && typeof global.UnifiedStudio.onBroadcastReset === 'function') {
+                    global.UnifiedStudio.onBroadcastReset({ type: 'RESTORE_BROADCAST' });
+                } else {
+                    syncChannel.postMessage({ type: 'RESTORE_BROADCAST' });
+                }
+                toast(`♻️ '${sess.title}' 방송 데이터를 현재 화면으로 불러왔습니다.`);
+                reloadMonitor();
+            } else {
+                toast('불러오기 실패: ' + (data.message || '오류'));
+            }
+        } catch (e) {
+            toast('통신 오류: ' + e.message);
+        }
+    }
+
+    async function deleteSelectedBroadcastSession() {
+        if (!currentSelectedHistorySession) return;
+        const sess = currentSelectedHistorySession;
+        if (!confirm(`정말로 '${sess.title}' 방송 보관 기록을 삭제하시겠습니까?`)) return;
+        try {
+            const res = await fetch(`/api/broadcast/history/${sess.id}`, { method: 'DELETE' });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                toast('🗑️ 선택한 방송 기록이 삭제되었습니다.');
+                await loadBroadcastHistoryList();
+            } else {
+                toast('삭제 실패: ' + (data.message || '오류'));
+            }
+        } catch (e) {
+            toast('삭제 통신 오류: ' + e.message);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 9. 유튜브 · 틱톡 · 인스타 동시 송출 & 오디오 감도(AGC)
+    // ------------------------------------------------------------------
+    let isYouTubeRtmpActive = false;
+    let isTikTokRtmpActive = false;
+    let isInstagramRtmpActive = false;
+    let ytCompositeLoopRunning = false;
+    let ytCompositeCanvas = null;
+    let ytOverlayOnlyCanvas = null;
+    let ytLogoImgCache = null;
+    let ytLogoImgSrc = '';
+    let ytCustomImgCache = null;
+    let ytCustomImgSrc = '';
+
+    function scrollToYouTubeDirectCard() {
+        switchTab('tab-screen');
+        const card = document.getElementById('youtubeDirectCard');
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function togglePasswordField(inpId, btnId) {
+        const inp = document.getElementById(inpId);
+        const btn = document.getElementById(btnId);
+        if (!inp) return;
+        if (inp.type === 'password') {
+            inp.type = 'text';
+            if (btn) btn.innerText = '🙈 숨김';
+        } else {
+            inp.type = 'password';
+            if (btn) btn.innerText = '👁️ 보기';
+        }
+    }
+    function toggleStreamKeyVisibility() { togglePasswordField('ytStreamKeyInput', 'btnToggleStreamKey'); }
+    function toggleTtStreamKeyVisibility() { togglePasswordField('ttStreamKeyInput', 'btnToggleTtStreamKey'); }
+    function toggleIgStreamKeyVisibility() { togglePasswordField('igStreamKeyInput', 'btnToggleIgStreamKey'); }
+
+    let currentAudioAgcEnabled = true;
+    let currentAudioGainPct = 240;
+    let ytAudioGainLiveTimer = null;
+
+    function computeClientAgcTargetDb(gainPct) {
+        const gVal = Math.max(50, Math.min(1200, Number(gainPct) || 240));
+        const userGain = gVal / 100.0;
+        return Math.max(-34.0, Math.min(-8.0, -27.0 + 5.3 * Math.log2(userGain))).toFixed(1);
+    }
+
+    function updateAgcButtonsUi(agcEnabled, effGainX) {
+        currentAudioAgcEnabled = (agcEnabled !== false);
+        const effLabel = effGainX ? ` (${Number(effGainX).toFixed(1)}x)` : '';
+        ['btnYtAgcToggleSubtab', 'btnMonAgcToggle'].forEach((id) => {
+            const btn = document.getElementById(id);
+            if (!btn) return;
+            if (currentAudioAgcEnabled) {
+                btn.innerText = `🤖 자동 보정: 켜짐${effLabel}`;
+                btn.style.background = '#ecfdf5';
+                btn.style.borderColor = '#10b981';
+                btn.style.color = '#047857';
+            } else {
+                btn.innerText = '🤖 자동 보정: 꺼짐 (수동)';
+                btn.style.background = '#f1f5f9';
+                btn.style.borderColor = '#cbd5e1';
+                btn.style.color = '#475569';
+            }
+        });
+        onYouTubeAudioGainInput(currentAudioGainPct, false);
+    }
+
+    function onYouTubeAudioGainInput(val, liveApply = false) {
+        const gVal = Math.max(50, Math.min(1200, parseInt(val || '240', 10) || 240));
+        currentAudioGainPct = gVal;
+        const targetDbStr = computeClientAgcTargetDb(gVal);
+        const labelEl = document.getElementById('ytAudioGainVal');
+        const monLabelEl = document.getElementById('monAudioGainVal');
+        const sliderEl = document.getElementById('ytAudioGainSlider');
+        const monSliderEl = document.getElementById('monAudioGainSlider'); // 제거된 중복 ID Null-Safe 가드
+
+        if (labelEl) {
+            labelEl.innerText = currentAudioAgcEnabled ? `${gVal}% (목표 ${targetDbStr}dB)` : `${gVal}% (수동)`;
+        }
+        if (monLabelEl) {
+            monLabelEl.innerText = currentAudioAgcEnabled ? `레벨 ${gVal}% (목표 ${targetDbStr}dB)` : `수동 ${gVal}%`;
+        }
+        if (sliderEl && Number(sliderEl.value) !== gVal) sliderEl.value = gVal;
+        if (monSliderEl && Number(monSliderEl.value) !== gVal) monSliderEl.value = gVal;
+
+        if (liveApply) {
+            if (ytAudioGainLiveTimer) clearTimeout(ytAudioGainLiveTimer);
+            ytAudioGainLiveTimer = setTimeout(() => applyYouTubeAudioGain(gVal, null, true), 90);
+        }
+    }
+
+    function stepYouTubeAudioGain(deltaPct) {
+        applyYouTubeAudioGain(Math.max(50, Math.min(1200, (currentAudioGainPct || 240) + deltaPct)));
+    }
+
+    async function applyYouTubeAudioGain(val, forceAgcOn = null, silentToast = false) {
+        if (ytAudioGainLiveTimer) {
+            clearTimeout(ytAudioGainLiveTimer);
+            ytAudioGainLiveTimer = null;
+        }
+        const gVal = Math.max(50, Math.min(1200, parseInt(val || '240', 10) || 240));
+        if (forceAgcOn !== null) currentAudioAgcEnabled = !!forceAgcOn;
+        onYouTubeAudioGainInput(gVal, false);
+        const payload = { audio_gain_pct: gVal };
+        if (forceAgcOn !== null) {
+            payload.audio_agc_enabled = !!forceAgcOn;
+            updateAgcButtonsUi(!!forceAgcOn);
+        }
+        try {
+            const res = await fetch('/api/youtube/audio-gain', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (res.ok) {
+                const data = await res.json();
+                updateAgcButtonsUi(data.audio_agc_enabled, data.rtmp && data.rtmp.audio_effective_gain_x);
+                if (data.audio_diagnostics) renderAudioDiagnosticsUI(data.audio_diagnostics);
+                if (!silentToast) toast(data.message || `🎚️ 마이크 음량 레벨이 ${gVal}%로 적용되었습니다.`);
+            }
+        } catch (e) {}
+    }
+
+    async function toggleYouTubeAudioAgc() {
+        const nextAgc = !currentAudioAgcEnabled;
+        updateAgcButtonsUi(nextAgc);
+        try {
+            const res = await fetch('/api/youtube/audio-gain', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ audio_agc_enabled: nextAgc })
+            });
+            if (res.ok) {
+                const data = await res.json();
+                updateAgcButtonsUi(data.audio_agc_enabled, data.rtmp && data.rtmp.audio_effective_gain_x);
+                toast(nextAgc ? '🤖 마이크 자동 음량 보정이 켜졌습니다.' : '🔊 수동 음량 조절 모드로 전환되었습니다.');
+            }
+        } catch (e) {}
+    }
+
+    async function saveYouTubeDirectConfig() {
+        try {
+            await fetch('/api/youtube/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    channel_input: document.getElementById('ytChannelInput')?.value.trim() || '',
+                    rtmp_url: document.getElementById('ytRtmpUrlInput')?.value.trim() || 'rtmp://a.rtmp.youtube.com/live2',
+                    stream_key: document.getElementById('ytStreamKeyInput')?.value.trim() || '',
+                    video_bitrate_kbps: parseInt(document.getElementById('ytVideoBitrateInput')?.value || '4500', 10) || 4500,
+                    audio_bitrate_kbps: parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128,
+                    keyframe_interval_sec: parseInt(document.getElementById('ytKeyframeIntervalInput')?.value || '1', 10) || 1,
+                    audio_gain_pct: parseInt(document.getElementById('ytAudioGainSlider')?.value || '240', 10) || 240
+                })
+            });
+        } catch (e) {}
+    }
+
+    async function connectYouTubeDirectChat() {
+        const chInput = document.getElementById('ytChannelInput')?.value.trim() || '';
+        if (!chInput) {
+            toast('유튜브 채널 주소(@핸들) 또는 방송 URL을 입력해 주세요.');
+            return;
+        }
+        const btn = document.getElementById('btnYtChatConnect');
+        try {
+            if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
+            const res = await fetch('/api/youtube/chat/connect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ channel_input: chInput })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                toast('💬 유튜브 실시간 채팅 연결이 시작되었습니다.');
+                await syncYouTubeDirectStatus();
+            } else {
+                toast(data.message || '유튜브 채팅 연결 실패');
+            }
+        } catch (e) {
+            toast('유튜브 채팅 연결 오류: ' + e.message);
+        } finally {
+            if (btn) { btn.innerText = '💬 채팅 연결'; btn.disabled = false; }
+        }
+    }
+
+    async function disconnectYouTubeDirectChat() {
+        try {
+            await fetch('/api/youtube/chat/disconnect', { method: 'POST' });
+            toast('유튜브 채팅 연결이 해제되었습니다.');
+            await syncYouTubeDirectStatus();
+        } catch (e) {}
+    }
+
+    function getRtmpOutputDimensions() {
+        const isVertical = (currentResW || 720) < (currentResH || 1280);
+        const presetVal = document.getElementById('resolutionPresetSelect')?.value || '';
+        const useFhd = (presetVal === '1080x1920' || presetVal === '1920x1080');
+        return {
+            w: useFhd ? (isVertical ? 1080 : 1920) : (isVertical ? 720 : 1280),
+            h: useFhd ? (isVertical ? 1920 : 1080) : (isVertical ? 1280 : 720)
+        };
+    }
+
+    async function startYouTubeDirectRtmp() {
+        const streamKey = document.getElementById('ytStreamKeyInput')?.value.trim() || '';
+        const rtmpUrl = document.getElementById('ytRtmpUrlInput')?.value.trim() || 'rtmp://a.rtmp.youtube.com/live2';
+        const chInput = document.getElementById('ytChannelInput')?.value.trim() || '';
+        if (!streamKey) {
+            switchYtSubTab('yt-subtab-youtube');
+            toast('유튜브 스트림 키를 입력해 주세요.');
+            document.getElementById('ytStreamKeyInput')?.focus();
+            return;
+        }
+        const btn = document.getElementById('btnStartYtRtmp');
+        try {
+            if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
+            await captureAndSendCompositeFrame();
+            const dim = getRtmpOutputDimensions();
+            const res = await fetch('/api/youtube/rtmp/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    title: document.getElementById('simulcastUnifiedTitleInput')?.value.trim() || '',
+                    rtmp_url: rtmpUrl,
+                    stream_key: streamKey,
+                    channel_input: chInput,
+                    width: dim.w,
+                    height: dim.h,
+                    fps: 30,
+                    video_bitrate_kbps: parseInt(document.getElementById('ytVideoBitrateInput')?.value || '4500', 10) || 4500,
+                    audio_bitrate_kbps: parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128,
+                    keyframe_interval_sec: parseInt(document.getElementById('ytKeyframeIntervalInput')?.value || '1', 10) || 1
+                })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                isYouTubeRtmpActive = true;
+                runYouTubeCompositeCanvasLoop(true);
+                toast('🟡 유튜브 송출 신호를 전송하고 있습니다.');
+                await syncYouTubeDirectStatus();
+            } else {
+                toast(data.message || '유튜브 송출 시작 실패');
+            }
+        } catch (e) {
+            toast('유튜브 송출 통신 오류: ' + e.message);
+        } finally {
+            if (btn) { btn.innerText = '▶️ 유튜브 단독'; btn.disabled = false; }
+        }
+    }
+
+    async function stopYouTubeDirectRtmp() {
+        try {
+            isYouTubeRtmpActive = false;
+            const res = await fetch('/api/youtube/rtmp/stop', { method: 'POST' });
+            const data = await res.json();
+            if (data && data.broadcast_ended) {
+                applyBroadcastEndStudioReset(data);
+                toast('⏹️ 방송이 종료되어 기록에 저장되었습니다.');
+            } else {
+                toast('⏹️ 유튜브 송출이 종료되었습니다.');
+            }
+            await syncYouTubeDirectStatus();
+        } catch (e) {}
+    }
+
+    async function saveTikTokDirectConfig() {
+        try {
+            await fetch('/api/tiktok/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    channel_input: document.getElementById('ttChannelInput')?.value.trim() || '',
+                    rtmp_url: document.getElementById('ttRtmpUrlInput')?.value.trim() || '',
+                    stream_key: document.getElementById('ttStreamKeyInput')?.value.trim() || '',
+                    video_bitrate_kbps: parseInt(document.getElementById('ttVideoBitrateInput')?.value || '4000', 10) || 4000,
+                    audio_bitrate_kbps: parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128,
+                    keyframe_interval_sec: parseInt(document.getElementById('ttKeyframeIntervalInput')?.value || '1', 10) || 1,
+                    audio_gain_pct: parseInt(document.getElementById('ytAudioGainSlider')?.value || '240', 10) || 240
+                })
+            });
+        } catch (e) {}
+    }
+
+    async function connectTikTokDirectChat() {
+        const chInput = document.getElementById('ttChannelInput')?.value.trim() || '';
+        if (!chInput) {
+            toast('틱톡 아이디(@핸들) 또는 라이브 URL을 입력해 주세요.');
+            return;
+        }
+        const btn = document.getElementById('btnTtChatConnect');
+        try {
+            if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
+            const res = await fetch('/api/tiktok/chat/connect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ channel_input: chInput })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                toast('🎵 틱톡 실시간 채팅 연결이 시작되었습니다.');
+                await syncYouTubeDirectStatus();
+            } else {
+                toast(data.message || '틱톡 채팅 연결 실패');
+            }
+        } catch (e) {
+            toast('틱톡 채팅 연결 오류: ' + e.message);
+        } finally {
+            if (btn) { btn.innerText = '💬 채팅 연결'; btn.disabled = false; }
+        }
+    }
+
+    async function disconnectTikTokDirectChat() {
+        try {
+            await fetch('/api/tiktok/chat/disconnect', { method: 'POST' });
+            toast('틱톡 채팅 연결이 해제되었습니다.');
+            await syncYouTubeDirectStatus();
+        } catch (e) {}
+    }
+
+    async function startTikTokDirectRtmp() {
+        const streamKey = document.getElementById('ttStreamKeyInput')?.value.trim() || '';
+        const rtmpUrl = document.getElementById('ttRtmpUrlInput')?.value.trim() || '';
+        const chInput = document.getElementById('ttChannelInput')?.value.trim() || '';
+        if (!rtmpUrl || !streamKey) {
+            switchYtSubTab('yt-subtab-tiktok');
+            toast('틱톡 서버 주소와 스트림 키를 입력해 주세요.');
+            return;
+        }
+        const btn = document.getElementById('btnStartTtRtmp');
+        try {
+            if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
+            await captureAndSendCompositeFrame();
+            const dim = getRtmpOutputDimensions();
+            const res = await fetch('/api/tiktok/rtmp/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    title: document.getElementById('simulcastUnifiedTitleInput')?.value.trim() || '',
+                    rtmp_url: rtmpUrl,
+                    stream_key: streamKey,
+                    channel_input: chInput,
+                    width: dim.w,
+                    height: dim.h,
+                    fps: 30,
+                    video_bitrate_kbps: parseInt(document.getElementById('ttVideoBitrateInput')?.value || '4000', 10) || 4000,
+                    audio_bitrate_kbps: parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128,
+                    keyframe_interval_sec: parseInt(document.getElementById('ttKeyframeIntervalInput')?.value || '1', 10) || 1
+                })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                isTikTokRtmpActive = true;
+                runYouTubeCompositeCanvasLoop(true);
+                toast('🟡 틱톡 송출 신호를 전송하고 있습니다.');
+                await syncYouTubeDirectStatus();
+            } else {
+                toast(data.message || '틱톡 송출 시작 실패');
+            }
+        } catch (e) {
+            toast('틱톡 송출 통신 오류: ' + e.message);
+        } finally {
+            if (btn) { btn.innerText = '🎵 틱톡 단독'; btn.disabled = false; }
+        }
+    }
+
+    async function stopTikTokDirectRtmp() {
+        try {
+            isTikTokRtmpActive = false;
+            const res = await fetch('/api/tiktok/rtmp/stop', { method: 'POST' });
+            const data = await res.json();
+            if (data && data.broadcast_ended) {
+                applyBroadcastEndStudioReset(data);
+                toast('⏹️ 방송이 종료되어 기록에 저장되었습니다.');
+            } else {
+                toast('⏹️ 틱톡 송출이 종료되었습니다.');
+            }
+            await syncYouTubeDirectStatus();
+        } catch (e) {}
+    }
+
+    async function saveInstagramDirectConfig() {
+        try {
+            await fetch('/api/instagram/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    channel_input: document.getElementById('igChannelInput')?.value.trim() || '',
+                    rtmp_url: document.getElementById('igRtmpUrlInput')?.value.trim() || 'rtmps://live-upload.instagram.com:443/rtmp/',
+                    stream_key: document.getElementById('igStreamKeyInput')?.value.trim() || '',
+                    video_bitrate_kbps: parseInt(document.getElementById('igVideoBitrateInput')?.value || '2500', 10) || 2500,
+                    audio_bitrate_kbps: parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128,
+                    keyframe_interval_sec: parseInt(document.getElementById('igKeyframeIntervalInput')?.value || '2', 10) || 2,
+                    audio_gain_pct: parseInt(document.getElementById('ytAudioGainSlider')?.value || '240', 10) || 240
+                })
+            });
+        } catch (e) {}
+    }
+
+    async function connectInstagramDirectChat() {
+        const chInput = document.getElementById('igChannelInput')?.value.trim() || '';
+        if (!chInput) {
+            toast('인스타그램 아이디(@핸들) 또는 라이브 URL을 입력해 주세요.');
+            return;
+        }
+        const btn = document.getElementById('btnIgChatConnect');
+        try {
+            if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
+            const res = await fetch('/api/instagram/chat/connect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ channel_input: chInput })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                toast('📸 인스타그램 실시간 채팅 연결이 시작되었습니다.');
+                await syncYouTubeDirectStatus();
+            } else {
+                toast(data.message || '인스타그램 채팅 연결 실패');
+            }
+        } catch (e) {
+            toast('인스타그램 채팅 연결 오류: ' + e.message);
+        } finally {
+            if (btn) { btn.innerText = '💬 채팅 연결'; btn.disabled = false; }
+        }
+    }
+
+    async function disconnectInstagramDirectChat() {
+        try {
+            await fetch('/api/instagram/chat/disconnect', { method: 'POST' });
+            toast('인스타그램 채팅 연결이 해제되었습니다.');
+            await syncYouTubeDirectStatus();
+        } catch (e) {}
+    }
+
+    async function startInstagramDirectRtmp() {
+        const streamKey = document.getElementById('igStreamKeyInput')?.value.trim() || '';
+        const rtmpUrl = document.getElementById('igRtmpUrlInput')?.value.trim() || 'rtmps://live-upload.instagram.com:443/rtmp/';
+        const chInput = document.getElementById('igChannelInput')?.value.trim() || '';
+        if (!streamKey) {
+            switchYtSubTab('yt-subtab-instagram');
+            toast('인스타그램 스트림 키를 입력해 주세요.');
+            document.getElementById('igStreamKeyInput')?.focus();
+            return;
+        }
+        const btn = document.getElementById('btnStartIgRtmp');
+        try {
+            if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
+            await captureAndSendCompositeFrame();
+            const dim = getRtmpOutputDimensions();
+            const res = await fetch('/api/instagram/rtmp/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    title: document.getElementById('simulcastUnifiedTitleInput')?.value.trim() || '',
+                    rtmp_url: rtmpUrl,
+                    stream_key: streamKey,
+                    channel_input: chInput,
+                    width: dim.w,
+                    height: dim.h,
+                    fps: 30,
+                    video_bitrate_kbps: parseInt(document.getElementById('igVideoBitrateInput')?.value || '2500', 10) || 2500,
+                    audio_bitrate_kbps: parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128,
+                    keyframe_interval_sec: parseInt(document.getElementById('igKeyframeIntervalInput')?.value || '2', 10) || 2
+                })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                isInstagramRtmpActive = true;
+                runYouTubeCompositeCanvasLoop(true);
+                toast('🟡 인스타그램 송출 신호를 전송하고 있습니다.');
+                await syncYouTubeDirectStatus();
+            } else {
+                toast(data.message || '인스타그램 송출 시작 실패');
+            }
+        } catch (e) {
+            toast('인스타그램 송출 통신 오류: ' + e.message);
+        } finally {
+            if (btn) { btn.innerText = '📸 인스타 단독'; btn.disabled = false; }
+        }
+    }
+
+    async function stopInstagramDirectRtmp() {
+        try {
+            isInstagramRtmpActive = false;
+            const res = await fetch('/api/instagram/rtmp/stop', { method: 'POST' });
+            const data = await res.json();
+            if (data && data.broadcast_ended) {
+                applyBroadcastEndStudioReset(data);
+                toast('⏹️ 방송이 종료되어 기록에 저장되었습니다.');
+            } else {
+                toast('⏹️ 인스타그램 송출이 종료되었습니다.');
+            }
+            await syncYouTubeDirectStatus();
+        } catch (e) {}
+    }
+
+    async function startSimulcastDirectRtmp() {
+        const ytStreamKey = document.getElementById('ytStreamKeyInput')?.value.trim() || '';
+        const ttStreamKey = document.getElementById('ttStreamKeyInput')?.value.trim() || '';
+        const igStreamKey = document.getElementById('igStreamKeyInput')?.value.trim() || '';
+        if (!ytStreamKey && !ttStreamKey && !igStreamKey) {
+            toast('유튜브, 틱톡 또는 인스타그램 스트림 키를 최소 1개 이상 입력해 주세요.');
+            return;
+        }
+        const btn = document.getElementById('btnStartSimulcastRtmp');
+        try {
+            if (btn) { btn.innerText = '⏳ 동시 송출 연결 중...'; btn.disabled = true; }
+            await captureAndSendCompositeFrame();
+            const dim = getRtmpOutputDimensions();
+            const audioBitrate = parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128;
+            const res = await fetch('/api/simulcast/rtmp/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    title: document.getElementById('simulcastUnifiedTitleInput')?.value.trim() || '',
+                    width: dim.w,
+                    height: dim.h,
+                    fps: 30,
+                    yt_rtmp_url: document.getElementById('ytRtmpUrlInput')?.value.trim() || 'rtmp://a.rtmp.youtube.com/live2',
+                    yt_stream_key: ytStreamKey,
+                    yt_channel_input: document.getElementById('ytChannelInput')?.value.trim() || '',
+                    yt_video_bitrate_kbps: parseInt(document.getElementById('ytVideoBitrateInput')?.value || '4500', 10) || 4500,
+                    yt_audio_bitrate_kbps: audioBitrate,
+                    yt_keyframe_interval_sec: parseInt(document.getElementById('ytKeyframeIntervalInput')?.value || '1', 10) || 1,
+                    tt_rtmp_url: document.getElementById('ttRtmpUrlInput')?.value.trim() || 'rtmp://push.tiktok.com/live',
+                    tt_stream_key: ttStreamKey,
+                    tt_channel_input: document.getElementById('ttChannelInput')?.value.trim() || '',
+                    tt_video_bitrate_kbps: parseInt(document.getElementById('ttVideoBitrateInput')?.value || '4000', 10) || 4000,
+                    tt_audio_bitrate_kbps: audioBitrate,
+                    tt_keyframe_interval_sec: parseInt(document.getElementById('ttKeyframeIntervalInput')?.value || '1', 10) || 1,
+                    ig_rtmp_url: document.getElementById('igRtmpUrlInput')?.value.trim() || 'rtmps://live-upload.instagram.com:443/rtmp/',
+                    ig_stream_key: igStreamKey,
+                    ig_channel_input: document.getElementById('igChannelInput')?.value.trim() || '',
+                    ig_video_bitrate_kbps: parseInt(document.getElementById('igVideoBitrateInput')?.value || '2500', 10) || 2500,
+                    ig_audio_bitrate_kbps: audioBitrate,
+                    ig_keyframe_interval_sec: parseInt(document.getElementById('igKeyframeIntervalInput')?.value || '2', 10) || 2
+                })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                if (data.rtmp && data.rtmp.active) isYouTubeRtmpActive = true;
+                if (data.tiktok_rtmp && data.tiktok_rtmp.active) isTikTokRtmpActive = true;
+                if (data.instagram_rtmp && data.instagram_rtmp.active) isInstagramRtmpActive = true;
+                runYouTubeCompositeCanvasLoop(true);
+                toast(`🟡 ${data.message || '동시 송출 신호를 전송하기 시작했습니다.'}`);
+                await syncYouTubeDirectStatus();
+            } else {
+                toast(data.message || '동시 송출 시작 실패');
+            }
+        } catch (e) {
+            toast('동시 송출 통신 오류: ' + e.message);
+        } finally {
+            if (btn) { btn.innerText = '🔴 유튜브 + 틱톡 + 인스타 동시 송출 시작'; btn.disabled = false; }
+        }
+    }
+
+    async function stopSimulcastDirectRtmp() {
+        const btnStop = document.getElementById('btnStopSimulcastRtmp');
+        const unifiedTitle = document.getElementById('simulcastUnifiedTitleInput')?.value.trim() || '';
+        try {
+            if (btnStop) { btnStop.disabled = true; btnStop.innerText = '⏳ 방송 종료 및 저장 중...'; }
+            isYouTubeRtmpActive = false;
+            isTikTokRtmpActive = false;
+            isInstagramRtmpActive = false;
+            const res = await fetch('/api/simulcast/rtmp/stop', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title: unifiedTitle })
+            });
+            const data = await res.json();
+            applyBroadcastEndStudioReset(data || {});
+            toast('⏹️ 방송이 종료되어 이전 기록에 저장되고 화면이 초기화되었습니다.');
+            await syncYouTubeDirectStatus();
+        } catch (e) {
+        } finally {
+            if (btnStop) {
+                btnStop.disabled = false;
+                btnStop.innerHTML = '<span>⏹️ 방송 종료 (기록 저장 후 초기화)</span>';
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 10. 실시간 캔버스 합성 루프 & 상태 텔레메트리
+    // ------------------------------------------------------------------
+    let ytUploadingFrame = false;
+    let ytLastOverlaySyncTs = 0;
+    let ytUploadingOverlay = false;
+    let ytLoopWorker = null;
+    const ytWorkerCbs = new Map();
+    let ytWorkerSeq = 0;
+
+    function ytWorkerSleep(ms) {
+        try {
+            if (!ytLoopWorker) {
+                const blob = new Blob([
+                    'self.onmessage = function(e) { setTimeout(function() { self.postMessage(e.data.id); }, e.data.ms); };'
+                ], { type: 'application/javascript' });
+                ytLoopWorker = new Worker(URL.createObjectURL(blob));
+                ytLoopWorker.onmessage = function (e) {
+                    const cb = ytWorkerCbs.get(e.data);
+                    if (cb) {
+                        ytWorkerCbs.delete(e.data);
+                        cb();
+                    }
+                };
+            }
+            return new Promise((resolve) => {
+                const id = ++ytWorkerSeq;
+                ytWorkerCbs.set(id, resolve);
+                ytLoopWorker.postMessage({ id, ms });
+            });
+        } catch (e) {
+            return new Promise((r) => setTimeout(r, ms));
+        }
+    }
+
+    function drawRoundRectPath(ctx, x, y, w, h, r) {
+        const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+        ctx.beginPath();
+        ctx.moveTo(x + radius, y);
+        ctx.lineTo(x + w - radius, y);
+        ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+        ctx.lineTo(x + w, y + h - radius);
+        ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+        ctx.lineTo(x + radius, y + h);
+        ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+        ctx.lineTo(x, y + radius);
+        ctx.quadraticCurveTo(x, y, x + radius, y);
+        ctx.closePath();
+    }
+
+    function fillAndStrokeRoundRect(ctx, x, y, w, h, r, fillStyle, strokeStyle, lineWidth = 2) {
+        drawRoundRectPath(ctx, x, y, w, h, r);
+        if (fillStyle) { ctx.fillStyle = fillStyle; ctx.fill(); }
+        if (strokeStyle) { ctx.strokeStyle = strokeStyle; ctx.lineWidth = lineWidth; ctx.stroke(); }
+    }
+
+    function wrapCanvasLines(ctx, text, maxWidth, maxLines = 2) {
+        const raw = String(text || '').trim();
+        if (!raw) return [];
+        const lines = [];
+        const paragraphs = raw.split(/\r?\n/);
+        const fitWithEllipsis = (lineStr) => {
+            const words = lineStr.trim().split(/\s+/).filter(Boolean);
+            while (words.length > 1 && ctx.measureText(words.join(' ') + '…').width > maxWidth) words.pop();
+            let candidate = words.join(' ');
+            while (candidate.length > 1 && ctx.measureText(candidate + '…').width > maxWidth) candidate = candidate.slice(0, -1).trim();
+            return candidate + '…';
+        };
+        for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
+            const words = paragraphs[pIdx].trim().split(/\s+/).filter(Boolean);
+            let current = '';
+            for (let wIdx = 0; wIdx < words.length; wIdx++) {
+                const word = words[wIdx];
+                const testLine = current ? (current + ' ' + word) : word;
+                if (ctx.measureText(testLine).width <= maxWidth) {
+                    current = testLine;
+                    continue;
+                }
+                if (current) {
+                    if (lines.length + 1 >= maxLines) {
+                        lines.push(fitWithEllipsis(current + ' ' + words.slice(wIdx).join(' ')));
+                        return lines;
+                    }
+                    lines.push(current);
+                    current = word;
+                } else {
+                    current = word;
+                }
+            }
+            if (current) {
+                lines.push(current);
+                if (lines.length >= maxLines) return lines;
+            }
+        }
+        return lines;
+    }
+
+    async function captureAndSendCompositeFrame() {
+        if (ytUploadingFrame) return;
+        ytUploadingFrame = true;
+        try {
+            const isVert = currentResW < currentResH;
+            const targetW = currentResW || (isVert ? 720 : 1280);
+            const targetH = currentResH || (isVert ? 1280 : 720);
+            const resScale = isVert ? (targetW / 720) : (targetW / 1280);
+            if (!ytCompositeCanvas) ytCompositeCanvas = document.createElement('canvas');
+            if (ytCompositeCanvas.width !== targetW || ytCompositeCanvas.height !== targetH) {
+                ytCompositeCanvas.width = targetW;
+                ytCompositeCanvas.height = targetH;
+            }
+            if (!ytOverlayOnlyCanvas) ytOverlayOnlyCanvas = document.createElement('canvas');
+            if (ytOverlayOnlyCanvas.width !== targetW || ytOverlayOnlyCanvas.height !== targetH) {
+                ytOverlayOnlyCanvas.width = targetW;
+                ytOverlayOnlyCanvas.height = targetH;
+            }
+            const mainCtx = ytCompositeCanvas.getContext('2d');
+            const ctx = ytOverlayOnlyCanvas.getContext('2d');
+            ctx.clearRect(0, 0, targetW, targetH);
+
+            const iframeEl = document.getElementById('overlayIframe');
+            const iframeWin = iframeEl ? iframeEl.contentWindow : null;
+            let iframeDoc = null;
+            try { iframeDoc = iframeEl ? iframeEl.contentDocument : null; } catch (e) {}
+            const ovData = (iframeWin && iframeWin.lastOverlayData) ? iframeWin.lastOverlayData : null;
+            const theme = document.getElementById('themeSelect')?.value || 'neon-dark';
+            const isWhiteTheme = (theme === 'modern-white');
+            const isPinkTheme = (theme === 'vivid-pink');
+
+            mainCtx.fillStyle = currentBgMode === 'chromakey' ? '#00ff00' : '#0f172a';
+            mainCtx.fillRect(0, 0, targetW, targetH);
+
+            const videoEl = document.getElementById('monitorVideo');
+            const imgEl = document.getElementById('monitorStreamImg');
+            const subVideoEl = document.getElementById('subMonitorVideo');
+            const subImgEl = document.getElementById('subMonitorStreamImg');
+            const layoutMode = camSwitcherState.layout_mode || 'single';
+
+            const drawSourceCover = (ctx2d, srcEl, dx, dy, dw, dh, mirror) => {
+                if (!srcEl) return false;
+                const sw = srcEl.videoWidth || srcEl.naturalWidth || 0;
+                const sh = srcEl.videoHeight || srcEl.naturalHeight || 0;
+                if (sw <= 0 || sh <= 0) return false;
+                ctx2d.save();
+                ctx2d.beginPath();
+                ctx2d.rect(dx, dy, dw, dh);
+                ctx2d.clip();
+                if (mirror) {
+                    ctx2d.translate(dx + dw, dy);
+                    ctx2d.scale(-1, 1);
+                    dx = 0; dy = 0;
+                }
+                const scale = Math.max(dw / sw, dh / sh);
+                const rw = sw * scale;
+                const rh = sh * scale;
+                ctx2d.drawImage(srcEl, dx + (dw - rw) / 2, dy + (dh - rh) / 2, rw, rh);
+                ctx2d.restore();
+                return true;
+            };
+
+            const getActiveMainSource = () => {
+                if (videoEl && videoEl.style.display !== 'none' && videoEl.readyState >= 2 && videoEl.videoWidth > 0) return videoEl;
+                if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) return imgEl;
+                const activeCam = Number(camSwitcherState.active_main_cam || 1);
+                const topCamId = (layoutMode === 'split_v' || layoutMode === 'split_h') ? 1 : activeCam;
+                const mvImg = document.getElementById(topCamId === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
+                if (mvImg && mvImg.complete && mvImg.naturalWidth > 0) return mvImg;
+                return null;
+            };
+            const getActiveSubSource = () => {
+                if (subVideoEl && subVideoEl.style.display !== 'none' && subVideoEl.readyState >= 2 && subVideoEl.videoWidth > 0) return subVideoEl;
+                if (subImgEl && subImgEl.complete && subImgEl.naturalWidth > 0) return subImgEl;
+                const mv2 = document.getElementById(Number(camSwitcherState.active_main_cam || 1) === 1 ? 'cam2MultiviewImg' : 'cam1MultiviewImg');
+                if (mv2 && mv2.complete && mv2.naturalWidth > 0) return mv2;
+                return null;
+            };
+
+            const mainSrc = getActiveMainSource();
+            const subSrc = getActiveSubSource();
+            if (layoutMode === 'split_v' && mainSrc && subSrc) {
+                const halfH = Math.floor(targetH / 2);
+                drawSourceCover(mainCtx, mainSrc, 0, 0, targetW, halfH, isMirrored);
+                drawSourceCover(mainCtx, subSrc, 0, halfH, targetW, targetH - halfH, false);
+                mainCtx.fillStyle = '#38bdf8';
+                mainCtx.fillRect(0, halfH - 2, targetW, 4);
+            } else if (layoutMode === 'split_h' && mainSrc && subSrc) {
+                const halfW = Math.floor(targetW / 2);
+                drawSourceCover(mainCtx, mainSrc, 0, 0, halfW, targetH, isMirrored);
+                drawSourceCover(mainCtx, subSrc, halfW, 0, targetW - halfW, targetH, false);
+                mainCtx.fillStyle = '#38bdf8';
+                mainCtx.fillRect(halfW - 2, 0, 4, targetH);
+            } else {
+                mainCtx.save();
+                if (isMirrored) {
+                    mainCtx.translate(targetW, 0);
+                    mainCtx.scale(-1, 1);
+                }
+                if (mainSrc) mainCtx.drawImage(mainSrc, 0, 0, targetW, targetH);
+                mainCtx.restore();
+                if (layoutMode === 'pip' && subSrc) {
+                    const pipW = Math.floor(targetW * 0.30);
+                    const pipH = Math.floor(targetH * 0.30);
+                    const padX = Math.floor(targetW * 0.035);
+                    const padY = Math.floor(targetH * 0.035);
+                    const pos = camSwitcherState.pip_position || 'bottom-right';
+                    let px = targetW - pipW - padX;
+                    let py = targetH - pipH - Math.floor(targetH * 0.14);
+                    if (pos === 'top-right') { px = targetW - pipW - padX; py = padY; }
+                    else if (pos === 'top-left') { px = padX; py = padY; }
+                    else if (pos === 'bottom-left') { px = padX; py = targetH - pipH - Math.floor(targetH * 0.14); }
+                    drawSourceCover(mainCtx, subSrc, px, py, pipW, pipH, false);
+                    mainCtx.save();
+                    mainCtx.strokeStyle = '#38bdf8';
+                    mainCtx.lineWidth = 3;
+                    mainCtx.strokeRect(px, py, pipW, pipH);
+                    mainCtx.restore();
+                }
+            }
+
+            // 외부 이미지 오버레이
+            const showCustomImg = document.getElementById('toggleCustomImage')?.checked;
+            const customImgUrl = (document.getElementById('customImageUrlInput')?.value || currentCustomImageUrl || '').trim();
+            if (showCustomImg && customImgUrl) {
+                if (ytCustomImgSrc !== customImgUrl) {
+                    ytCustomImgSrc = customImgUrl;
+                    ytCustomImgCache = new Image();
+                    ytCustomImgCache.crossOrigin = 'anonymous';
+                    ytCustomImgCache.src = customImgUrl;
+                }
+                if (ytCustomImgCache && ytCustomImgCache.complete && ytCustomImgCache.naturalWidth > 0) {
+                    const cPos = document.getElementById('customImagePosSelect')?.value || 'top-right';
+                    const cWidth = parseInt(document.getElementById('customImageWidthSlider')?.value || '250', 10) || 250;
+                    const cOpacity = (parseInt(document.getElementById('customImageOpacitySlider')?.value || '100', 10) || 100) / 100;
+                    ctx.save();
+                    ctx.globalAlpha = cOpacity;
+                    if (cPos === 'fullscreen') {
+                        ctx.drawImage(ytCustomImgCache, 0, 0, targetW, targetH);
+                    } else {
+                        const cw = cWidth * (targetW / (currentResW || 1080));
+                        const ch = (ytCustomImgCache.naturalHeight / ytCustomImgCache.naturalWidth) * cw;
+                        let cx = targetW - cw - 28, cy = 28;
+                        if (cPos === 'top-left') { cx = 28; cy = 28; }
+                        else if (cPos === 'bottom-right') { cx = targetW - cw - 28; cy = targetH - ch - 130; }
+                        else if (cPos === 'bottom-left') { cx = 28; cy = targetH - ch - 130; }
+                        else if (cPos === 'center') { cx = (targetW - cw) / 2; cy = (targetH - ch) / 2; }
+                        ctx.drawImage(ytCustomImgCache, cx, cy, cw, ch);
+                    }
+                    ctx.restore();
+                }
+            }
+
+            // 상단 자막 배너
+            const showTicker = document.getElementById('toggleTicker')?.checked !== false;
+            if (showTicker) {
+                const tScaleRaw = parseInt(document.getElementById('tickerScaleSlider')?.value || '120', 10) || 120;
+                const tScale = Math.max(0.8, Math.min(1.8, tScaleRaw / 100)) * resScale;
+                const iframeTickerMsg = iframeDoc ? (iframeDoc.getElementById('tickerMessage')?.innerText || '').trim() : '';
+                const studioTickerMsg = (document.getElementById('tickerInput')?.value || '').trim();
+                const activeTickerText = studioTickerMsg || iframeTickerMsg || '';
+                if (activeTickerText) {
+                    const tkMarginX = Math.round((isVert ? 24 : 30) * resScale);
+                    const tkW = targetW - tkMarginX * 2;
+                    const tkH = Math.round((isVert ? 80 : 68) * tScale);
+                    const tkX = tkMarginX;
+                    const tkY = Math.round((isVert ? 24 : 20) * resScale);
+                    const tkBg = isWhiteTheme ? 'rgba(255, 255, 255, 0.95)' : 'rgba(15, 23, 42, 0.94)';
+                    const tkBorder = isPinkTheme ? 'rgba(236, 72, 153, 0.65)' : 'rgba(56, 189, 248, 0.85)';
+                    fillAndStrokeRoundRect(ctx, tkX, tkY, tkW, tkH, Math.round(18 * resScale), tkBg, tkBorder, 2);
+                    ctx.fillStyle = isWhiteTheme ? '#0f172a' : '#f8fafc';
+                    ctx.font = `800 ${Math.round((isVert ? 21 : 19) * tScale)}px Pretendard, sans-serif`;
+                    ctx.textBaseline = 'middle';
+                    const lines = wrapCanvasLines(ctx, activeTickerText, tkW - 40, 2);
+                    if (lines.length === 1) ctx.fillText(lines[0], tkX + 20, tkY + tkH / 2);
+                    else if (lines.length >= 2) {
+                        ctx.fillText(lines[0], tkX + 20, tkY + tkH / 2 - 12 * tScale);
+                        ctx.fillText(lines[1], tkX + 20, tkY + tkH / 2 + 12 * tScale);
+                    }
+                    ctx.textBaseline = 'alphabetic';
+                }
+            }
+
+            // 브랜드 로고
+            const showLogo = document.getElementById('toggleLogoShow')?.checked;
+            const logoText = document.getElementById('logoTextInput')?.value.trim() || '라이브 커머스';
+            if (showLogo) {
+                const logoPos = document.getElementById('logoPosSelect')?.value || 'top-right';
+                const logoWidthVal = parseInt(document.getElementById('logoWidthSlider')?.value || '200', 10) || 200;
+                const offX = parseInt(document.getElementById('logoOffsetXSlider')?.value || '35', 10) || 35;
+                const offY = parseInt(document.getElementById('logoOffsetYSlider')?.value || '30', 10) || 30;
+                const logoOpacity = (parseInt(document.getElementById('logoOpacitySlider')?.value || '100', 10) || 100) / 100;
+                ctx.save();
+                ctx.globalAlpha = logoOpacity;
+                if (currentLogoUrl) {
+                    if (ytLogoImgSrc !== currentLogoUrl) {
+                        ytLogoImgSrc = currentLogoUrl;
+                        ytLogoImgCache = new Image();
+                        ytLogoImgCache.crossOrigin = 'anonymous';
+                        ytLogoImgCache.src = currentLogoUrl;
+                    }
+                    if (ytLogoImgCache && ytLogoImgCache.complete && ytLogoImgCache.naturalWidth > 0) {
+                        const lw = logoWidthVal;
+                        const lh = (ytLogoImgCache.naturalHeight / ytLogoImgCache.naturalWidth) * lw;
+                        let lx = targetW - lw - offX, ly = offY;
+                        if (logoPos === 'top-left') { lx = offX; ly = offY; }
+                        else if (logoPos === 'top-center') { lx = (targetW - lw) / 2; ly = offY; }
+                        else if (logoPos === 'bottom-right') { lx = targetW - lw - offX; ly = targetH - lh - (offY + 65); }
+                        else if (logoPos === 'bottom-left') { lx = offX; ly = targetH - lh - (offY + 65); }
+                        else if (logoPos === 'center') { lx = (targetW - lw) / 2; ly = (targetH - lh) / 2; }
+                        ctx.drawImage(ytLogoImgCache, lx, ly, lw, lh);
+                    }
+                } else if (logoText) {
+                    const lw = Math.max(170, logoWidthVal), lh = 46;
+                    let lx = targetW - lw - offX, ly = offY;
+                    if (logoPos === 'top-left') { lx = offX; ly = offY; }
+                    else if (logoPos === 'top-center') { lx = (targetW - lw) / 2; ly = offY; }
+                    else if (logoPos === 'bottom-right') { lx = targetW - lw - offX; ly = targetH - lh - (offY + 65); }
+                    else if (logoPos === 'bottom-left') { lx = offX; ly = targetH - lh - (offY + 65); }
+                    else if (logoPos === 'center') { lx = (targetW - lw) / 2; ly = (targetH - lh) / 2; }
+                    fillAndStrokeRoundRect(ctx, lx, ly, lw, lh, 23, 'rgba(15, 23, 42, 0.92)', '#ec4899', 2);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.font = '900 18px Pretendard, sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(logoText, lx + lw / 2, ly + lh / 2 + 1);
+                    ctx.textAlign = 'left';
+                    ctx.textBaseline = 'alphabetic';
+                }
+                ctx.restore();
+            }
+
+            if (currentBurninTimecodeState) {
+                const nowDt = new Date();
+                const tcStr = `⏱️ ${String(nowDt.getHours()).padStart(2, '0')}:${String(nowDt.getMinutes()).padStart(2, '0')}:${String(nowDt.getSeconds()).padStart(2, '0')}.${String(nowDt.getMilliseconds()).padStart(3, '0')}`;
+                const tcW = 260, tcH = 40;
+                const tcX = Math.max(16, targetW - tcW - 20);
+                const tcY = Math.max(16, targetH - tcH - 20);
+                ctx.save();
+                fillAndStrokeRoundRect(ctx, tcX, tcY, tcW, tcH, 10, 'rgba(10, 15, 30, 0.90)', '#38bdf8', 2);
+                ctx.fillStyle = '#fde047';
+                ctx.font = '800 20px monospace';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(tcStr, tcX + 14, tcY + tcH / 2 + 1);
+                ctx.restore();
+            }
+
+            mainCtx.drawImage(ytOverlayOnlyCanvas, 0, 0);
+
+            const hasLocalBrowserVideo = Boolean(
+                (webcamStream && webcamStream.active)
+                || (screenStream && screenStream.active)
+                || (videoEl && videoEl.style.display !== 'none' && videoEl.readyState >= 2 && videoEl.videoWidth > 0)
+            );
+
+            const nowMs = Date.now();
+            if (!ytUploadingOverlay && (nowMs - ytLastOverlaySyncTs >= 700)) {
+                ytUploadingOverlay = true;
+                ytLastOverlaySyncTs = nowMs;
+                ytOverlayOnlyCanvas.toBlob((ovBlob) => {
+                    if (!ovBlob) { ytUploadingOverlay = false; return; }
+                    fetch('/api/youtube/rtmp/overlay', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'image/png' },
+                        body: ovBlob
+                    }).catch(() => {}).finally(() => { ytUploadingOverlay = false; });
+                }, 'image/png');
+            }
+
+            if (hasLocalBrowserVideo) {
+                const blob = await new Promise((resolve) => ytCompositeCanvas.toBlob(resolve, 'image/jpeg', 0.84));
+                if (blob) {
+                    await fetch('/api/youtube/rtmp/frame', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'image/jpeg' },
+                        body: blob
+                    });
+                }
+            }
+        } catch (e) {
+        } finally {
+            ytUploadingFrame = false;
+        }
+    }
+
+    async function runYouTubeCompositeCanvasLoop(userTriggered = false) {
+        if (isSubWindowRole() && !userTriggered) return;
+        if (ytCompositeLoopRunning) return;
+        ytCompositeLoopRunning = true;
+        while (isYouTubeRtmpActive || isTikTokRtmpActive || isInstagramRtmpActive) {
+            const t0 = Date.now();
+            await captureAndSendCompositeFrame();
+            const videoEl = document.getElementById('monitorVideo');
+            const hasLocalBrowserVideo = Boolean(
+                (webcamStream && webcamStream.active)
+                || (screenStream && screenStream.active)
+                || (videoEl && videoEl.style.display !== 'none' && videoEl.readyState >= 2 && videoEl.videoWidth > 0)
+            );
+            const elapsed = Date.now() - t0;
+            const targetSleep = hasLocalBrowserVideo ? Math.max(8, 33 - elapsed) : Math.max(150, 450 - elapsed);
+            await ytWorkerSleep(targetSleep);
+        }
+        ytCompositeLoopRunning = false;
+    }
+
+    let ytConfigInitialized = false;
+    let ttConfigInitialized = false;
+    let igConfigInitialized = false;
+    const ytTelemetryState = {
+        active: false,
+        currentFps: 0.0,
+        targetFps: 30,
+        framesSent: 0,
+        elapsedSeconds: 0,
+        audioActive: false,
+        audioSource: 'none',
+        targetLevelPct: 0.0,
+        targetPeakPct: 0.0,
+        displayLevelPct: 0.0,
+        displayPeakPct: 0.0,
+        localPcLevelPct: 0.0,
+        localPcPeakPct: 0.0,
+        lastLocalPcTs: 0,
+        audioDb: -60.0,
+        audioBars: [0, 0, 0, 0, 0, 0, 0, 0]
+    };
+
+    function initStudioTelemetryMeters() {
+        const mainTrack = document.getElementById('ytTelVuTrack');
+        if (mainTrack && mainTrack.children.length === 0) {
+            for (let i = 0; i < 24; i++) {
+                const seg = document.createElement('span');
+                seg.className = 'yt-vu-seg';
+                mainTrack.appendChild(seg);
+            }
+        }
+        const cardTrack = document.getElementById('ytCardVuTrack');
+        if (cardTrack && cardTrack.children.length === 0) {
+            for (let i = 0; i < 18; i++) {
+                const seg = document.createElement('span');
+                seg.className = 'yt-vu-seg';
+                cardTrack.appendChild(seg);
+            }
+        }
+        requestAnimationFrame(animateStudioTelemetryLoop);
+    }
+
+    function updateVuTrackDom(trackEl, levelPct, peakPct) {
+        if (!trackEl) return;
+        const segs = trackEl.children;
+        const total = segs.length;
+        if (!total) return;
+        const activeCount = Math.round((Math.max(0, Math.min(100, levelPct)) / 100) * total);
+        const peakIdx = peakPct >= 3 ? Math.min(total - 1, Math.max(0, Math.round((peakPct / 100) * total) - 1)) : -1;
+        const greenLimit = Math.floor(total * 0.66);
+        const yellowLimit = Math.floor(total * 0.86);
+        for (let i = 0; i < total; i++) {
+            const seg = segs[i];
+            let cls = 'yt-vu-seg';
+            if (i < activeCount) {
+                if (i >= yellowLimit) cls += ' on-red';
+                else if (i >= greenLimit) cls += ' on-yellow';
+                else cls += ' on-green';
+            } else if (i === peakIdx && peakIdx >= activeCount) {
+                cls += ' peak-hold';
+            }
+            if (seg.className !== cls) seg.className = cls;
+        }
+    }
+
+    function animateStudioTelemetryLoop() {
+        const nowMs = performance.now();
+        const pcFresh = studioPcMicActive && (nowMs - ytTelemetryState.lastLocalPcTs < 280);
+        const effTargetLvl = pcFresh ? Math.max(ytTelemetryState.targetLevelPct, ytTelemetryState.localPcLevelPct) : ytTelemetryState.targetLevelPct;
+        const effTargetPeak = pcFresh ? Math.max(ytTelemetryState.targetPeakPct, ytTelemetryState.localPcPeakPct) : ytTelemetryState.targetPeakPct;
+
+        if (effTargetLvl > ytTelemetryState.displayLevelPct) ytTelemetryState.displayLevelPct += (effTargetLvl - ytTelemetryState.displayLevelPct) * 0.42;
+        else ytTelemetryState.displayLevelPct += (effTargetLvl - ytTelemetryState.displayLevelPct) * 0.14;
+        if (ytTelemetryState.displayLevelPct < 0.4) ytTelemetryState.displayLevelPct = 0;
+
+        if (effTargetPeak >= ytTelemetryState.displayPeakPct) ytTelemetryState.displayPeakPct = effTargetPeak;
+        else ytTelemetryState.displayPeakPct = Math.max(ytTelemetryState.displayLevelPct, ytTelemetryState.displayPeakPct - 0.55);
+        if (ytTelemetryState.displayPeakPct < 0.5) ytTelemetryState.displayPeakPct = 0;
+
+        const dispLvl = ytTelemetryState.displayLevelPct;
+        const dispPeak = ytTelemetryState.displayPeakPct;
+        updateVuTrackDom(document.getElementById('ytTelVuTrack'), dispLvl, dispPeak);
+        updateVuTrackDom(document.getElementById('ytCardVuTrack'), dispLvl, dispPeak);
+
+        const eqWrap = document.getElementById('ytTelEqBars');
+        if (eqWrap) {
+            const bars = eqWrap.children;
+            const phase = nowMs * 0.015;
+            for (let i = 0; i < bars.length; i++) {
+                let hPct = 18;
+                if (dispLvl > 1.0) {
+                    const wave = Math.sin(phase + i * 1.35) * 0.28 + 0.78;
+                    hPct = Math.max(18, Math.min(100, Math.round(dispLvl * wave)));
+                }
+                bars[i].style.height = hPct + '%';
+                bars[i].style.backgroundColor = hPct >= 85 ? '#ef4444' : (hPct >= 66 ? '#f59e0b' : '#10b981');
+            }
+        }
+
+        const effDb = dispLvl <= 0.5 ? -60.0 : Math.max(-60.0, Math.min(0.0, -55.0 + (dispLvl / 100.0) * 55.0));
+        const dbStr = `${effDb.toFixed(1)} dB (${Math.round(dispLvl)}%)`;
+        const dbColor = dispLvl >= 85 ? '#dc2626' : (dispLvl >= 65 ? '#d97706' : (dispLvl > 1 ? '#059669' : '#64748b'));
+        const telDbEl = document.getElementById('ytTelDbValue');
+        if (telDbEl) { telDbEl.innerText = dbStr; telDbEl.style.color = dbColor; }
+        const cardDbEl = document.getElementById('ytCardDbText');
+        if (cardDbEl) { cardDbEl.innerText = dbStr; cardDbEl.style.color = dbColor; }
+
+        requestAnimationFrame(animateStudioTelemetryLoop);
+    }
+
+    let ytStatusSyncInFlight = false;
+    async function syncYouTubeDirectStatus() {
+        if (ytStatusSyncInFlight) return;
+        ytStatusSyncInFlight = true;
+        try {
+            const res = await fetch('/api/youtube/status');
+            if (!res.ok) return;
+            const data = await res.json();
+            const chat = data.chat || {};
+            const rtmp = data.rtmp || {};
+            const ttChat = data.tiktok_chat || {};
+            const ttRtmp = data.tiktok_rtmp || {};
+            const igChat = data.instagram_chat || {};
+            const igRtmp = data.instagram_rtmp || {};
+            const anyRtmpActive = !!(rtmp.active || ttRtmp.active || igRtmp.active);
+            const primaryRtmp = rtmp.active ? rtmp : (ttRtmp.active ? ttRtmp : (igRtmp.active ? igRtmp : rtmp));
+
+            ytTelemetryState.active = anyRtmpActive;
+            ytTelemetryState.currentFps = Number(primaryRtmp.current_fps !== undefined ? primaryRtmp.current_fps : (anyRtmpActive ? primaryRtmp.fps : 0)) || 0;
+            ytTelemetryState.targetFps = Number(primaryRtmp.fps || 30);
+            ytTelemetryState.framesSent = Number(primaryRtmp.frames_sent || 0);
+            ytTelemetryState.elapsedSeconds = Number(primaryRtmp.elapsed_seconds || 0);
+            ytTelemetryState.audioActive = !!(primaryRtmp.audio_active || rtmp.audio_active || studioPcMicActive);
+            ytTelemetryState.audioSource = studioPcMicActive
+                ? (primaryRtmp.audio_source === 'mobile' || primaryRtmp.audio_source === 'both' ? 'both' : 'pc')
+                : (primaryRtmp.audio_source || rtmp.audio_source || 'none');
+            ytTelemetryState.targetLevelPct = Number(primaryRtmp.audio_level_pct || rtmp.audio_level_pct || 0);
+            ytTelemetryState.targetPeakPct = Number(primaryRtmp.audio_peak_pct || rtmp.audio_peak_pct || 0);
+            ytTelemetryState.audioDb = Number(primaryRtmp.audio_db !== undefined ? primaryRtmp.audio_db : -60.0);
+            if (Array.isArray(primaryRtmp.audio_bars)) ytTelemetryState.audioBars = primaryRtmp.audio_bars;
+
+            const fpsStr = `${ytTelemetryState.currentFps.toFixed(1)} FPS`;
+            const framesFormatted = ytTelemetryState.framesSent.toLocaleString();
+
+            const updateTelPill = (pillId, dotId, txtId, active, liveTxt, idleTxt, dotCol) => {
+                const pill = document.getElementById(pillId);
+                const dot = document.getElementById(dotId);
+                const txt = document.getElementById(txtId);
+                if (pill) pill.classList.toggle('live', !!active);
+                if (dot) dot.style.background = active ? dotCol : '#94a3b8';
+                if (txt) txt.innerText = active ? liveTxt : idleTxt;
+            };
+            updateTelPill('ytTelStatePill', 'ytTelStateDot', 'ytTelStateText', rtmp.active, '🔴 유튜브 송출 중', '유튜브 대기', '#ef4444');
+            updateTelPill('ttTelStatePill', 'ttTelStateDot', 'ttTelStateText', ttRtmp.active, '🎵 틱톡 송출 중', '틱톡 대기', '#0284c7');
+            updateTelPill('igTelStatePill', 'igTelStateDot', 'igTelStateText', igRtmp.active, '📸 인스타 송출 중', '인스타 대기', '#ec4899');
+
+            const fpsValEl = document.getElementById('ytTelFpsValue');
+            const framesValEl = document.getElementById('ytTelFramesValue');
+            const elapsedWrap = document.getElementById('ytTelElapsedWrap');
+            const elapsedValEl = document.getElementById('ytTelElapsedValue');
+            const cardFrameBadge = document.getElementById('ytCardFrameBadge');
+
+            if (anyRtmpActive) {
+                if (fpsValEl) {
+                    fpsValEl.innerText = fpsStr;
+                    fpsValEl.style.color = ytTelemetryState.currentFps >= 24 ? '#059669' : '#d97706';
+                }
+                if (elapsedWrap) elapsedWrap.style.display = 'inline-flex';
+                const mm = String(Math.floor(ytTelemetryState.elapsedSeconds / 60)).padStart(2, '0');
+                const ss = String(ytTelemetryState.elapsedSeconds % 60).padStart(2, '0');
+                if (elapsedValEl) elapsedValEl.innerText = `${mm}:${ss}`;
+            } else {
+                if (fpsValEl) { fpsValEl.innerText = '0.0 FPS'; fpsValEl.style.color = '#64748b'; }
+                if (elapsedWrap) elapsedWrap.style.display = 'none';
+            }
+            if (framesValEl) framesValEl.innerText = `${framesFormatted} 프레임`;
+            if (cardFrameBadge) {
+                cardFrameBadge.innerText = `🎞️ ${fpsStr} · ${framesFormatted} 프레임`;
+                cardFrameBadge.style.color = anyRtmpActive ? '#059669' : '#475569';
+            }
+
+            const micBadgeEl = document.getElementById('ytTelMicSourceBadge');
+            if (micBadgeEl) {
+                if (ytTelemetryState.audioSource === 'both') {
+                    micBadgeEl.innerText = '📱+🎙️ 듀얼 마이크';
+                    micBadgeEl.style.color = '#047857';
+                } else if (ytTelemetryState.audioSource === 'pc') {
+                    micBadgeEl.innerText = '🎙️ PC 마이크';
+                    micBadgeEl.style.color = '#047857';
+                } else if (ytTelemetryState.audioSource === 'mobile' || rtmp.audio_active) {
+                    micBadgeEl.innerText = '📱 폰 마이크';
+                    micBadgeEl.style.color = '#047857';
+                } else {
+                    micBadgeEl.innerText = '🔇 마이크 대기';
+                    micBadgeEl.style.color = '#64748b';
+                }
+            }
+
+            const telPayload = {
+                type: 'YT_TELEMETRY_UPDATE',
+                rtmp: {
+                    active: ytTelemetryState.active,
+                    current_fps: ytTelemetryState.currentFps,
+                    fps: ytTelemetryState.targetFps,
+                    frames_sent: ytTelemetryState.framesSent,
+                    elapsed_seconds: ytTelemetryState.elapsedSeconds,
+                    audio_active: ytTelemetryState.audioActive,
+                    audio_source: ytTelemetryState.audioSource,
+                    audio_level_pct: Math.max(ytTelemetryState.targetLevelPct, studioPcMicActive ? ytTelemetryState.localPcLevelPct : 0),
+                    audio_peak_pct: Math.max(ytTelemetryState.targetPeakPct, studioPcMicActive ? ytTelemetryState.localPcPeakPct : 0),
+                    audio_db: ytTelemetryState.audioDb,
+                    audio_bars: ytTelemetryState.audioBars
+                }
+            };
+            syncChannel.postMessage(telPayload);
+            const ovIframe = document.getElementById('overlayIframe');
+            if (ovIframe && ovIframe.contentWindow) {
+                try { ovIframe.contentWindow.postMessage(telPayload, '*'); } catch (e) {}
+            }
+
+            if (!ytConfigInitialized) {
+                ytConfigInitialized = true;
+                const chInp = document.getElementById('ytChannelInput');
+                const rtmpInp = document.getElementById('ytRtmpUrlInput');
+                const keyInp = document.getElementById('ytStreamKeyInput');
+                const vBitInp = document.getElementById('ytVideoBitrateInput');
+                const aBitInp = document.getElementById('ytAudioBitrateInput');
+                const kfInp = document.getElementById('ytKeyframeIntervalInput');
+                if (chInp && !chInp.value && chat.channel_input) chInp.value = chat.channel_input;
+                if (rtmpInp && rtmp.rtmp_url) rtmpInp.value = rtmp.rtmp_url;
+                if (keyInp && !keyInp.value && rtmp.stream_key) keyInp.value = rtmp.stream_key;
+                if (vBitInp && rtmp.video_bitrate_kbps) vBitInp.value = rtmp.video_bitrate_kbps;
+                if (aBitInp && rtmp.audio_bitrate_kbps) aBitInp.value = String(rtmp.audio_bitrate_kbps);
+                if (kfInp && rtmp.keyframe_interval_sec) kfInp.value = String(rtmp.keyframe_interval_sec);
+                if (rtmp.audio_gain_pct) onYouTubeAudioGainInput(rtmp.audio_gain_pct);
+            }
+            if (!ttConfigInitialized) {
+                ttConfigInitialized = true;
+                const ttChInp = document.getElementById('ttChannelInput');
+                const ttRtmpInp = document.getElementById('ttRtmpUrlInput');
+                const ttKeyInp = document.getElementById('ttStreamKeyInput');
+                const ttVBitInp = document.getElementById('ttVideoBitrateInput');
+                const ttKfInp = document.getElementById('ttKeyframeIntervalInput');
+                if (ttChInp && !ttChInp.value && ttChat.channel_input) ttChInp.value = ttChat.channel_input;
+                if (ttRtmpInp && !ttRtmpInp.value && ttRtmp.rtmp_url) ttRtmpInp.value = ttRtmp.rtmp_url;
+                if (ttKeyInp && !ttKeyInp.value && ttRtmp.stream_key) ttKeyInp.value = ttRtmp.stream_key;
+                if (ttVBitInp && ttRtmp.video_bitrate_kbps) ttVBitInp.value = ttRtmp.video_bitrate_kbps;
+                if (ttKfInp && ttRtmp.keyframe_interval_sec) ttKfInp.value = String(ttRtmp.keyframe_interval_sec);
+            }
+            if (!igConfigInitialized) {
+                igConfigInitialized = true;
+                const igChInp = document.getElementById('igChannelInput');
+                const igRtmpInp = document.getElementById('igRtmpUrlInput');
+                const igKeyInp = document.getElementById('igStreamKeyInput');
+                const igVBitInp = document.getElementById('igVideoBitrateInput');
+                const igKfInp = document.getElementById('igKeyframeIntervalInput');
+                if (igChInp && !igChInp.value && igChat.channel_input) igChInp.value = igChat.channel_input;
+                if (igRtmpInp && igRtmp.rtmp_url) igRtmpInp.value = igRtmp.rtmp_url;
+                if (igKeyInp && !igKeyInp.value && igRtmp.stream_key) igKeyInp.value = igRtmp.stream_key;
+                if (igVBitInp && igRtmp.video_bitrate_kbps) igVBitInp.value = igRtmp.video_bitrate_kbps;
+                if (igKfInp && igRtmp.keyframe_interval_sec) igKfInp.value = String(igRtmp.keyframe_interval_sec);
+            }
+
+            const bufHealthEl = document.getElementById('ytAudioBufferHealthText');
+            if (bufHealthEl) {
+                const bufMs = Math.round(Number(rtmp.audio_buffer_ms || 0));
+                const gPct = Number(rtmp.audio_gain_pct || 240);
+                bufHealthEl.innerText = (rtmp.audio_active || studioPcMicActive)
+                    ? `✅ 48kHz 원음 유지 버퍼(${bufMs}ms) · 음량 보정 ${gPct}%`
+                    : '선명한 한국어 발음 보정 필터 적용 중';
+            }
+
+            const updateChatUi = (cObj, btnConnId, btnDiscId, stId, cntId, idleMsg) => {
+                const btnConn = document.getElementById(btnConnId);
+                const btnDisc = document.getElementById(btnDiscId);
+                const stEl = document.getElementById(stId);
+                const cntEl = document.getElementById(cntId);
+                if (cObj.active) {
+                    if (btnConn) btnConn.innerText = '🔄 재연결';
+                    if (btnDisc) btnDisc.style.display = 'inline-flex';
+                    if (stEl) { stEl.innerText = cObj.status_text || '🟢 실시간 채팅 수신 중'; stEl.style.color = '#059669'; }
+                    if (cntEl) { cntEl.style.display = 'inline'; cntEl.innerText = `수신 ${cObj.collected_count || 0}건`; }
+                } else {
+                    if (btnConn) btnConn.innerText = '💬 채팅 연결';
+                    if (btnDisc) btnDisc.style.display = 'none';
+                    if (stEl) { stEl.innerText = cObj.last_error ? `⚠️ ${cObj.last_error}` : idleMsg; stEl.style.color = '#64748b'; }
+                    if (cntEl) cntEl.style.display = 'none';
+                }
+            };
+            updateChatUi(chat, 'btnYtChatConnect', 'btnYtChatDisconnect', 'ytChatStatusText', 'ytChatCountBadge', '채널 주소를 입력하면 실시간 채팅이 자동 연동됩니다.');
+            updateChatUi(ttChat, 'btnTtChatConnect', 'btnTtChatDisconnect', 'ttChatStatusText', 'ttChatCountBadge', '틱톡 아이디를 입력하면 실시간 채팅·시청자가 연동됩니다.');
+            updateChatUi(igChat, 'btnIgChatConnect', 'btnIgChatDisconnect', 'igChatStatusText', 'igChatCountBadge', '인스타그램 아이디를 입력하면 실시간 채팅·시청자가 연동됩니다.');
+
+            const audioStatusEl = document.getElementById('ytAudioInputStatusText');
+            if (audioStatusEl) {
+                if (studioPcMicActive) {
+                    audioStatusEl.innerText = '🟢 음성 송출 중: PC 마이크 + 스마트폰 마이크';
+                    audioStatusEl.style.color = '#047857';
+                } else if (rtmp.audio_active) {
+                    audioStatusEl.innerText = '🟢 음성 송출 중: 스마트폰 카메라 마이크 수신 중';
+                    audioStatusEl.style.color = '#047857';
+                } else {
+                    audioStatusEl.innerText = '🎤 음성 송출: 스마트폰 마이크 자동 연동 대기';
+                    audioStatusEl.style.color = '#0369a1';
+                }
+            }
+
+            const stage5Yt = (data.video_diagnostics && data.video_diagnostics.stage5_youtube_server) || {};
+            const ytLiveVid = (chat && chat.video_id) || stage5Yt.video_id || '';
+            const isYtActuallyOnAir = Boolean(rtmp.is_verified_live || ytLiveVid || stage5Yt.is_live);
+            const isTtVerifiedLive = Boolean(ttRtmp.active && ttRtmp.is_verified_live);
+            const isIgVerifiedLive = Boolean(igRtmp.active && igRtmp.is_verified_live);
+
+            isYouTubeRtmpActive = !!rtmp.active;
+            isTikTokRtmpActive = !!ttRtmp.active;
+            isInstagramRtmpActive = !!igRtmp.active;
+            if (anyRtmpActive) runYouTubeCompositeCanvasLoop(false);
+
+            const rtmpBadge = document.getElementById('ytRtmpStatusBadge');
+            const ttRtmpBadge = document.getElementById('ttRtmpStatusBadge');
+            const igRtmpBadge = document.getElementById('igRtmpStatusBadge');
+            if (rtmpBadge) rtmpBadge.innerText = rtmp.active ? (isYtActuallyOnAir ? '유튜브 송출중' : '유튜브 대기중') : (rtmp.last_error ? '유튜브 오류' : '유튜브 대기');
+            if (ttRtmpBadge) ttRtmpBadge.innerText = ttRtmp.active ? (isTtVerifiedLive ? '틱톡 송출중' : '틱톡 대기중') : (ttRtmp.last_error ? '틱톡 오류' : '틱톡 대기');
+            if (igRtmpBadge) igRtmpBadge.innerText = igRtmp.active ? (isIgVerifiedLive ? '인스타 송출중' : '인스타 대기중') : (igRtmp.last_error ? '인스타 오류' : '인스타 대기');
+
+            const toggleDisplay = (id, show, disp = 'inline-flex') => {
+                const el = document.getElementById(id);
+                if (el) el.style.display = show ? disp : 'none';
+            };
+            toggleDisplay('btnStartYtRtmp', !rtmp.active);
+            toggleDisplay('btnApplyYtBitrate', !!rtmp.active);
+            toggleDisplay('btnStopYtRtmp', !!rtmp.active);
+            toggleDisplay('btnStartTtRtmp', !ttRtmp.active);
+            toggleDisplay('btnStopTtRtmp', !!ttRtmp.active);
+            toggleDisplay('btnStartIgRtmp', !igRtmp.active);
+            toggleDisplay('btnStopIgRtmp', !!igRtmp.active);
+            toggleDisplay('ytOnAirNoticeBox', !!rtmp.active, 'flex');
+
+            const mainStatusPill = document.getElementById('mainBroadcastStatusPill');
+            const activeStatusBox = document.getElementById('simulcastLiveActiveStatusBox');
+            const activeStatusText = document.getElementById('simulcastLiveActiveStatusText');
+            const hdrLiveBox = document.getElementById('headerLiveIndicatorBox');
+            const hdrLiveDot = document.getElementById('headerLiveIndicatorDot');
+            const hdrLiveTxt = document.getElementById('headerLiveIndicatorText');
+            const hdrSimLbl = document.getElementById('headerSimulcastBtnLabel');
+            const hdrNewBtn = document.getElementById('btnStartNewBroadcast');
+            const headerDot = document.getElementById('headerYtStatusDot');
+
+            const liveMm = String(Math.floor(ytTelemetryState.elapsedSeconds / 60)).padStart(2, '0');
+            const liveSs = String(ytTelemetryState.elapsedSeconds % 60).padStart(2, '0');
+            const anyVerifiedLive = Boolean((rtmp.active && isYtActuallyOnAir) || isTtVerifiedLive || isIgVerifiedLive);
+
+            toggleDisplay('btnStartSimulcastRtmp', !anyRtmpActive);
+            toggleDisplay('simulcastLiveActiveStatusBox', anyRtmpActive, 'flex');
+            toggleDisplay('btnStopSimulcastRtmp', anyRtmpActive);
+
+            if (anyRtmpActive) {
+                const stateLabel = anyVerifiedLive ? `🔴 방송중 (${liveMm}:${liveSs})` : `🟡 신호전송 (${liveMm}:${liveSs})`;
+                if (activeStatusText) activeStatusText.innerText = stateLabel;
+                if (mainStatusPill) mainStatusPill.innerText = stateLabel;
+                if (hdrLiveBox) {
+                    hdrLiveBox.style.background = anyVerifiedLive ? '#fee2e2' : '#fef3c7';
+                    hdrLiveBox.style.borderColor = anyVerifiedLive ? '#ef4444' : '#f59e0b';
+                    hdrLiveBox.style.color = anyVerifiedLive ? '#991b1b' : '#92400e';
+                }
+                if (hdrLiveDot) hdrLiveDot.style.background = anyVerifiedLive ? '#ef4444' : '#d97706';
+                if (hdrLiveTxt) hdrLiveTxt.innerText = stateLabel;
+                if (hdrSimLbl) hdrSimLbl.innerText = stateLabel;
+                if (headerDot) headerDot.style.background = anyVerifiedLive ? '#10b981' : '#f59e0b';
+                if (hdrNewBtn) hdrNewBtn.innerHTML = '<span>⏹️ 방송 종료</span>';
+            } else {
+                if (mainStatusPill) mainStatusPill.innerText = '⚪ 방송 대기';
+                if (hdrLiveBox) {
+                    hdrLiveBox.style.background = '';
+                    hdrLiveBox.style.borderColor = '';
+                    hdrLiveBox.style.color = '';
+                }
+                if (hdrLiveDot) hdrLiveDot.style.background = '#94a3b8';
+                if (hdrLiveTxt) hdrLiveTxt.innerText = '방송 대기중';
+                if (hdrSimLbl) hdrSimLbl.innerText = '▶️🎵📸 동시송출 대기';
+                if (headerDot) headerDot.style.background = '#e2e8f0';
+                if (hdrNewBtn) hdrNewBtn.innerHTML = '<span>🆕 새 방송 시작</span>';
+            }
+
+            if (data.simulcast_bridge) renderSimulcastBridgeUI(data.simulcast_bridge);
+            if (data.video_diagnostics) renderVideoDiagnosticsUI(data.video_diagnostics);
+            if (data.audio_diagnostics) renderAudioDiagnosticsUI(data.audio_diagnostics);
+        } catch (e) {
+        } finally {
+            ytStatusSyncInFlight = false;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 11. 자동 송출 브릿지 & 셀렉터 핫픽스
+    // ------------------------------------------------------------------
+    let bridgePreviewPlatform = 'instagram';
+    let bridgeDockOpen = false;
+    let bridgeTitleInitialized = false;
+    let bridgePreviewLoading = false;
+
+    function toggleSimulcastBrowserDock(forceOpen = null) {
+        const panel = document.getElementById('simulcastBrowserDockPanel');
+        const btn = document.getElementById('btnToggleBrowserDock');
+        if (!panel) return;
+        bridgeDockOpen = (forceOpen !== null) ? !!forceOpen : !bridgeDockOpen;
+        panel.style.display = bridgeDockOpen ? 'flex' : 'none';
+        if (btn) btn.innerText = bridgeDockOpen ? '🌐 내장 브라우저 독 ▴' : '🌐 내장 브라우저 독 ▾';
+        if (bridgeDockOpen) refreshBridgePreviewScreenshot();
+    }
+
+    function switchBridgePreviewPlatform(platform) {
+        bridgePreviewPlatform = (platform === 'tiktok') ? 'tiktok' : (platform === 'youtube' ? 'youtube' : 'instagram');
+        refreshBridgePreviewScreenshot();
+    }
+
+    function refreshBridgePreviewScreenshot() {
+        if (!bridgeDockOpen || bridgePreviewLoading) return;
+        const imgEl = document.getElementById('bridgeLivePreviewImg');
+        const emptyEl = document.getElementById('bridgeLivePreviewEmpty');
+        if (!imgEl) return;
+        bridgePreviewLoading = true;
+        const probe = new Image();
+        probe.onload = () => {
+            imgEl.src = probe.src;
+            imgEl.style.display = 'block';
+            if (emptyEl) emptyEl.style.display = 'none';
+            bridgePreviewLoading = false;
+        };
+        probe.onerror = () => { bridgePreviewLoading = false; };
+        probe.src = `/api/simulcast/bridge/screenshot/${bridgePreviewPlatform}?t=${Date.now()}`;
+    }
+
+    async function onBridgePreviewImageClick(ev) {
+        const imgEl = document.getElementById('bridgeLivePreviewImg');
+        if (!imgEl || imgEl.style.display === 'none') return;
+        const rect = imgEl.getBoundingClientRect();
+        if (!rect || rect.width < 10 || rect.height < 10) return;
+        const targetX = Math.round(((ev.clientX - rect.left) / rect.width) * 1280);
+        const targetY = Math.round(((ev.clientY - rect.top) / rect.height) * 820);
+        try {
+            await fetch(`/api/simulcast/bridge/action/${bridgePreviewPlatform}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'REMOTE_CLICK', x: targetX, y: targetY })
+            });
+            setTimeout(refreshBridgePreviewScreenshot, 450);
+        } catch (e) {}
+    }
+
+    async function sendBridgeRemoteText(pressEnter = true) {
+        const inp = document.getElementById('bridgeRemoteTextInput');
+        const txt = inp ? inp.value : '';
+        try {
+            await fetch(`/api/simulcast/bridge/action/${bridgePreviewPlatform}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'REMOTE_TEXT', text: txt, press_enter: Boolean(pressEnter) })
+            });
+            if (inp) inp.value = '';
+            setTimeout(refreshBridgePreviewScreenshot, 500);
+        } catch (e) {}
+    }
+
+    async function sendBridgeRemoteKey(keyName) {
+        try {
+            await fetch(`/api/simulcast/bridge/action/${bridgePreviewPlatform}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'REMOTE_KEY', key: keyName })
+            });
+            setTimeout(refreshBridgePreviewScreenshot, 400);
+        } catch (e) {}
+    }
+
+    async function closeBridgePopupTab() {
+        try {
+            await fetch(`/api/simulcast/bridge/action/${bridgePreviewPlatform}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'CLOSE_POPUP' })
+            });
+            setTimeout(refreshBridgePreviewScreenshot, 500);
+        } catch (e) {}
+    }
+
+    async function openBridgeLoginWindow(platform) {
+        toggleSimulcastBrowserDock(true);
+        switchBridgePreviewPlatform(platform);
+        try {
+            const res = await fetch(`/api/simulcast/bridge/open-login/${platform}`, { method: 'POST' });
+            const data = await res.json();
+            toast(data.message || `🌐 ${platform} 로그인 창을 열었습니다.`);
+            setTimeout(refreshBridgePreviewScreenshot, 1200);
+        } catch (e) {
+            toast('브라우저 열기 오류: ' + e.message);
+        }
+    }
+
+    async function triggerBridgeManualAction(platform, action) {
+        const title = document.getElementById('simulcastUnifiedTitleInput')?.value.trim() || '실시간 라이브 특가 방송';
+        try {
+            const res = await fetch(`/api/simulcast/bridge/action/${platform}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action, title })
+            });
+            const data = await res.json();
+            toast(data.message || `🤖 ${platform} 실행 요청됨`);
+            setTimeout(refreshBridgePreviewScreenshot, 800);
+        } catch (e) {}
+    }
+
+    async function startOneClickAutoSimulcast() {
+        const title = document.getElementById('simulcastUnifiedTitleInput')?.value.trim() || '실시간 라이브 특가 방송';
+        const enableYt = !!document.getElementById('chkBridgeYt')?.checked;
+        const enableTt = !!document.getElementById('chkBridgeTt')?.checked;
+        const enableIg = !!document.getElementById('chkBridgeIg')?.checked;
+        if (!enableYt && !enableTt && !enableIg) {
+            toast('송출할 플랫폼을 최소 1개 이상 선택해 주세요.');
+            return;
+        }
+        const btn = document.getElementById('btnStartAutoBridgeSimulcast');
+        try {
+            if (btn) { btn.innerText = '⏳ 진행 중...'; btn.disabled = true; }
+            await captureAndSendCompositeFrame();
+            const dim = getRtmpOutputDimensions();
+            const res = await fetch('/api/simulcast/bridge/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ title, enable_yt: enableYt, enable_tt: enableTt, enable_ig: enableIg, width: dim.w, height: dim.h, fps: 30 })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                runYouTubeCompositeCanvasLoop(true);
+                toast(data.message || '🚀 자동 키 추출·동시 송출을 시작했습니다.');
+                if (data.bridge) renderSimulcastBridgeUI(data.bridge);
+                await syncYouTubeDirectStatus();
+            } else {
+                toast(data.message || '자동 송출 시작 실패');
+            }
+        } catch (e) {
+            toast('자동 송출 브릿지 오류: ' + e.message);
+        } finally {
+            if (btn) { btn.innerText = '🚀 자동 키추출·송출'; btn.disabled = false; }
+        }
+    }
+
+    function renderSimulcastBridgeUI(bridge) {
+        if (!bridge) return;
+        const titleInp = document.getElementById('simulcastUnifiedTitleInput');
+        if (!bridgeTitleInitialized && titleInp && bridge.broadcast_title) {
+            titleInp.value = bridge.broadcast_title;
+            bridgeTitleInitialized = true;
+        }
+        const curStep = Number(bridge.current_step || 0);
+        for (let i = 1; i <= 5; i++) {
+            const pill = document.getElementById(`bridgeStepPill${i}`);
+            if (!pill) continue;
+            if (curStep === 6 || curStep > i) {
+                pill.style.background = '#ecfdf5';
+                pill.style.borderColor = '#10b981';
+                pill.style.color = '#047857';
+            } else if (curStep === i) {
+                pill.style.background = '#eef2ff';
+                pill.style.borderColor = '#6366f1';
+                pill.style.color = '#3730a3';
+            } else {
+                pill.style.background = '#ffffff';
+                pill.style.borderColor = '#e2e8f0';
+                pill.style.color = '#64748b';
+            }
+        }
+        const sumLine = document.getElementById('bridgeStatusSummaryLine');
+        if (sumLine) {
+            if (bridge.last_error) {
+                sumLine.innerText = `❌ ${bridge.last_error}`;
+                sumLine.style.color = '#dc2626';
+            } else if (bridge.status_text) {
+                sumLine.innerText = `🤖 ${bridge.status_text}`;
+                sumLine.style.color = curStep === 6 ? '#047857' : '#334155';
+            }
+        }
+        const plats = bridge.platforms || {};
+        [
+            ['youtube', 'bridgeYtLoginBadge', 'bridgeYtKeyInfo'],
+            ['instagram', 'bridgeIgLoginBadge', 'bridgeIgKeyInfo'],
+            ['tiktok', 'bridgeTtLoginBadge', 'bridgeTtKeyInfo']
+        ].forEach(([key, badgeId, keyId]) => {
+            const info = plats[key] || {};
+            const badge = document.getElementById(badgeId);
+            const kLbl = document.getElementById(keyId);
+            if (badge) {
+                if (info.logged_in) { badge.innerText = '🟢 로그인됨'; badge.style.color = '#047857'; }
+                else if (info.login_required) { badge.innerText = '🟡 로그인 필요'; badge.style.color = '#b45309'; }
+                else { badge.innerText = info.browser_running ? '🔵 확인 중' : '확인 전'; badge.style.color = '#64748b'; }
+            }
+            if (kLbl) {
+                kLbl.innerText = info.has_stream_key ? `🔑 키 확보 (${info.masked_stream_key || ''})` : (info.status || '대기 중');
+                kLbl.style.color = info.has_stream_key ? '#047857' : '#64748b';
+            }
+        });
+    }
+
+    async function openSimulcastSelectorsModal() {
+        const modal = document.getElementById('simulcastSelectorsModal');
+        const txt = document.getElementById('simulcastSelectorsTextarea');
+        if (!modal || !txt) return;
+        try {
+            const res = await fetch('/api/simulcast/selectors');
+            const data = await res.json();
+            if (data.selectors) txt.value = JSON.stringify(data.selectors, null, 2);
+        } catch (e) {}
+        modal.style.display = 'flex';
+    }
+
+    function closeSimulcastSelectorsModal() {
+        const modal = document.getElementById('simulcastSelectorsModal');
+        if (modal) modal.style.display = 'none';
+    }
+
+    async function saveSimulcastSelectorsHotfix() {
+        const txt = document.getElementById('simulcastSelectorsTextarea');
+        if (!txt) return;
+        let parsed = null;
+        try { parsed = JSON.parse(txt.value); } catch (e) { toast('JSON 형식 오류: ' + e.message); return; }
+        try {
+            const res = await fetch('/api/simulcast/selectors', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(parsed)
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                toast(data.message || '🛠️ 셀렉터 핫픽스 설정이 저장되었습니다.');
+                closeSimulcastSelectorsModal();
+            } else {
+                toast(data.message || '저장 실패');
+            }
+        } catch (e) {
+            toast('저장 오류: ' + e.message);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 12. 방송 진단 (영상 지연 · 음성 감도/끊김 · 실시간 음파 분석기)
+    // ------------------------------------------------------------------
+    let currentBurninTimecodeState = false;
+
+    function openMonitoringTab(mode = 'video') {
+        const targetMode = (mode === 'audio') ? 'audio' : 'video';
+        switchTab('tab-monitoring');
+        switchMonitoringSubView(targetMode);
+    }
+
+    function switchMonitoringSubView(mode = 'video') {
+        const targetMode = (mode === 'audio') ? 'audio' : 'video';
+        const btnVid = document.getElementById('monSubBtnVideo');
+        const btnAud = document.getElementById('monSubBtnAudio');
+        const secVid = document.getElementById('monSectionVideo');
+        const secAud = document.getElementById('monSectionAudio');
+        const cardVid = document.getElementById('monTopCardVideo');
+        const cardAud = document.getElementById('monTopCardAudio');
+        const pillVid = document.getElementById('monTopPillVideo');
+        const pillAud = document.getElementById('monTopPillAudio');
+
+        if (btnVid) btnVid.classList.toggle('active', targetMode === 'video');
+        if (btnAud) btnAud.classList.toggle('active', targetMode === 'audio');
+        if (secVid) secVid.style.display = (targetMode === 'video') ? 'flex' : 'none';
+        if (secAud) secAud.style.display = (targetMode === 'audio') ? 'flex' : 'none';
+
+        if (cardVid) {
+            cardVid.style.background = targetMode === 'video' ? '#eff6ff' : '#f8fafc';
+            cardVid.style.border = targetMode === 'video' ? '2px solid #2563eb' : '1px solid #cbd5e1';
+        }
+        if (cardAud) {
+            cardAud.style.background = targetMode === 'audio' ? '#ecfdf5' : '#f8fafc';
+            cardAud.style.border = targetMode === 'audio' ? '2px solid #10b981' : '1px solid #cbd5e1';
+        }
+        if (pillVid) {
+            pillVid.innerText = targetMode === 'video' ? '선택됨' : '보기';
+            pillVid.style.background = targetMode === 'video' ? '#dbeafe' : '#e2e8f0';
+            pillVid.style.color = targetMode === 'video' ? '#1e40af' : '#475569';
+        }
+        if (pillAud) {
+            pillAud.innerText = targetMode === 'audio' ? '선택됨' : '보기';
+            pillAud.style.background = targetMode === 'audio' ? '#d1fae5' : '#e2e8f0';
+            pillAud.style.color = targetMode === 'audio' ? '#065f46' : '#475569';
+        }
+    }
+
+    function applyStageVisualState(prefix, stageNum, statusType, valStr, subLeftStr, subRightStr, hudValStr, hudSubStr, pct) {
+        const clampedPct = Math.max(4, Math.min(100, Math.round(pct)));
+        const colorHex = statusType === 'bad' ? '#dc2626' : (statusType === 'warn' ? '#d97706' : '#059669');
+        const barColor = statusType === 'bad' ? '#ef4444' : (statusType === 'warn' ? '#f59e0b' : '#10b981');
+        const pillTxt = statusType === 'bad' ? '🔴 주의' : (statusType === 'warn' ? '🟡 확인' : '🟢 쾌적');
+
+        const hudDot = document.getElementById(`${prefix}Stage${stageNum}Dot`);
+        const hudVal = document.getElementById(`${prefix}Stage${stageNum}Val`);
+        const hudBar = document.getElementById(`${prefix}Stage${stageNum}Bar`);
+        const hudSub = document.getElementById(`${prefix}Stage${stageNum}Sub`);
+        if (hudDot) hudDot.style.background = barColor;
+        if (hudVal) { hudVal.innerText = hudValStr || valStr; hudVal.style.color = colorHex; }
+        if (hudBar) { hudBar.style.width = `${clampedPct}%`; hudBar.style.background = barColor; }
+        if (hudSub && hudSubStr !== undefined) hudSub.innerText = hudSubStr;
+
+        const diagPrefix = prefix === 'hudAudio' ? 'diagAudio' : 'diag';
+        const pillEl = document.getElementById(`${diagPrefix}PillStage${stageNum}`);
+        const metricEl = document.getElementById(`${diagPrefix}Stage${stageNum}Text`);
+        const gaugeEl = document.getElementById(`${diagPrefix}GaugeStage${stageNum}`);
+        const metaL = document.getElementById(`${diagPrefix}MetaStage${stageNum}Left`);
+        const metaR = document.getElementById(`${diagPrefix}MetaStage${stageNum}Right`);
+        if (pillEl) { pillEl.innerText = pillTxt; pillEl.style.color = colorHex; }
+        if (metricEl) { metricEl.innerText = valStr; metricEl.style.color = colorHex; }
+        if (gaugeEl) { gaugeEl.style.width = `${clampedPct}%`; gaugeEl.style.background = barColor; }
+        if (metaL && subLeftStr !== undefined) metaL.innerText = subLeftStr;
+        if (metaR && subRightStr !== undefined) metaR.innerText = subRightStr;
+    }
+
+    function renderVideoDiagnosticsUI(diag) {
+        if (!diag) return;
+        const s1 = diag.stage1_camera_ingest || {};
+        const s2 = diag.stage2_server_compositor || {};
+        const s3 = diag.stage3_ffmpeg_encoder || {};
+        const s4 = diag.stage4_rtmp_uplink || {};
+        const s5 = diag.stage5_youtube_server || {};
+        const sum = diag.summary || {};
+
+        currentBurninTimecodeState = !!diag.burnin_timecode;
+        const btnBurnin = document.getElementById('btnToggleBurninTimecode');
+        const btnHudBurnin = document.getElementById('btnHudBurninTimecode');
+        if (btnBurnin) btnBurnin.innerText = currentBurninTimecodeState ? '⏱️ 화면 타임코드: 켜짐' : '⏱️ 화면 타임코드: 꺼짐';
+        if (btnHudBurnin) btnHudBurnin.innerText = currentBurninTimecodeState ? '⏱️ 화면 시간표시 켜짐' : '⏱️ 화면 시간표시 꺼짐';
+
+        const localSecNum = Number(sum.local_pipeline_delay_sec || 0);
+        const localSec = localSecNum.toFixed(2);
+        const localMs = Math.round(Number(sum.local_pipeline_delay_ms || 0));
+        const ytBufSec = Number(sum.youtube_server_buffer_sec || 0);
+        const estMobSecNum = Number(sum.estimated_total_mobile_delay_sec || 0);
+        const estMobSec = estMobSecNum.toFixed(1);
+
+        const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.innerText = t; };
+        setTxt('hudLocalDelayPill', `🏠 내 PC: ${localSec}초`);
+        setTxt('hudYtBufferPill', s5.video_id ? `☁️ 유튜브: +${ytBufSec.toFixed(1)}초` : '☁️ 유튜브: 대기');
+        setTxt('hudTotalMobileDelayPill', ytBufSec > 0 ? `📱 예상 지연: 약 ${estMobSec}초` : `🏠 로컬 지연: ${localSec}초`);
+        setTxt('diagTotalDelayBadge', ytBufSec > 0 ? `예상 지연: 약 ${estMobSec}초` : `로컬 지연: ${localSec}초`);
+        setTxt('diagLocalDelayVal', `${localSec}초 (${localMs}ms)`);
+        setTxt('diagYtBufferVal', s5.video_id ? `+${ytBufSec.toFixed(1)}초` : '방송 감지 대기');
+        setTxt('miniVideoDiagSummaryText', ytBufSec > 0 ? `내 PC ${localSec}초 + 유튜브 ${ytBufSec.toFixed(1)}초` : `내 PC 지연 ${localSec}초 (${localMs}ms)`);
+        setTxt('monSumVideoVal', ytBufSec > 0 ? `약 ${estMobSec}초` : `${localSec}초 (쾌적)`);
+        setTxt('monSumVideoSub', ytBufSec > 0 ? `내 PC ${localSec}s + 유튜브 ${ytBufSec.toFixed(1)}s` : '내 PC 지연 + 유튜브 버퍼');
+
+        const s1Ms = Number(s1.stage1_est_delay_ms || 0);
+        applyStageVisualState('hud', 1, s1Ms > 300 ? 'bad' : (s1Ms > 160 ? 'warn' : 'ok'), `${(s1Ms / 1000).toFixed(2)}초`, `해상도 ${s1.resolution || '720x1280'}`, `드롭 ${s1.webrtc_frames_dropped || 0}f`, `${(s1Ms / 1000).toFixed(2)}초`, `${Math.round(s1.webrtc_fps_decoded || 30)}프레임`, (s1Ms / 250) * 100);
+        const s2Ms = Number(s2.stage2_est_delay_ms || 0);
+        applyStageVisualState('hud', 2, s2Ms > 250 ? 'bad' : (s2Ms > 90 ? 'warn' : 'ok'), `${(s2Ms / 1000).toFixed(2)}초`, `대기 ${Number(s2.cam_frame_age_avg_ms || 0).toFixed(1)}ms`, `합성 ${Number(s2.compositor_build_avg_ms || 0).toFixed(1)}ms`, `${(s2Ms / 1000).toFixed(2)}초`, '합성 정상', (s2Ms / 150) * 100);
+        const s3LagMs = Math.max(0, Number(s3.internal_lag_ms || 0));
+        const qf = Number(s3.queued_frames || 0);
+        applyStageVisualState('hud', 3, (s3LagMs > 1200 || qf > 35) ? 'bad' : 'ok', `${(s3LagMs / 1000).toFixed(2)}초`, `대기큐 ${qf}프레임`, `속도 ${Number(s3.speed_x || 1).toFixed(2)}x`, `${(s3LagMs / 1000).toFixed(2)}초`, `대기 ${qf}프레임`, Math.max((s3LagMs / 1000) * 100, 10));
+        const s4Ms = Number(s4.stage4_est_delay_ms || 0);
+        applyStageVisualState('hud', 4, Number(s4.send_block_avg_ms || 0) > 25 ? 'bad' : 'ok', `${(s4Ms / 1000).toFixed(2)}초`, `전송 대기 ${Number(s4.send_block_avg_ms || 0).toFixed(1)}ms`, `${Number(s4.uplink_kbps || 0).toFixed(0)} kbps`, `${(s4Ms / 1000).toFixed(2)}초`, `${Number(s4.uplink_kbps || 0).toFixed(0)} kbps`, (s4Ms / 60) * 100);
+        applyStageVisualState('hud', 5, s5.video_id ? (ytBufSec >= 10 ? 'bad' : 'ok') : 'warn', s5.video_id ? `+${ytBufSec.toFixed(1)}초` : '감지 대기', s5.video_id ? `유튜브 ID: ${s5.video_id}` : '방송 연결 시 자동 진단', '목표: 2~4초', s5.video_id ? `+${ytBufSec.toFixed(1)}초` : '감지 대기', s5.video_id ? '측정 완료' : '자동 진단', s5.video_id ? 30 : 20);
+    }
+
+    function renderAudioDiagnosticsUI(aDiag) {
+        if (!aDiag) return;
+        const s1 = aDiag.stage1_mic_capture || {};
+        const s2 = aDiag.stage2_jitter_buffer || {};
+        const s3 = aDiag.stage3_dsp_preamp || {};
+        const s4 = aDiag.stage4_ffmpeg_aac_sync || {};
+        const s5 = aDiag.stage5_broadcast_quality || {};
+        const sens = aDiag.sensitivity || {};
+        const drop = aDiag.dropouts || {};
+
+        const bufMs = Number(s2.buffer_ms || 0).toFixed(0);
+        const underruns10s = Number(drop.underruns_10s ?? s2.underruns_10s ?? 0);
+        const pktGaps10s = Number(drop.pkt_gaps_10s || 0);
+        const cleanStreakSec = Number(drop.clean_streak_sec || 0);
+        const lvlPct = Number(sens.level_pct ?? s3.level_pct ?? 0);
+        const peakPct = Number(sens.peak_pct ?? s3.peak_pct ?? 0);
+        const rmsDb = Number(sens.rms_db ?? s3.rms_db ?? -60).toFixed(1);
+        const peakDb = Number(sens.peak_db ?? -60).toFixed(1);
+        const nfDb = Number(sens.noise_floor_db ?? -56).toFixed(1);
+        const vadPct = Number(sens.voice_activity_10s_pct ?? 0).toFixed(1);
+        const avDrift = Number(s4.av_sync_drift_ms || 0).toFixed(1);
+        const clipPct = Number(drop.clip_pct_10s ?? s3.clip_pct_10s ?? 0).toFixed(1);
+        const gainPct = Number(sens.gain_pct ?? s3.gain_pct ?? 240);
+
+        const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.innerText = t; };
+        setTxt('hudAudioSensPill', s1.active ? `🎙️ 감도: ${rmsDb} dB` : '🎙️ 감도: 대기');
+        setTxt('hudAudioDropPill', `🚨 음성 끊김: ${underruns10s}회`);
+        setTxt('hudAudioSyncPill', `⚖️ 화면-음성 오차: ${avDrift} ms`);
+        setTxt('sensSnrBadgeText', `배경소음 ${nfDb} dB`);
+        setTxt('sensRmsVal', `${rmsDb} dB`);
+        setTxt('sensPeakVal', `${peakDb} dB`);
+        setTxt('sensVadVal', `${vadPct}%`);
+        setTxt('sensGainVal', `${gainPct}%`);
+        setTxt('dropPktGapVal', `최근 10초 ${pktGaps10s}회`);
+        setTxt('dropUnderrunVal', `최근 10초 ${underruns10s}회`);
+        setTxt('dropClipVal', `최근 10초 ${clipPct}%`);
+        setTxt('dropStreakVal', `${cleanStreakSec}초 연속`);
+        setTxt('diagAudioBufferSummaryVal', s1.active ? `${bufMs} ms (안정)` : '대기 중');
+        setTxt('diagAudioLevelSyncVal', `${rmsDb} dB · 오차 ${avDrift}ms`);
+        setTxt('diagAudioUnderrunSubVal', `버퍼 부족 ${underruns10s}회 · 소리 깨짐 ${clipPct}%`);
+        setTxt('monSumAudioVal', s1.active ? `감도 ${rmsDb}dB · 끊김 ${underruns10s}회` : '48kHz 원음 유지');
+        setTxt('monSumAudioSub', `감도 ${rmsDb}dB · 음성 끊김 ${underruns10s}회`);
+        setTxt('miniAudioDiagSummaryText', s1.active ? `🎤 감도 ${rmsDb}dB · 버퍼 ${bufMs}ms · 음성 끊김 ${underruns10s}회` : '🎤 48kHz 원음 유지 오디오 파이프라인 대기 중');
+
+        const barFill = document.getElementById('sensLiveBarFill');
+        if (barFill) barFill.style.width = `${Math.max(0, Math.min(100, lvlPct))}%`;
+        const peakMark = document.getElementById('sensLivePeakMarker');
+        if (peakMark) peakMark.style.left = `${Math.max(0, Math.min(99, peakPct))}%`;
+
+        const sensAdvEl = document.getElementById('sensAdviceText');
+        if (sensAdvEl && sens.advice) sensAdvEl.innerText = `💡 ${sens.advice}`;
+
+        applyStageVisualState('hudAudio', 1, s1.status || 'ok', `${Number(s1.pkt_rate_per_sec || 0).toFixed(1)} pkt/s`, '48000 Hz', `패킷 간격 ${Number(s1.pkt_interval_avg_ms || 40).toFixed(0)}ms`, `${Number(s1.pkt_rate_per_sec || 0).toFixed(1)}/s`, '48kHz 원음 유지', 30);
+        applyStageVisualState('hudAudio', 2, s2.status || 'ok', `버퍼 ${bufMs}ms`, '48kHz 원음 유지', `버퍼 부족 ${underruns10s}회`, `${bufMs}ms`, `음성 끊김 ${underruns10s}회`, 30);
+        applyStageVisualState('hudAudio', 3, s3.status || 'ok', `${rmsDb} dB`, `소리 깨짐 ${clipPct}%`, `증폭 ${gainPct}%`, `${rmsDb}dB`, `소리 깨짐 ${clipPct}%`, Math.max(10, lvlPct));
+        applyStageVisualState('hudAudio', 4, s4.status || 'ok', `오차 ${avDrift}ms`, 'AAC 128kbps · 48kHz', `싱크 오차 ${avDrift}ms`, `${avDrift}ms`, '48kHz 스테레오', 20);
+        applyStageVisualState('hudAudio', 5, s5.status || 'ok', '동일 송출', '48kHz 원음 유지', '왜곡 없음', '원음 유지', '48kHz 원음 유지', 15);
+    }
+
+    async function resetAudioDiagnosticsBuffer() {
+        try {
+            const res = await fetch('/api/youtube/audio-diagnostics/reset', { method: 'POST' });
+            if (res.ok) {
+                const data = await res.json();
+                if (data.audio_diagnostics) renderAudioDiagnosticsUI(data.audio_diagnostics);
+                toast('🔄 오디오 버퍼와 음성 끊김 카운터가 초기화되었습니다.');
+            }
+        } catch (e) {}
+    }
+
+    async function toggleVideoBurninTimecode() {
+        const nextVal = !currentBurninTimecodeState;
+        try {
+            const res = await fetch('/api/youtube/video-diagnostics/burnin', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: nextVal })
+            });
+            const data = await res.json();
+            if (res.ok && data.status === 'ok') {
+                currentBurninTimecodeState = !!data.burnin_timecode;
+                toast(currentBurninTimecodeState ? '⏱️ 화면 시간 표시가 켜졌습니다.' : '⏱️ 화면 시간 표시가 꺼졌습니다.');
+                await syncYouTubeDirectStatus();
+            }
+        } catch (e) {}
+    }
+
+    async function refreshYouTubeLatencyDiagnostics() {
+        const btn = document.getElementById('btnRefreshYtLatencyDiag');
+        try {
+            if (btn) { btn.innerText = '⏳ 조회 중...'; btn.disabled = true; }
+            const chIn = document.getElementById('ytChannelInput')?.value.trim() || '';
+            let vidParam = '';
+            const m = chIn.match(/(?:v=|\/live\/|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+            if (m) vidParam = `&video_id=${encodeURIComponent(m[1])}`;
+            const res = await fetch(`/api/youtube/video-diagnostics?refresh_yt=1${vidParam}`);
+            if (res.ok) {
+                const data = await res.json();
+                renderVideoDiagnosticsUI(data);
+                toast('🔍 유튜브 지연 상태를 다시 확인했습니다.');
+            }
+        } catch (e) {
+        } finally {
+            if (btn) { btn.innerText = '🔍 유튜브 지연 다시 확인'; btn.disabled = false; }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 13. PC 스튜디오 마이크 & 폰 음성 PC 듣기
+    // ------------------------------------------------------------------
+    let studioPcMicActive = false;
+    let studioMicStream = null;
+    let studioAudioCtx = null;
+    let studioAudioProc = null;
+    let studioMicSendInFlight = false;
+    let studioMicSeq = 0;
+    let studioMicChunks = [];
+    let studioMicSamples = 0;
+
+    async function toggleStudioPcMic() {
+        const btn = document.getElementById('btnStudioPcMic');
+        if (studioPcMicActive) {
+            studioPcMicActive = false;
+            if (studioAudioProc) {
+                try { studioAudioProc.disconnect(); } catch (e) {}
+                studioAudioProc = null;
+            }
+            if (studioMicStream) {
+                studioMicStream.getTracks().forEach((t) => t.stop());
+                studioMicStream = null;
+            }
+            if (btn) {
+                btn.innerText = '🎙️ PC 마이크 켜기';
+                btn.classList.remove('active');
+            }
+            toast('🔇 PC 마이크 음성 송출이 꺼졌습니다.');
+            syncYouTubeDirectStatus();
+            return;
+        }
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+            toast('현재 브라우저에서 마이크 접근을 지원하지 않습니다.');
+            return;
+        }
+        try {
+            studioMicStream = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 } },
+                video: false
+            });
+            const AudioCtx = global.AudioContext || global.webkitAudioContext;
+            if (!studioAudioCtx) studioAudioCtx = new AudioCtx({ sampleRate: 48000 });
+            if (studioAudioCtx.state === 'suspended') await studioAudioCtx.resume();
+
+            const src = studioAudioCtx.createMediaStreamSource(studioMicStream);
+            studioAudioProc = studioAudioCtx.createScriptProcessor(2048, 1, 1);
+            const zeroGain = studioAudioCtx.createGain();
+            zeroGain.gain.value = 0;
+
+            const flushStudioMic = () => {
+                if (studioMicSendInFlight || studioMicChunks.length === 0) return;
+                studioMicSendInFlight = true;
+                const mySeq = ++studioMicSeq;
+                const chunks = studioMicChunks;
+                const total = studioMicSamples;
+                studioMicChunks = [];
+                studioMicSamples = 0;
+                const merged = new Int16Array(total);
+                let off = 0;
+                for (const c of chunks) { merged.set(c, off); off += c.length; }
+                const payload = total > 24000 ? merged.subarray(total - 24000) : merged;
+                fetch(`/api/camera/audio?sr=48000&src=pc&seq=${mySeq}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/octet-stream' },
+                    body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+                }).catch(() => {}).finally(() => {
+                    studioMicSendInFlight = false;
+                    if (studioMicSamples >= 1920) flushStudioMic();
+                });
+            };
+
+            studioAudioProc.onaudioprocess = (ev) => {
+                if (!studioPcMicActive) return;
+                const input = ev.inputBuffer.getChannelData(0);
+                const inLen = input.length;
+                if (!inLen) return;
+                const pcm16 = new Int16Array(inLen);
+                let sqSum = 0, pk = 0;
+                for (let i = 0; i < inLen; i++) {
+                    const s = Math.max(-0.98, Math.min(0.98, input[i] * 1.05));
+                    const val = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7FFF);
+                    pcm16[i] = val;
+                    const av = Math.abs(val);
+                    if (av > pk) pk = av;
+                    sqSum += av * av;
+                }
+                const rms = Math.sqrt(sqSum / inLen);
+                if (pk <= 16 && rms <= 12) {
+                    ytTelemetryState.localPcLevelPct = 0;
+                    ytTelemetryState.localPcPeakPct = 0;
+                } else {
+                    const dbRms = Math.max(-60, Math.min(0, 20 * Math.log10(Math.max(1, rms) / 32768)));
+                    const dbPk = Math.max(-60, Math.min(0, 20 * Math.log10(Math.max(1, pk) / 32768)));
+                    const effDb = Math.max(-55, Math.min(0, Math.max(dbRms + 6, dbPk)));
+                    ytTelemetryState.localPcLevelPct = Math.max(0, Math.min(100, ((effDb + 55) / 55) * 100));
+                    ytTelemetryState.localPcPeakPct = Math.max(0, Math.min(100, ((Math.max(-55, dbPk) + 55) / 55) * 100));
+                }
+                ytTelemetryState.lastLocalPcTs = performance.now();
+                studioMicChunks.push(pcm16);
+                studioMicSamples += pcm16.length;
+                if (studioMicSamples >= 1920 && !studioMicSendInFlight) flushStudioMic();
+            };
+
+            src.connect(studioAudioProc);
+            studioAudioProc.connect(zeroGain);
+            zeroGain.connect(studioAudioCtx.destination);
+            studioPcMicActive = true;
+            if (btn) {
+                btn.innerText = '🔴 PC 마이크 송출 중';
+                btn.classList.add('active');
+            }
+            toast('🎙️ PC 마이크 음성(48kHz) 송출이 시작되었습니다.');
+            syncYouTubeDirectStatus();
+        } catch (err) {
+            toast('PC 마이크 권한을 확인해 주세요: ' + err.message);
+        }
+    }
+
+    let extAudioCtx = null;
+    let extAudioProc = null;
+    let extAudioSendInFlight = false;
+    let extAudioSeq = 0;
+    let extAudioChunks = [];
+    let extAudioSamples = 0;
+
+    async function connectExternalAudioStreamToRtmp(mediaStream, sourceLabel = 'VDO.Ninja 오디오', sourceType = 'mobile') {
+        try {
+            if (!mediaStream || !mediaStream.getAudioTracks || mediaStream.getAudioTracks().length === 0) return;
+            if (extAudioProc) {
+                try { extAudioProc.disconnect(); } catch (e) {}
+                extAudioProc = null;
+            }
+            const AudioCtx = global.AudioContext || global.webkitAudioContext;
+            if (!extAudioCtx) extAudioCtx = new AudioCtx({ sampleRate: 48000 });
+            if (extAudioCtx.state === 'suspended') await extAudioCtx.resume();
+            const src = extAudioCtx.createMediaStreamSource(mediaStream);
+            extAudioProc = extAudioCtx.createScriptProcessor(2048, 1, 1);
+            const zeroGain = extAudioCtx.createGain();
+            zeroGain.gain.value = 0;
+            const effSrc = (sourceType === 'pc') ? 'pc' : 'mobile';
+            const effSub = (effSrc === 'mobile') ? 'webrtc_mobile' : 'pc_mic';
+            const flushExtAudio = () => {
+                if (extAudioSendInFlight || extAudioChunks.length === 0) return;
+                extAudioSendInFlight = true;
+                const mySeq = ++extAudioSeq;
+                const chunks = extAudioChunks;
+                const total = extAudioSamples;
+                extAudioChunks = [];
+                extAudioSamples = 0;
+                const merged = new Int16Array(total);
+                let off = 0;
+                for (const c of chunks) { merged.set(c, off); off += c.length; }
+                const payload = total > 24000 ? merged.subarray(total - 24000) : merged;
+                fetch(`/api/camera/audio?sr=48000&src=${effSrc}&subsrc=${effSub}&seq=${mySeq}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/octet-stream' },
+                    body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+                }).catch(() => {}).finally(() => {
+                    extAudioSendInFlight = false;
+                    if (extAudioSamples >= 1920) flushExtAudio();
+                });
+            };
+            extAudioProc.onaudioprocess = (ev) => {
+                if (!mediaStream.active) return;
+                const input = ev.inputBuffer.getChannelData(0);
+                const pcm16 = new Int16Array(input.length);
+                for (let i = 0; i < input.length; i++) {
+                    const s = Math.max(-0.98, Math.min(0.98, input[i] * 1.05));
+                    pcm16[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7FFF);
+                }
+                extAudioChunks.push(pcm16);
+                extAudioSamples += pcm16.length;
+                if (extAudioSamples >= 1920 && !extAudioSendInFlight) flushExtAudio();
+            };
+            src.connect(extAudioProc);
+            extAudioProc.connect(zeroGain);
+            zeroGain.connect(extAudioCtx.destination);
+            toast(`🔊 ${sourceLabel} 오디오가 연결되었습니다.`);
+        } catch (e) {}
+    }
+
+    let phoneAudioMonitorEnabled = false;
+    let phoneAudioMonitorVolPct = 100;
+    let phoneMonitorAudioCtx = null;
+    let phoneMonitorGainNode = null;
+    let phoneMonitorLastSeq = 0;
+    let phoneMonitorNextPlayTime = 0;
+    let phoneMonitorInFlight = false;
+    let phoneMonitorLastSample = 0;
+    let phoneMonitorTimer = null;
+
+    function ensurePhoneMonitorAudioContext() {
+        try {
+            const AudioCtx = global.AudioContext || global.webkitAudioContext;
+            if (!AudioCtx) return null;
+            if (!phoneMonitorAudioCtx) {
+                phoneMonitorAudioCtx = new AudioCtx({ sampleRate: 48000 });
+                phoneMonitorGainNode = phoneMonitorAudioCtx.createGain();
+                phoneMonitorGainNode.gain.value = phoneAudioMonitorEnabled ? (phoneAudioMonitorVolPct / 100.0) : 0;
+                phoneMonitorGainNode.connect(phoneMonitorAudioCtx.destination);
+                phoneMonitorAudioCtx.onstatechange = () => updatePhoneAudioMonitorUi();
+            }
+            if (phoneMonitorAudioCtx.state === 'suspended' && phoneAudioMonitorEnabled) {
+                phoneMonitorAudioCtx.resume().then(() => updatePhoneAudioMonitorUi()).catch(() => {});
+            }
+            return phoneMonitorAudioCtx;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function updatePhoneAudioMonitorUi() {
+        const quickBtn = document.getElementById('btnQuickPhoneAudioMonitor');
+        const subBtn = document.getElementById('btnSubtabPhoneAudioMonitor');
+        const stateTxt = document.getElementById('phoneAudioMonitorStateText');
+        const volSlider = document.getElementById('phoneAudioMonitorVolSlider');
+        const volVal = document.getElementById('phoneAudioMonitorVolVal');
+
+        if (volSlider && Number(volSlider.value) !== phoneAudioMonitorVolPct) volSlider.value = phoneAudioMonitorVolPct;
+        if (volVal) volVal.innerText = phoneAudioMonitorVolPct + '%';
+        if (phoneMonitorGainNode && phoneMonitorAudioCtx) {
+            phoneMonitorGainNode.gain.setValueAtTime(phoneAudioMonitorEnabled ? (phoneAudioMonitorVolPct / 100.0) : 0.0, phoneMonitorAudioCtx.currentTime);
+        }
+
+        const isSuspended = phoneAudioMonitorEnabled && phoneMonitorAudioCtx && phoneMonitorAudioCtx.state === 'suspended';
+        if (quickBtn) {
+            if (!phoneAudioMonitorEnabled) {
+                quickBtn.innerText = '🔇 폰 음성 듣기 꺼짐';
+                quickBtn.style.color = '#475569';
+                quickBtn.style.background = '#ffffff';
+                quickBtn.style.borderColor = '#cbd5e1';
+            } else if (isSuspended) {
+                quickBtn.innerText = '🔊 클릭하여 듣기 시작';
+                quickBtn.style.color = '#b45309';
+                quickBtn.style.background = '#fffbeb';
+                quickBtn.style.borderColor = '#f59e0b';
+            } else {
+                quickBtn.innerText = `🔊 폰 음성 듣기 (${phoneAudioMonitorVolPct}%)`;
+                quickBtn.style.color = '#047857';
+                quickBtn.style.background = '#ecfdf5';
+                quickBtn.style.borderColor = '#10b981';
+            }
+        }
+        if (subBtn) {
+            subBtn.innerText = !phoneAudioMonitorEnabled ? '🔇 듣기 켜기 (꺼짐)' : (isSuspended ? '🔊 클릭하여 출력 시작' : '🔊 폰 음성 듣기 중');
+            subBtn.classList.toggle('active', phoneAudioMonitorEnabled && !isSuspended);
+        }
+        if (stateTxt) {
+            stateTxt.innerText = !phoneAudioMonitorEnabled
+                ? '하울링 방지를 위해 기본 꺼져 있습니다. (이어폰 착용 시 켜세요)'
+                : (isSuspended ? '화면을 한 번 클릭하면 폰 음성이 들립니다.' : `🟢 스마트폰 마이크 음성을 PC에서 듣는 중 (${phoneAudioMonitorVolPct}%)`);
+        }
+    }
+
+    async function togglePhoneAudioMonitor() {
+        const ctx = ensurePhoneMonitorAudioContext();
+        if (phoneAudioMonitorEnabled && ctx && ctx.state === 'suspended') {
+            try { await ctx.resume(); } catch (e) {}
+            phoneMonitorLastSeq = 0;
+            updatePhoneAudioMonitorUi();
+            toast('🔊 스마트폰 음성 듣기가 활성화되었습니다.');
+            return;
+        }
+        phoneAudioMonitorEnabled = !phoneAudioMonitorEnabled;
+        try { localStorage.setItem(tKey('obs_phone_audio_monitor_v2_enabled'), phoneAudioMonitorEnabled ? '1' : '0'); } catch (e) {}
+        if (phoneAudioMonitorEnabled) {
+            if (!phoneMonitorTimer) phoneMonitorTimer = setInterval(pollPhoneMonitorAudioTick, 30);
+            if (ctx && ctx.state === 'suspended') {
+                try { await ctx.resume(); } catch (e) {}
+            }
+            phoneMonitorLastSeq = 0;
+            phoneMonitorNextPlayTime = 0;
+            toast('🔊 스마트폰 음성 실시간 듣기가 켜졌습니다.');
+        } else {
+            toast('🔇 스마트폰 음성 PC 듣기가 꺼졌습니다.');
+        }
+        updatePhoneAudioMonitorUi();
+        syncChannel.postMessage({ type: 'PHONE_AUDIO_MONITOR_SYNC', enabled: phoneAudioMonitorEnabled, volumePct: phoneAudioMonitorVolPct });
+    }
+
+    function onPhoneAudioMonitorVolInput(val) {
+        phoneAudioMonitorVolPct = Math.max(0, Math.min(200, parseInt(val || '100', 10) || 0));
+        try { localStorage.setItem(tKey('obs_phone_audio_monitor_vol'), String(phoneAudioMonitorVolPct)); } catch (e) {}
+        ensurePhoneMonitorAudioContext();
+        updatePhoneAudioMonitorUi();
+        syncChannel.postMessage({ type: 'PHONE_AUDIO_MONITOR_SYNC', enabled: phoneAudioMonitorEnabled, volumePct: phoneAudioMonitorVolPct });
+    }
+
+    async function pollPhoneMonitorAudioTick() {
+        if (!phoneAudioMonitorEnabled || phoneAudioMonitorVolPct <= 0 || phoneMonitorInFlight) return;
+        const ctx = ensurePhoneMonitorAudioContext();
+        if (!ctx || ctx.state !== 'running') return;
+        phoneMonitorInFlight = true;
+        try {
+            const res = await fetch(`/api/camera/audio/pull?after_seq=${phoneMonitorLastSeq}&v=2`, { cache: 'no-store' });
+            if (!res.ok) return;
+            const seqHdr = parseInt(res.headers.get('X-Audio-Seq') || '0', 10);
+            if (seqHdr > 0) phoneMonitorLastSeq = seqHdr;
+            const buf = await res.arrayBuffer();
+            if (!buf || buf.byteLength < 4) return;
+            const sampleRateHdr = parseInt(res.headers.get('X-Audio-Sample-Rate') || '48000', 10) || 48000;
+            const sampleCount = buf.byteLength >> 1;
+            const pcm16 = new Int16Array(buf, 0, sampleCount);
+            const audioBuf = ctx.createBuffer(1, sampleCount, sampleRateHdr);
+            const chData = audioBuf.getChannelData(0);
+            for (let i = 0; i < sampleCount; i++) chData[i] = pcm16[i] / 32768.0;
+
+            const now = ctx.currentTime;
+            let resetQueue = false;
+            if (phoneMonitorNextPlayTime <= 0 || (now - phoneMonitorNextPlayTime) > 0.60) {
+                phoneMonitorNextPlayTime = now + 0.24;
+                resetQueue = true;
+            } else if (phoneMonitorNextPlayTime < now) {
+                phoneMonitorNextPlayTime = now + 0.012;
+            } else if (phoneMonitorNextPlayTime > now + 1.20) {
+                phoneMonitorNextPlayTime = now + 0.28;
+                resetQueue = true;
+            }
+            const fadeLen = Math.min(48, sampleCount);
+            const startVal = resetQueue ? 0.0 : phoneMonitorLastSample;
+            for (let i = 0; i < fadeLen; i++) {
+                const w = (i + 1) / fadeLen;
+                chData[i] = startVal * (1.0 - w) + chData[i] * w;
+            }
+            if (sampleCount > 0) phoneMonitorLastSample = chData[sampleCount - 1];
+            const src = ctx.createBufferSource();
+            src.buffer = audioBuf;
+            src.connect(phoneMonitorGainNode);
+            src.start(phoneMonitorNextPlayTime);
+            phoneMonitorNextPlayTime += audioBuf.duration;
+        } catch (e) {
+        } finally {
+            phoneMonitorInFlight = false;
+        }
+    }
+
+    function initPhoneAudioMonitor() {
+        if (isSubWindowRole()) {
+            phoneAudioMonitorEnabled = false;
+            updatePhoneAudioMonitorUi();
+            return;
+        }
+        try {
+            const savedEn = localStorage.getItem(tKey('obs_phone_audio_monitor_v2_enabled'));
+            phoneAudioMonitorEnabled = (savedEn === '1');
+            const savedVol = localStorage.getItem(tKey('obs_phone_audio_monitor_vol'));
+            if (savedVol !== null) {
+                const parsedV = parseInt(savedVol, 10);
+                if (!isNaN(parsedV)) phoneAudioMonitorVolPct = Math.max(0, Math.min(200, parsedV));
+            }
+        } catch (e) {}
+        ensurePhoneMonitorAudioContext();
+        updatePhoneAudioMonitorUi();
+        const unlockAudioOnGesture = () => {
+            if (phoneMonitorAudioCtx && phoneMonitorAudioCtx.state === 'suspended' && phoneAudioMonitorEnabled) {
+                phoneMonitorAudioCtx.resume().then(() => {
+                    phoneMonitorLastSeq = 0;
+                    updatePhoneAudioMonitorUi();
+                }).catch(() => {});
+            }
+        };
+        ['pointerdown', 'click', 'touchstart', 'keydown'].forEach((evt) => {
+            global.addEventListener(evt, unlockAudioOnGesture, { passive: true });
+        });
+        if (!phoneMonitorTimer) phoneMonitorTimer = setInterval(pollPhoneMonitorAudioTick, 30);
+    }
+
+    // ------------------------------------------------------------------
+    // 14. 실시간 음파 분석기 (Scope)
+    // ------------------------------------------------------------------
+    const SCOPE_SR = 48000;
+    const SCOPE_FFT_N = 4096;
+    const SCOPE_TAPS = ['raw', 'dsp', 'out'];
+    const SCOPE_COLORS = { raw: '#22d3ee', dsp: '#facc15', out: '#f472b6' };
+    const SCOPE_LABELS = { raw: '① 원음', dsp: '② 보정후', out: '③ 송출' };
+    const SCOPE_ZOOMS = [
+        { k: 1, ms: 200, label: '🔍 ×1' },
+        { k: 10, ms: 20, label: '🔍 ×10' },
+        { k: 100, ms: 5, label: '🔍 ×100' }
+    ];
+    let scopeTap = 'raw';
+    let scopeRunning = false;
+    let scopePaused = false;
+    let scopeZoomIdx = 0;
+    let scopeBypass = false;
+    let scopeTimer = null;
+    let scopeInFlight = false;
+    let scopeHann = null;
+
+    function scopeFft(re, im) {
+        const n = re.length;
+        for (let i = 1, j = 0; i < n; i++) {
+            let bit = n >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) {
+                let t = re[i]; re[i] = re[j]; re[j] = t;
+                t = im[i]; im[i] = im[j]; im[j] = t;
+            }
+        }
+        for (let len = 2; len <= n; len <<= 1) {
+            const ang = -2 * Math.PI / len;
+            const wr = Math.cos(ang), wi = Math.sin(ang);
+            for (let i = 0; i < n; i += len) {
+                let cr = 1, ci = 0;
+                for (let k = 0; k < len / 2; k++) {
+                    const a = i + k, b = a + len / 2;
+                    const xr = re[b] * cr - im[b] * ci;
+                    const xi = re[b] * ci + im[b] * cr;
+                    re[b] = re[a] - xr; im[b] = im[a] - xi;
+                    re[a] += xr; im[a] += xi;
+                    const ncr = cr * wr - ci * wi;
+                    ci = cr * wi + ci * wr; cr = ncr;
+                }
+            }
+        }
+    }
+
+    function scopeSpectrumDb(pcm) {
+        const N = SCOPE_FFT_N;
+        if (!scopeHann) {
+            scopeHann = new Float32Array(N);
+            for (let i = 0; i < N; i++) scopeHann[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1));
+        }
+        const re = new Float64Array(N), im = new Float64Array(N);
+        const off = Math.max(0, pcm.length - N);
+        for (let i = 0; i < N; i++) {
+            const v = (off + i < pcm.length) ? pcm[off + i] : 0;
+            re[i] = (v / 32768) * scopeHann[i];
+        }
+        scopeFft(re, im);
+        const out = new Float32Array(N / 2);
+        for (let k = 0; k < N / 2; k++) {
+            const mag = Math.sqrt(re[k] * re[k] + im[k] * im[k]) / (N / 4);
+            out[k] = 20 * Math.log10(mag + 1e-12);
+        }
+        return out;
+    }
+
+    function scopeDrawWave(data) {
+        const cv = document.getElementById('scopeWave');
+        if (!cv) return;
+        const ctx = cv.getContext('2d');
+        const W = cv.width, H = cv.height;
+        ctx.fillStyle = '#020617';
+        ctx.fillRect(0, 0, W, H);
+        ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+        ctx.beginPath(); ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke();
+        const z = SCOPE_ZOOMS[scopeZoomIdx];
+        const nShow = Math.round(SCOPE_SR * z.ms / 1000);
+        const taps = scopeTap === 'all' ? SCOPE_TAPS : [scopeTap];
+        for (const t of taps) {
+            const pcm = data[t];
+            if (!pcm || !pcm.length) continue;
+            const seg = pcm.subarray(Math.max(0, pcm.length - nShow));
+            const yOf = (v) => H / 2 - Math.max(-1, Math.min(1, (v / 32768) * z.k)) * (H / 2 - 2);
+            ctx.strokeStyle = SCOPE_COLORS[t];
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            const spp = seg.length / W;
+            for (let x = 0; x < W; x++) {
+                const idx = Math.min(seg.length - 1, Math.floor(x * spp));
+                const y = yOf(seg[idx]);
+                if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+        }
+    }
+
+    function scopeDrawSpec(specs) {
+        const cv = document.getElementById('scopeSpec');
+        if (!cv) return;
+        const ctx = cv.getContext('2d');
+        const W = cv.width, H = cv.height;
+        ctx.fillStyle = '#020617';
+        ctx.fillRect(0, 0, W, H);
+        const taps = scopeTap === 'all' ? SCOPE_TAPS : [scopeTap];
+        for (const t of taps) {
+            const sp = specs[t];
+            if (!sp) continue;
+            ctx.strokeStyle = SCOPE_COLORS[t];
+            ctx.beginPath();
+            for (let x = 0; x < W; x++) {
+                const k = Math.min(sp.length - 1, Math.floor((x / W) * (sp.length / 2)));
+                const y = H - ((sp[k] + 130) / 120) * H;
+                if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+        }
+    }
+
+    async function scopeTick() {
+        if (!scopeRunning || scopePaused || scopeInFlight) return;
+        scopeInFlight = true;
+        try {
+            const data = {};
+            await Promise.all(SCOPE_TAPS.map(async (t) => {
+                const res = await fetch(`/api/audio/scope?tap=${t}&ms=200`, { cache: 'no-store' });
+                if (!res.ok) return;
+                if (t === 'raw') scopeBypass = res.headers.get('X-Dsp-Bypass') === '1';
+                const buf = await res.arrayBuffer();
+                data[t] = new Int16Array(buf, 0, buf.byteLength >> 1);
+            }));
+            const specs = {};
+            for (const t of SCOPE_TAPS) {
+                if (data[t] && data[t].length >= 512) specs[t] = scopeSpectrumDb(data[t]);
+            }
+            scopeDrawWave(data);
+            scopeDrawSpec(specs);
+            const st = document.getElementById('scopeStatus');
+            const have = SCOPE_TAPS.filter((t) => data[t] && data[t].length).map((t) => SCOPE_LABELS[t]).join(' ');
+            if (st) st.innerText = have ? `수신 중: ${have}` : '데이터 대기 중';
+            scopeUpdateBypassBtn();
+        } catch (e) {
+        } finally {
+            scopeInFlight = false;
+        }
+    }
+
+    function scopeSetTap(t) {
+        scopeTap = t;
+        document.querySelectorAll('.scope-tap-btn').forEach((b) => b.classList.toggle('active', b.dataset.tap === t));
+        if (!scopeRunning) scopeToggleRun();
+    }
+
+    function scopeToggleRun() {
+        scopeRunning = !scopeRunning;
+        const btn = document.getElementById('scopeRunBtn');
+        if (btn) btn.innerText = scopeRunning ? '⏹ 분석 중지' : '▶ 분석 시작';
+        if (scopeRunning) {
+            scopePaused = false;
+            const pb = document.getElementById('scopePauseBtn');
+            if (pb) pb.innerText = '⏸ 정지';
+            if (!scopeTimer) scopeTimer = setInterval(scopeTick, 125);
+            scopeTick();
+        } else if (scopeTimer) {
+            clearInterval(scopeTimer);
+            scopeTimer = null;
+            const st = document.getElementById('scopeStatus');
+            if (st) st.innerText = '중지됨';
+        }
+    }
+
+    function scopeTogglePause() {
+        scopePaused = !scopePaused;
+        const pb = document.getElementById('scopePauseBtn');
+        if (pb) pb.innerText = scopePaused ? '▶ 재개' : '⏸ 정지';
+    }
+
+    function scopeCycleZoom() {
+        scopeZoomIdx = (scopeZoomIdx + 1) % SCOPE_ZOOMS.length;
+        const zb = document.getElementById('scopeZoomBtn');
+        if (zb) zb.innerText = SCOPE_ZOOMS[scopeZoomIdx].label;
+    }
+
+    function scopeUpdateBypassBtn() {
+        const b = document.getElementById('scopeBypassBtn');
+        if (!b) return;
+        b.innerText = scopeBypass ? '🔀 보정 우회 켜짐' : '🔀 보정 우회 꺼짐';
+    }
+
+    async function scopeToggleBypass() {
+        try {
+            const res = await fetch('/api/audio/dsp-bypass', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: !scopeBypass })
+            });
+            const d = await res.json();
+            scopeBypass = !!d.enabled;
+            scopeUpdateBypassBtn();
+            toast(scopeBypass ? '🔀 보정 우회가 켜졌습니다.' : '🔀 보정 우회가 꺼졌습니다.');
+        } catch (e) {}
+    }
+
+    async function scopeSaveSnapshot() {
+        const box = document.getElementById('scopeSnapshotBox');
+        try {
+            const res = await fetch('/api/audio/scope/snapshot', { method: 'POST' });
+            const d = await res.json();
+            if (d.status !== 'ok') throw new Error(d.message || '실패');
+            const links = (d.files || []).map((f) => `<a href="/api/audio/scope/snapshot/${encodeURIComponent(f.file)}" style="color:${SCOPE_COLORS[f.tap] || '#38bdf8'}; margin-right:8px;">${SCOPE_LABELS[f.tap] || f.tap} ${f.seconds}s</a>`).join('');
+            if (box) box.innerHTML = `💾 저장 완료: ${links}`;
+            toast('💾 10초 WAV 스냅샷이 저장되었습니다.');
+        } catch (e) {
+            if (box) box.innerText = '⚠️ 스냅샷 저장 실패: ' + e.message;
+        }
+    }
+
+    async function initAudioScope() {
+        document.querySelectorAll('.scope-tap-btn').forEach((b) => b.classList.toggle('active', b.dataset.tap === scopeTap));
+        try {
+            const res = await fetch('/api/audio/dsp-bypass');
+            if (res.ok) {
+                const d = await res.json();
+                scopeBypass = !!d.enabled;
+            }
+        } catch (e) {}
+        scopeUpdateBypassBtn();
+    }
+
+    // ------------------------------------------------------------------
+    // 15. VDO.Ninja 무선 카메라 모달
+    // ------------------------------------------------------------------
+    let vdoNinjaConfig = { stream_id: '', embed_active: false, push_url: '', view_url: '' };
+    let vdoReceiverWin = null;
+
+    async function loadVdoNinjaConfig() {
+        try {
+            const res = await fetch('/api/overlay/vdo-ninja');
+            if (!res.ok) return;
+            vdoNinjaConfig = await res.json();
+            updateVdoNinjaUi();
+        } catch (e) {}
+    }
+
+    function updateVdoNinjaUi() {
+        const idInput = document.getElementById('vdoStreamIdInput');
+        const pushTxt = document.getElementById('vdoPushUrlText');
+        const qrImg = document.getElementById('vdoPushQrImg') || document.getElementById('vdoQrImg');
+        const badge = document.getElementById('vdoNinjaStatusBadge');
+        const embedBtn = document.getElementById('btnVdoEmbedToggle');
+        const monIframe = document.getElementById('monitorVdoIframe');
+
+        if (idInput && vdoNinjaConfig.stream_id) idInput.value = vdoNinjaConfig.stream_id;
+        const effectiveId = vdoNinjaConfig.stream_id || (idInput && idInput.value ? idInput.value.trim() : 'livecam_1324');
+        const audioMode = vdoNinjaConfig.audio_mode || 'music_raw';
+        const defaultPushUrl = audioMode === 'voice_clean'
+            ? `https://vdo.ninja/?push=${encodeURIComponent(effectiveId)}&autostart&quality=0&audiodevice=1&proaudio=1`
+            : `https://vdo.ninja/?push=${encodeURIComponent(effectiveId)}&autostart&quality=0&audiodevice=1&proaudio=1&denoise=0&echocancellation=0&autogain=0&stereo=1`;
+        const effectivePushUrl = vdoNinjaConfig.push_url || defaultPushUrl;
+
+        const btnMusicRaw = document.getElementById('btnVdoModeMusicRaw');
+        const btnVoiceClean = document.getElementById('btnVdoModeVoiceClean');
+        if (btnMusicRaw && btnVoiceClean) {
+            btnMusicRaw.classList.toggle('active', audioMode !== 'voice_clean');
+            btnVoiceClean.classList.toggle('active', audioMode === 'voice_clean');
+        }
+        if (pushTxt && effectivePushUrl) {
+            pushTxt.value = effectivePushUrl;
+            pushTxt.innerText = effectivePushUrl;
+        }
+        if (qrImg && effectivePushUrl) {
+            qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(effectivePushUrl)}`;
+        }
+        if (badge) {
+            const isCapturing = !!(screenStream && screenStream.active);
+            const rcv = vdoNinjaConfig.receiver || {};
+            if (rcv.connected || isCapturing || vdoNinjaConfig.embed_active) {
+                badge.style.display = 'inline-flex';
+                badge.innerText = rcv.connected ? `🥷 VDO.Ninja 연동 중 (${rcv.video_width || 1080}x${rcv.video_height || 1920})` : '🥷 VDO.Ninja 연동 중';
+            } else {
+                badge.style.display = 'none';
+            }
+        }
+        const rcvPill = document.getElementById('vdoReceiverStatusPill');
+        if (rcvPill) {
+            const rcv = vdoNinjaConfig.receiver || {};
+            rcvPill.innerText = rcv.connected ? `🟢 수신 중 (${rcv.video_width || 0}x${rcv.video_height || 0})` : (rcv.status_text || '🔌 자동 수신 대기 중');
+        }
+        if (!isSubWindowRole() && vdoNinjaConfig.receiver && vdoNinjaConfig.receiver.connected) {
+            userManuallyDisabledMobileCam = false;
+            if (!isMobileActive && !webcamStream && !screenStream) setMobileCamState(true, true, true);
+            else if (isMobileActive && currentBgMode === 'transparent') changeBgMode('screen');
+        }
+        if (embedBtn) {
+            embedBtn.innerText = vdoNinjaConfig.embed_active ? '🟢 원본 뷰어 표시 중 (해제)' : '📺 원본 뷰어 직접 띄우기';
+            embedBtn.classList.toggle('active', !!vdoNinjaConfig.embed_active);
+        }
+        if (monIframe) {
+            if (vdoNinjaConfig.embed_active && vdoNinjaConfig.view_url && !(screenStream && screenStream.active)) {
+                if (monIframe.src !== vdoNinjaConfig.view_url) monIframe.src = vdoNinjaConfig.view_url;
+                monIframe.style.zIndex = '3';
+                monIframe.style.display = 'block';
+            } else {
+                monIframe.style.display = 'none';
+                if (!vdoNinjaConfig.embed_active) monIframe.src = '';
+            }
+        }
+    }
+
+    async function connectVdoToBuiltInObs() {
+        const idInput = document.getElementById('vdoStreamIdInput');
+        const streamId = (idInput && idInput.value ? idInput.value.trim() : vdoNinjaConfig.stream_id) || 'livecam_1324';
+        try {
+            userManuallyDisabledMobileCam = false;
+            setMobileCamState(true, true);
+            changeBgMode('screen');
+            const res = await fetch('/api/overlay/vdo-ninja', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ stream_id: streamId, embed_active: vdoNinjaConfig.embed_active, reconnect: true })
+            });
+            const data = await res.json();
+            if (data.status === 'ok') {
+                vdoNinjaConfig = data;
+                updateVdoNinjaUi();
+            }
+            closeVdoNinjaModal();
+            toast('⚡ 스튜디오 화면에 VDO.Ninja 카메라가 연동되었습니다.');
+        } catch (e) {}
+    }
+
+    async function openVdoNinjaModal() {
+        await loadVdoNinjaConfig();
+        const modal = document.getElementById('vdoNinjaModal');
+        if (modal) modal.style.display = 'flex';
+    }
+
+    function closeVdoNinjaModal() {
+        const modal = document.getElementById('vdoNinjaModal');
+        if (modal) modal.style.display = 'none';
+    }
+
+    async function generateNewVdoStreamId() {
+        const newId = 'livecam_' + Math.random().toString(36).substring(2, 8);
+        const idInput = document.getElementById('vdoStreamIdInput');
+        if (idInput) idInput.value = newId;
+        await saveVdoNinjaConfig();
+    }
+
+    async function setVdoAudioMode(mode) {
+        vdoNinjaConfig.audio_mode = (mode === 'voice_clean') ? 'voice_clean' : 'music_raw';
+        await saveVdoNinjaConfig(false);
+        toast(vdoNinjaConfig.audio_mode === 'music_raw' ? '🎵 음악·원음 고감도 모드가 적용되었습니다.' : '🗣️ 근접 목소리 모드가 적용되었습니다.');
+    }
+
+    async function saveVdoNinjaConfig(showMsg = true) {
+        const idInput = document.getElementById('vdoStreamIdInput');
+        const streamId = (idInput ? idInput.value : '').trim();
+        if (!streamId) {
+            toast('VDO.Ninja 스트림 ID를 입력해 주세요.');
+            return;
+        }
+        try {
+            const res = await fetch('/api/overlay/vdo-ninja', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    stream_id: streamId,
+                    embed_active: vdoNinjaConfig.embed_active,
+                    audio_mode: vdoNinjaConfig.audio_mode || 'music_raw'
+                })
+            });
+            const data = await res.json();
+            if (data.status === 'ok') {
+                vdoNinjaConfig = data;
+                updateVdoNinjaUi();
+                syncChannel.postMessage({ type: 'VDO_NINJA_EMBED', embed_active: vdoNinjaConfig.embed_active, view_url: vdoNinjaConfig.view_url });
+                if (showMsg) toast(`🥷 VDO.Ninja 스트림 ID(${vdoNinjaConfig.stream_id})가 적용되었습니다.`);
+            }
+        } catch (e) {}
+    }
+
+    function copyVdoPushUrl() {
+        if (!vdoNinjaConfig.push_url || !navigator.clipboard) return;
+        navigator.clipboard.writeText(vdoNinjaConfig.push_url).then(() => {
+            toast('📋 VDO.Ninja 스마트폰 연결 주소가 복사되었습니다.');
+        }).catch(() => {});
+    }
+
+    function openVdoNinjaReceiverWindow() {
+        if (!vdoNinjaConfig.view_url) return;
+        vdoReceiverWin = global.open(vdoNinjaConfig.view_url, 'VdoNinjaReceiverWindow', 'width=540,height=960,menubar=no,toolbar=no,location=no,status=no');
+    }
+
+    async function startVdoNinjaCapture() {
+        closeVdoNinjaModal();
+        if (!vdoReceiverWin || vdoReceiverWin.closed) {
+            openVdoNinjaReceiverWindow();
+            await new Promise((r) => setTimeout(r, 700));
+        }
+        await startScreenShare();
+        updateVdoNinjaUi();
+    }
+
+    async function toggleVdoNinjaEmbed() {
+        try {
+            const nextActive = !vdoNinjaConfig.embed_active;
+            const res = await fetch('/api/overlay/vdo-ninja', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ stream_id: vdoNinjaConfig.stream_id, embed_active: nextActive })
+            });
+            const data = await res.json();
+            if (data.status === 'ok') {
+                vdoNinjaConfig = data;
+                if (nextActive) changeBgMode('screen');
+                updateVdoNinjaUi();
+                syncChannel.postMessage({ type: 'VDO_NINJA_EMBED', embed_active: vdoNinjaConfig.embed_active, view_url: vdoNinjaConfig.view_url });
+                const overlayIframe = document.getElementById('overlayIframe');
+                if (overlayIframe && overlayIframe.contentWindow) {
+                    overlayIframe.contentWindow.postMessage({ type: 'VDO_NINJA_EMBED', embed_active: vdoNinjaConfig.embed_active, view_url: vdoNinjaConfig.view_url }, '*');
+                }
+                toast(nextActive ? '🟢 원본 뷰어가 표시됩니다.' : '⚪ 원본 뷰어 표시가 해제되었습니다.');
+            }
+        } catch (e) {}
+    }
+
+    // ------------------------------------------------------------------
+    // 16. 호스트 모니터 제어 & 클라우드 쇼핑몰 연동 모달
+    // ------------------------------------------------------------------
+    async function onHostMonitorControlChange() {
+        const hostMirrorEl = document.getElementById('toggleHostMonitorMirror');
+        const hostOverlayEl = document.getElementById('toggleHostMonitorOverlay');
+        const mirrored = hostMirrorEl ? !!hostMirrorEl.checked : false;
+        const showOverlay = hostOverlayEl ? !!hostOverlayEl.checked : true;
+        try {
+            syncChannel.postMessage({ type: 'HOST_MONITOR_CONTROL', host_monitor_mirrored: mirrored, host_monitor_show_overlay: showOverlay });
+        } catch (e) {}
+        await saveWidgetSettings();
+        toast(`📺 호스트 화면: 거울 ${mirrored ? '켜짐' : '꺼짐'} · 자막 ${showOverlay ? '표시' : '숨김'}`);
+    }
+
+    function updateStudioHostModeUI(activeMode) {
+        const raw = String(activeMode || 'MONITOR').toUpperCase();
+        const mode = (raw === 'DEFAULT' || raw === 'PRODUCTS') ? 'MONITOR' : raw;
+        const badge = document.getElementById('studioHostModeBadge');
+        if (badge) {
+            const map = { MONITOR: '📺 3분할 기본', YOUTUBE: '▶️ 유튜브 웹', TIKTOK: '🎵 틱톡 웹', INSTAGRAM: '📸 인스타 웹' };
+            badge.innerText = map[mode] || '📺 3분할 기본';
+        }
+    }
+
+    async function syncStudioHostViewMode() {
+        try {
+            const res = await fetch('/api/host/data?source=obs_studio');
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data.host_view_mode && data.host_view_mode.mode) updateStudioHostModeUI(data.host_view_mode.mode);
+        } catch (e) {}
+    }
+
+    function _resolvePublicMallBaseUrl(rawUrl) {
+        const tenantMallBase = (global.__MALL_BASE_URL__ || '').trim().replace(/\/$/, '');
+        if (tenantMallBase) {
+            if (/^https?:\/\//i.test(tenantMallBase)) return tenantMallBase;
+            return `${global.location.origin}${tenantMallBase.startsWith('/') ? '' : '/'}${tenantMallBase}`;
+        }
+        const fallback = `${global.location.protocol}//${global.location.hostname}:6001`;
+        if (!rawUrl) return fallback;
+        let u = String(rawUrl).trim().replace(/\/$/, '').replace(/:(3000|6000)(?=\/|$)/, ':6001');
+        if (u.includes('localhost') || u.includes('127.0.0.1')) {
+            try {
+                const parsed = new URL(u);
+                return `${global.location.protocol}//${global.location.hostname}:${parsed.port || '6001'}`;
+            } catch (e) {
+                return fallback;
+            }
+        }
+        return u;
+    }
+
+    async function initCloudMallHeaderLink() {
+        const linkEl = document.getElementById('studioCloudMallLink');
+        if (linkEl) {
+            const hrefVal = linkEl.getAttribute('href') || '';
+            linkEl.href = _resolvePublicMallBaseUrl(hrefVal.replace(/\/live$/, '')) + '/live';
+        }
+        try {
+            const res = await fetch('/api/agent/cloud-config');
+            if (!res.ok) return;
+            const cfg = await res.json();
+            const targetBase = _resolvePublicMallBaseUrl(cfg.public_mall_url || cfg.mall_url);
+            if (linkEl && targetBase) linkEl.href = targetBase + '/live';
+        } catch (e) {}
+    }
+
+    async function openCloudMallConfigModal() {
+        const modal = document.getElementById('cloudMallConfigModal');
+        if (!modal) return;
+        try {
+            const res = await fetch('/api/agent/cloud-config');
+            const cfg = await res.json();
+            const urlInp = document.getElementById('cloudMallUrlInput');
+            const chk = document.getElementById('cloudMallAgentOnlyChk');
+            if (urlInp) {
+                urlInp.value = (global.__MALL_BASE_URL__ || '').trim()
+                    ? _resolvePublicMallBaseUrl(cfg.mall_url)
+                    : (cfg.mall_url || `${global.location.protocol}//${global.location.hostname}:6001`);
+            }
+            if (chk) chk.checked = Boolean(cfg.agent_only_mode);
+        } catch (e) {}
+        modal.style.display = 'flex';
+    }
+
+    function closeCloudMallConfigModal() {
+        const modal = document.getElementById('cloudMallConfigModal');
+        if (modal) modal.style.display = 'none';
+    }
+
+    async function saveCloudMallConfig() {
+        const mall_url = document.getElementById('cloudMallUrlInput')?.value.trim() || '';
+        const sync_secret = document.getElementById('cloudMallSecretInput')?.value.trim() || '';
+        const agent_only_mode = Boolean(document.getElementById('cloudMallAgentOnlyChk')?.checked);
+        const payload = { mall_url, agent_only_mode };
+        if (sync_secret) payload.sync_secret = sync_secret;
+        try {
+            const res = await fetch('/api/agent/cloud-config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (data.status === 'ok') {
+                const linkEl = document.getElementById('studioCloudMallLink');
+                const targetBase = _resolvePublicMallBaseUrl(data.public_mall_url || data.mall_url);
+                if (linkEl && targetBase) linkEl.href = targetBase + '/live';
+                toast(data.message || '클라우드 쇼핑몰 연동 설정이 저장되었습니다.');
+                closeCloudMallConfigModal();
+            } else {
+                toast(data.message || '설정 저장 실패');
+            }
+        } catch (e) {
+            toast('연동 오류: ' + e.message);
+        }
+    }
+
+    if (syncChannel && typeof syncChannel.addEventListener === 'function') {
+        syncChannel.addEventListener('message', (ev) => {
+            if (!ev || !ev.data) return;
+            if (ev.data.type === 'HOST_VIEW_MODE_UPDATE') {
+                const m = ev.data.mode || (ev.data.host_view_mode && ev.data.host_view_mode.mode);
+                if (m) updateStudioHostModeUI(m);
+            }
+        });
+    }
+
+    // window.* 명시 노출 (인라인 핸들러 및 SPEC §5.3 호환)
+    Object.assign(global, {
+        resizeMonitorViewport,
+        onAspectRatioChange,
+        onResolutionPresetChange,
+        applyCustomResolution,
+        updateMonitorViewportRatio,
+        switchTab,
+        switchYtSubTab,
+        switchYtDirectSubtab: switchYtSubTab,
+        startScreenShare,
+        stopScreenShare,
+        toggleWebcam,
+        toggleMobileCam,
+        setMobileCamState,
+        switchMainCamera,
+        toggleMainCameraSwitch,
+        setCameraLayoutMode,
+        setPipPosition: setCameraPipPosition,
+        setCameraPipPosition,
+        toggleCamWebcam,
+        toggleDualCamPreviewCollapse,
+        toggleMirror,
+        changeBgMode,
+        loadProductList,
+        renderVisualProductPicker,
+        selectVisualProduct,
+        onProductSelectChange,
+        checkCurrentlyPinnedProduct,
+        applyPinProduct,
+        clearPinProduct,
+        startTimer,
+        stopTimer,
+        sendTickerMessage,
+        setQuickTicker,
+        hideTickerBanner,
+        onCustomImageToggle,
+        uploadCustomImageFile,
+        applyCustomImageUrl,
+        removeCustomImage,
+        onCustomImageSizeChange,
+        onCustomImageOpacityChange,
+        syncLogoToggles,
+        uploadLogoFile,
+        applyLogoUrl,
+        removeLogoImage,
+        onLogoWidthChange,
+        onLogoOffsetChange,
+        onLogoOpacityChange,
+        onOverlayScaleChange,
+        syncPinnedToggles,
+        syncTimerToggles,
+        syncTickerToggles,
+        syncToastToggles,
+        saveWidgetSettings,
+        loadInitialSettings,
+        selectQrModalCam,
+        switchQrUrlMode,
+        copyCurrentQrCameraUrl,
+        renewCameraUrl,
+        openQrModal,
+        closeQrModal,
+        copyOverlayObsUrl,
+        copyOverlayUrl: copyOverlayObsUrl,
+        reloadMonitor,
+        openNewBroadcastModal,
+        closeNewBroadcastModal,
+        onHeaderBroadcastControlClick,
+        confirmStartNewBroadcast,
+        openBroadcastHistoryModal,
+        closeBroadcastHistoryModal,
+        loadBroadcastHistoryList,
+        selectBroadcastSession,
+        switchHistorySubTab,
+        restoreSelectedBroadcastSession,
+        deleteSelectedBroadcastSession,
+        scrollToYouTubeDirectCard,
+        toggleStreamKeyVisibility,
+        toggleTtStreamKeyVisibility,
+        toggleIgStreamKeyVisibility,
+        onYouTubeAudioGainInput,
+        stepYouTubeAudioGain,
+        applyYouTubeAudioGain,
+        toggleYouTubeAudioAgc,
+        saveYouTubeDirectConfig,
+        connectYouTubeDirectChat,
+        disconnectYouTubeDirectChat,
+        startYouTubeDirectRtmp,
+        stopYouTubeDirectRtmp,
+        saveTikTokDirectConfig,
+        connectTikTokDirectChat,
+        disconnectTikTokDirectChat,
+        startTikTokDirectRtmp,
+        stopTikTokDirectRtmp,
+        saveInstagramDirectConfig,
+        connectInstagramDirectChat,
+        disconnectInstagramDirectChat,
+        startInstagramDirectRtmp,
+        stopInstagramDirectRtmp,
+        startSimulcastDirectRtmp,
+        stopSimulcastDirectRtmp,
+        toggleSimulcastBrowserDock,
+        switchBridgePreviewPlatform,
+        onBridgePreviewImageClick,
+        sendBridgeRemoteText,
+        sendBridgeRemoteKey,
+        closeBridgePopupTab,
+        openBridgeLoginWindow,
+        triggerBridgeManualAction,
+        startOneClickAutoSimulcast,
+        openSimulcastSelectorsModal,
+        closeSimulcastSelectorsModal,
+        saveSimulcastSelectorsHotfix,
+        openMonitoringTab,
+        switchMonitoringSubView,
+        scrollToVideoDiagCard: () => openMonitoringTab('video'),
+        resetAudioDiagnosticsBuffer,
+        toggleVideoBurninTimecode,
+        refreshYouTubeLatencyDiagnostics,
+        toggleStudioPcMic,
+        togglePhoneAudioMonitor,
+        onPhoneAudioMonitorVolInput,
+        scopeSetTap,
+        scopeToggleRun,
+        scopeTogglePause,
+        scopeCycleZoom,
+        scopeToggleBypass,
+        scopeSaveSnapshot,
+        openVdoNinjaModal,
+        closeVdoNinjaModal,
+        generateNewVdoStreamId,
+        setVdoAudioMode,
+        saveVdoNinjaConfig,
+        copyVdoPushUrl,
+        openVdoNinjaReceiverWindow,
+        startVdoNinjaCapture,
+        connectVdoToBuiltInObs,
+        toggleVdoNinjaEmbed,
+        onHostMonitorControlChange,
+        openCloudMallConfigModal,
+        closeCloudMallConfigModal,
+        saveCloudMallConfig
+    });
+
+    // 초기 구동 (다중모니터 ?mode=window broadcast 보조 창에서는 오디오·카메라·RTMP 자동 기동 방지)
+    global.addEventListener('DOMContentLoaded', () => {
+        try { initAudioScope(); } catch (e) {}
+        try {
+            const savedSubTab = localStorage.getItem(tKey('obs_studio_yt_subtab'));
+            if (savedSubTab && document.getElementById(savedSubTab)) switchYtSubTab(savedSubTab);
+        } catch (e) {}
+
+        initDualCameraMultiview();
+        initStudioTelemetryMeters();
+        initPhoneAudioMonitor();
+        loadProductList();
+        loadInitialSettings();
+        setupMonitorObserver();
+        resizeMonitorViewport();
+        refreshHistoryBadgeCount();
+        initCloudMallHeaderLink();
+        syncYouTubeDirectStatus();
+        loadVdoNinjaConfig();
+        syncStudioHostViewMode();
+
+        if (!isSubWindowRole()) {
+            syncMobileCameraAutoConnect();
+            setInterval(syncMobileCameraAutoConnect, 1000);
+        }
+        setInterval(syncYouTubeDirectStatus, 800);
+        setInterval(loadVdoNinjaConfig, 1500);
+        setInterval(syncStudioHostViewMode, 2000);
+    });
+})(window);

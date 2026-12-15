@@ -820,22 +820,14 @@
             </div>
         </div>
 
-        <!-- 6대 핵심 서비스 메뉴 그리드 -->
+        <!-- 핵심 서비스 메뉴 그리드 -->
         <div class="service-grid">
-            <!-- 1. 웹방송 관제탑 -->
-            <a href="javascript:void(0)" class="service-card" onclick="openBroadcastWindow(event)" style="--service-color: #ef4444; --service-glow: rgba(239, 68, 68, 0.2);">
+            <!-- 1. 통합 방송·OBS 스튜디오 -->
+            <a href="{{ (obs_base_url + '/live-studio') if obs_base_url else '/live-studio' }}" class="service-card" style="--service-color: #4f46e5; --service-glow: rgba(79, 70, 229, 0.18);">
                 <div class="service-icon">📡</div>
-                <div class="service-title">웹방송 관제탑</div>
-                <div class="service-desc">3사 플랫폼 실시간 연결 모니터링, 실시간 댓글 추첨기, OBS 연출 및 쇼호스트 큐 지시를 통합 제어합니다.</div>
-                <div class="service-arrow">독립 새창으로 열기 ➔</div>
-            </a>
-
-            <!-- 2. OBS 방송 그래픽 오버레이 스튜디오 -->
-            <a href="{{ (obs_base_url + '/studio') if obs_base_url else '/overlay/studio' }}" target="_blank" class="service-card" style="--service-color: #6366f1; --service-glow: rgba(99, 102, 241, 0.2);">
-                <div class="service-icon">🎛️</div>
-                <div class="service-title">OBS 오버레이 스튜디오</div>
-                <div class="service-desc">실제 방송 화면 캡처, 웹캠/폰카메라 연동 및 16:9 라이브 모니터와 함께 실시간 구매 토스트, 핀 상품, 타임세일 타이머를 제어합니다.</div>
-                <div class="service-arrow">세팅 스튜디오 열기 ➔</div>
+                <div class="service-title">통합 방송·OBS 스튜디오</div>
+                <div class="service-desc">실시간 채팅·주문 관제, 쇼호스트 지시, 카메라·화면 송출, 상품 핀·타이머·자막 제어를 별도 페이지 이동 없이 한 화면에서 운영합니다.</div>
+                <div class="service-arrow">통합 스튜디오 열기 ➔</div>
             </a>
 
             <!-- 3. 쇼호스트 전용 모바일 프롬프터 -->

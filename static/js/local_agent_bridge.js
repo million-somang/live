@@ -373,12 +373,14 @@
                 btn.style.background = '#ecfdf5';
                 btn.style.borderColor = '#10b981';
                 btn.style.color = '#047857';
-                btn.innerHTML = `<span>🟢 로컬 에이전트 직결 (서버트래픽 0B${ipTxt})</span>`;
+                btn.innerHTML = `<span class="agent-badge-short">🟢 로컬 직결</span><span class="header-badge-text-full"> (서버트래픽 0B${ipTxt})</span>`;
+                btn.title = `로컬 PC 에이전트 연결됨 · 서버 영상트래픽 0B${ipTxt}`;
             } else {
                 btn.style.background = '#fff1f2';
                 btn.style.borderColor = '#f43f5e';
                 btn.style.color = '#be123c';
-                btn.innerHTML = `<span>🚀 로컬 에이전트 실행 (트래픽 0원)</span>`;
+                btn.innerHTML = `<span class="agent-badge-short">🚀 로컬 에이전트</span><span class="header-badge-text-full"> 실행 (트래픽 0원)</span>`;
+                btn.title = '로컬 PC 에이전트 실행 (서버 영상트래픽 0원) · 클릭하여 연결 상태 확인';
             }
         }
         if (modalStatus) {

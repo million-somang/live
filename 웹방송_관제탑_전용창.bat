@@ -7,7 +7,7 @@ echo  📡 웹방송 관제탑 - 주소창 없는 전용 앱 창 실행 중...
 echo ========================================================
 echo.
 
-set TARGET_URL=http://127.0.0.1:5000/broadcast?mode=window
+set TARGET_URL=http://127.0.0.1:5000/live-studio?mode=window
 
 :: 1. Google Chrome 시도
 if exist "C:\Program Files\Google\Chrome\Application\chrome.exe" (
