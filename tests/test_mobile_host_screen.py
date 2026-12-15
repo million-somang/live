@@ -1014,3 +1014,160 @@ def test_host_mobile_https_camera_switch_navigation(live_server_url):
         finally:
             context.close()
             browser.close()
+
+
+def test_obs_priority_over_local_camera_and_fallback(live_server_url):
+    """로컬 카메라 활성 중에도 OBS 방송 화면(/api/host/broadcast-frame.jpg)을 우선 표시하고,
+    로컬 카메라는 opacity:0 백그라운드로 OBS 업로드를 유지하며, 404/204 시 로컬 카메라 폴백으로 전환됨을 검증."""
+    import base64
+
+    # 1x1 유효 PNG 이미지 바이트
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+
+        obs_state = {"mode": "200"}
+        cam_upload_count = {"count": 0}
+
+        def _handle_broadcast_frame(route):
+            mode = obs_state["mode"]
+            if mode == "200":
+                route.fulfill(status=200, content_type="image/png", body=tiny_png)
+            elif mode == "204":
+                route.fulfill(status=204, body=b"")
+            else:
+                route.fulfill(status=404, body=b"Not Found")
+
+        def _handle_camera_upload(route):
+            cam_upload_count["count"] += 1
+            route.fulfill(status=200, content_type="application/json", body='{"ok": true}')
+
+        page.route("**/api/host/broadcast-frame.jpg*", _handle_broadcast_frame)
+        page.route("**/api/camera/frame*", _handle_camera_upload)
+
+        try:
+            _login_studio_playwright(page, live_server_url)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+
+            # 가짜 canvas MediaStream 주입 (실제 videoWidth/Height 생성 -> /api/camera/frame 업로드 유도)
+            page.evaluate(
+                """() => {
+                    const c = document.createElement('canvas');
+                    c.width = 64;
+                    c.height = 64;
+                    const ctx = c.getContext('2d');
+                    ctx.fillStyle = '#2563eb';
+                    ctx.fillRect(0, 0, 64, 64);
+                    const fakeStream = c.captureStream(15);
+                    navigator.mediaDevices.getUserMedia = async () => fakeStream;
+                }"""
+            )
+
+            # 1) 로컬 카메라 켜기 (OBS 200 응답 상태)
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function(
+                """() => {
+                    const img = document.getElementById('mobileHostStreamImg');
+                    const badge = document.getElementById('mobileHostVideoModeBadge');
+                    return img && getComputedStyle(img).display === 'block'
+                        && badge && badge.textContent.includes('OBS 송출 화면');
+                }""",
+                timeout=5000,
+            )
+
+            # OBS 우선 표시 상태 & 로컬 카메라 opacity:0 백그라운드 송출 상태 확인
+            obs_active_state = page.evaluate(
+                """() => {
+                    const img = document.getElementById('mobileHostStreamImg');
+                    const cam = document.getElementById('mobileHostCameraVideo');
+                    const badge = document.getElementById('mobileHostVideoModeBadge');
+                    const ph = document.getElementById('mobileHostVideoPlaceholder');
+                    return {
+                        imgDisplay: getComputedStyle(img).display,
+                        imgZ: getComputedStyle(img).zIndex,
+                        camDisplay: getComputedStyle(cam).display,
+                        camOpacity: getComputedStyle(cam).opacity,
+                        camZ: getComputedStyle(cam).zIndex,
+                        camPointer: getComputedStyle(cam).pointerEvents,
+                        phDisplay: getComputedStyle(ph).display,
+                        badgeText: badge ? badge.textContent.trim() : '',
+                    };
+                }"""
+            )
+            assert obs_active_state["imgDisplay"] == "block"
+            assert obs_active_state["imgZ"] == "2"
+            assert obs_active_state["camDisplay"] == "block"
+            assert obs_active_state["camOpacity"] == "0"
+            assert obs_active_state["camZ"] == "1"
+            assert obs_active_state["camPointer"] == "none"
+            assert obs_active_state["phDisplay"] == "none"
+            assert "📺 OBS 송출 화면" in obs_active_state["badgeText"]
+
+            # OBS 화면이 표시되는 동안에도 백그라운드에서 /api/camera/frame 업로드가 지속되는지 검증
+            uploads_before = cam_upload_count["count"]
+            page.wait_for_timeout(450)
+            assert cam_upload_count["count"] > uploads_before, (
+                f"OBS 표시 중 백그라운드 카메라 업로드가 중단됨: before={uploads_before}, after={cam_upload_count['count']}"
+            )
+
+            # 2) /api/host/broadcast-frame.jpg 404 전환 -> 로컬 카메라 폴백
+            obs_state["mode"] = "404"
+            page.wait_for_function(
+                """() => {
+                    const cam = document.getElementById('mobileHostCameraVideo');
+                    const img = document.getElementById('mobileHostStreamImg');
+                    const badge = document.getElementById('mobileHostVideoModeBadge');
+                    return cam && getComputedStyle(cam).opacity === '1'
+                        && img && getComputedStyle(img).display === 'none'
+                        && badge && badge.textContent.includes('카메라 (OBS 대기)');
+                }""",
+                timeout=5000,
+            )
+
+            # 3) 다시 200 복구 -> OBS 화면 재전환 확인
+            obs_state["mode"] = "200"
+            page.wait_for_function(
+                """() => {
+                    const cam = document.getElementById('mobileHostCameraVideo');
+                    const img = document.getElementById('mobileHostStreamImg');
+                    const badge = document.getElementById('mobileHostVideoModeBadge');
+                    return img && getComputedStyle(img).display === 'block'
+                        && cam && getComputedStyle(cam).opacity === '0'
+                        && badge && badge.textContent.includes('OBS 송출 화면');
+                }""",
+                timeout=5000,
+            )
+
+            # 4) 204 빈 응답 전환 -> 로컬 카메라 폴백 재전환 확인
+            obs_state["mode"] = "204"
+            page.wait_for_function(
+                """() => {
+                    const cam = document.getElementById('mobileHostCameraVideo');
+                    const img = document.getElementById('mobileHostStreamImg');
+                    const badge = document.getElementById('mobileHostVideoModeBadge');
+                    return cam && getComputedStyle(cam).opacity === '1'
+                        && img && getComputedStyle(img).display === 'none'
+                        && badge && badge.textContent.includes('카메라 (OBS 대기)');
+                }""",
+                timeout=5000,
+            )
+
+            filtered_console = [
+                c for c in console_errors
+                if "404 (Not Found)" not in c
+            ]
+            filtered_bad = [
+                r for r in bad_responses
+                if not (r.startswith("404 ") and "/api/host/broadcast-frame.jpg" in r)
+            ]
+            _assert_no_errors(page_errors, filtered_console, filtered_bad, label="obs-priority-fallback")
+        finally:
+            context.close()
+            browser.close()

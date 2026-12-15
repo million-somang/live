@@ -122,7 +122,8 @@
         }
 
         #mobileHostCameraVideo {
-            z-index: 4;
+            z-index: 1;
+            pointer-events: none;
         }
 
         #mobileHostCameraVideo.mirrored {
@@ -131,6 +132,28 @@
 
         #mobileHostCaptureCanvas {
             display: none;
+        }
+
+        #mobileHostVideoModeBadge {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            z-index: 10;
+            pointer-events: none;
+            display: none;
+            align-items: center;
+            gap: 5px;
+            border: 1px solid rgba(255, 255, 255, 0.25);
+            background: rgba(15, 23, 42, 0.72);
+            backdrop-filter: blur(8px);
+            color: #f8fafc;
+            border-radius: 999px;
+            padding: 6px 12px;
+            font-size: 0.78rem;
+            font-weight: 800;
+            line-height: 1.2;
+            white-space: nowrap;
+            box-shadow: 0 4px 12px rgba(2, 6, 23, 0.35);
         }
 
         /* 우측 상단 컴팩트 카메라 제어 오버레이 */
@@ -912,6 +935,8 @@
             <video id="mobileHostCameraVideo" autoplay playsinline muted></video>
             <canvas id="mobileHostCaptureCanvas"></canvas>
 
+            <div id="mobileHostVideoModeBadge" aria-live="polite"></div>
+
             <div id="mobileHostCamFabWrap">
                 <div class="mh-cam-btn-row">
                     <button type="button" id="btnMobileHostCamFlip" class="mh-cam-pill">🔄 전환</button>
@@ -1090,6 +1115,7 @@
 
         // 카메라 & 모니터 상태
         let isLocalCameraActive = false;
+        let isObsFrameActive = false;
         let currentFacingMode = 'user';
         let localMediaStream = null;
         let cameraRequestSeq = 0;
@@ -1723,6 +1749,7 @@
         const streamImgEl = document.getElementById('mobileHostStreamImg');
         const placeholderEl = document.getElementById('mobileHostVideoPlaceholder');
         const captureCanvasEl = document.getElementById('mobileHostCaptureCanvas');
+        const videoModeBadgeEl = document.getElementById('mobileHostVideoModeBadge');
         const btnCamToggleEl = document.getElementById('btnMobileHostCamToggle');
         const btnCamFlipEl = document.getElementById('btnMobileHostCamFlip');
         const camHintEl = document.getElementById('mobileHostCamHint');
@@ -1761,18 +1788,67 @@
         }
 
         function updateVideoVisibility() {
+            const hasObsImg = Boolean(isObsFrameActive && streamImgEl && streamImgEl.getAttribute('src'));
+            const hasFallbackImg = Boolean(!isObsFrameActive && streamImgEl && streamImgEl.getAttribute('src'));
+            const hasMonVid = Boolean(monitorVideoEl && monitorVideoEl.srcObject);
+
+            if (hasObsImg) {
+                if (streamImgEl) {
+                    streamImgEl.style.display = 'block';
+                    streamImgEl.style.zIndex = '2';
+                }
+                if (monitorVideoEl) monitorVideoEl.style.display = 'none';
+                if (camVideoEl) {
+                    if (isLocalCameraActive) {
+                        camVideoEl.style.display = 'block';
+                        camVideoEl.style.opacity = '0';
+                        camVideoEl.style.pointerEvents = 'none';
+                        camVideoEl.style.zIndex = '1';
+                    } else {
+                        camVideoEl.style.display = 'none';
+                        camVideoEl.style.opacity = '0';
+                        camVideoEl.style.zIndex = '1';
+                    }
+                }
+                if (placeholderEl) placeholderEl.style.display = 'none';
+                if (videoModeBadgeEl) {
+                    videoModeBadgeEl.textContent = '📺 OBS 송출 화면';
+                    videoModeBadgeEl.style.display = 'inline-flex';
+                }
+                return;
+            }
+
             if (isLocalCameraActive) {
-                if (camVideoEl) camVideoEl.style.display = 'block';
+                if (camVideoEl) {
+                    camVideoEl.style.display = 'block';
+                    camVideoEl.style.opacity = '1';
+                    camVideoEl.style.pointerEvents = 'none';
+                    camVideoEl.style.zIndex = '2';
+                }
                 if (streamImgEl) streamImgEl.style.display = 'none';
                 if (monitorVideoEl) monitorVideoEl.style.display = 'none';
                 if (placeholderEl) placeholderEl.style.display = 'none';
-            } else {
-                if (camVideoEl) camVideoEl.style.display = 'none';
-                const hasImg = Boolean(streamImgEl && streamImgEl.getAttribute('src'));
-                const hasMonVid = Boolean(monitorVideoEl && monitorVideoEl.srcObject);
-                if (streamImgEl) streamImgEl.style.display = hasImg ? 'block' : 'none';
-                if (monitorVideoEl) monitorVideoEl.style.display = hasMonVid ? 'block' : 'none';
-                if (placeholderEl) placeholderEl.style.display = (hasImg || hasMonVid) ? 'none' : 'flex';
+                if (videoModeBadgeEl) {
+                    videoModeBadgeEl.textContent = '📷 카메라 (OBS 대기)';
+                    videoModeBadgeEl.style.display = 'inline-flex';
+                }
+                return;
+            }
+
+            if (camVideoEl) {
+                camVideoEl.style.display = 'none';
+                camVideoEl.style.opacity = '0';
+                camVideoEl.style.zIndex = '1';
+            }
+            if (streamImgEl) {
+                streamImgEl.style.display = hasFallbackImg ? 'block' : 'none';
+                streamImgEl.style.zIndex = '2';
+            }
+            if (monitorVideoEl) monitorVideoEl.style.display = hasMonVid ? 'block' : 'none';
+            if (placeholderEl) placeholderEl.style.display = (hasFallbackImg || hasMonVid) ? 'none' : 'flex';
+            if (videoModeBadgeEl) {
+                videoModeBadgeEl.textContent = '';
+                videoModeBadgeEl.style.display = 'none';
             }
         }
 
@@ -1810,11 +1886,48 @@
             if (['YOUTUBE', 'TIKTOK', 'INSTAGRAM'].includes(hostViewMode)) {
                 return obsUrl(`/api/host/site-mirror/frame.jpg?t=${Date.now()}`);
             }
-            return obsUrl(`/api/camera/latest-frame?cam=${activeMainCam}&t=${Date.now()}`);
+            return obsUrl(`/api/host/broadcast-frame.jpg?t=${Date.now()}`);
+        }
+
+        function applyMonitorBlobToImg(blob, obsActive) {
+            if (!blob || blob.size <= 0 || isPageUnloading || !streamImgEl) return false;
+            const objUrl = URL.createObjectURL(blob);
+            const prevUrl = monitorPrevBlobUrl;
+            monitorPrevBlobUrl = objUrl;
+            isObsFrameActive = Boolean(obsActive);
+            streamImgEl.onload = () => {
+                if (prevUrl && prevUrl !== objUrl) {
+                    try { URL.revokeObjectURL(prevUrl); } catch (e) {}
+                }
+                streamImgEl.onload = null;
+                streamImgEl.onerror = null;
+            };
+            streamImgEl.onerror = () => {
+                try { URL.revokeObjectURL(objUrl); } catch (e) {}
+                if (monitorPrevBlobUrl === objUrl) monitorPrevBlobUrl = '';
+                isObsFrameActive = false;
+                streamImgEl.onload = null;
+                streamImgEl.onerror = null;
+                updateVideoVisibility();
+            };
+            streamImgEl.src = objUrl;
+            updateVideoVisibility();
+            return true;
+        }
+
+        function clearMonitorImgFrame() {
+            isObsFrameActive = false;
+            if (streamImgEl) {
+                streamImgEl.onload = null;
+                streamImgEl.onerror = null;
+                streamImgEl.removeAttribute('src');
+            }
+            revokeMonitorBlobUrl();
+            updateVideoVisibility();
         }
 
         async function pollMonitorFrameOnce() {
-            if (isPageUnloading || isLocalCameraActive || document.visibilityState !== 'visible') {
+            if (isPageUnloading || document.visibilityState !== 'visible') {
                 return;
             }
             if (monitorFrameInFlight) return;
@@ -1830,44 +1943,49 @@
                     signal: ctrl ? ctrl.signal : undefined
                 });
                 if (timeoutId) clearTimeout(timeoutId);
-                if (!res.ok || res.status !== 200 || isPageUnloading || isLocalCameraActive) {
-                    return;
-                }
-                const blob = await res.blob();
-                if (!blob || blob.size <= 0 || isPageUnloading || isLocalCameraActive || !streamImgEl) {
-                    return;
-                }
-                const objUrl = URL.createObjectURL(blob);
-                const prevUrl = monitorPrevBlobUrl;
-                monitorPrevBlobUrl = objUrl;
-                streamImgEl.onload = () => {
-                    if (prevUrl && prevUrl !== objUrl) {
-                        try { URL.revokeObjectURL(prevUrl); } catch (e) {}
+                if (isPageUnloading) return;
+
+                if (res.ok && res.status === 200) {
+                    const blob = await res.blob();
+                    if (isPageUnloading) return;
+                    if (blob && blob.size > 0 && applyMonitorBlobToImg(blob, true)) {
+                        return;
                     }
-                    streamImgEl.onload = null;
-                    streamImgEl.onerror = null;
-                };
-                streamImgEl.onerror = () => {
-                    try { URL.revokeObjectURL(objUrl); } catch (e) {}
-                    if (monitorPrevBlobUrl === objUrl) monitorPrevBlobUrl = '';
-                    streamImgEl.onload = null;
-                    streamImgEl.onerror = null;
-                };
-                streamImgEl.src = objUrl;
-                updateVideoVisibility();
+                }
+
+                // OBS broadcast-frame이 비어있거나 미연결 상태
+                isObsFrameActive = false;
+                if (!isLocalCameraActive && !['YOUTUBE', 'TIKTOK', 'INSTAGRAM'].includes(hostViewMode)) {
+                    try {
+                        const fallbackRes = await fetch(obsUrl(`/api/camera/latest-frame?cam=${activeMainCam}&t=${Date.now()}`), {
+                            cache: 'no-store',
+                            signal: ctrl ? ctrl.signal : undefined
+                        });
+                        if (!isPageUnloading && fallbackRes.ok && fallbackRes.status === 200) {
+                            const fallbackBlob = await fallbackRes.blob();
+                            if (!isPageUnloading && fallbackBlob && fallbackBlob.size > 0 && applyMonitorBlobToImg(fallbackBlob, false)) {
+                                return;
+                            }
+                        }
+                    } catch (e) {}
+                }
+                clearMonitorImgFrame();
             } catch (e) {
                 if (timeoutId) clearTimeout(timeoutId);
+                if (!isPageUnloading) {
+                    clearMonitorImgFrame();
+                }
             } finally {
                 monitorFrameAbortCtrl = null;
                 monitorFrameInFlight = false;
-                if (!isPageUnloading && !isLocalCameraActive && document.visibilityState === 'visible') {
+                if (!isPageUnloading && document.visibilityState === 'visible') {
                     monitorFrameTimer = setTimeout(pollMonitorFrameOnce, 500);
                 }
             }
         }
 
         function startMonitorFallback() {
-            if (isPageUnloading || isLocalCameraActive) return;
+            if (isPageUnloading) return;
             if (document.visibilityState !== 'visible') return;
             if (!monitorFrameTimer && !monitorFrameInFlight) {
                 pollMonitorFrameOnce();
@@ -1979,9 +2097,8 @@
 
         async function startLocalCamera(userTriggered = false) {
             setCamHint('');
-            // 기존 스트림과 모니터 폴링/WebRTC 정리 및 진행 중 요청 무효화
+            // 기존 카메라 트랙과 WebRTC 정리 및 진행 중 요청 무효화 (OBS 모니터 폴링은 백그라운드 유지)
             stopLocalCameraTracks();
-            stopMonitorFramePolling();
             stopMonitorWebRtc();
             const mySeq = ++cameraRequestSeq;
 
@@ -2056,6 +2173,7 @@
                 updateCamControlButtons();
                 updateVideoVisibility();
                 scheduleCameraFrameUpload();
+                startMonitorFallback();
             } catch (err) {
                 if (isPageUnloading || mySeq !== cameraRequestSeq) return;
                 stopLocalCameraTracks();
@@ -2239,9 +2357,8 @@
                 fetchHostData(true);
                 if (isLocalCameraActive) {
                     scheduleCameraFrameUpload();
-                } else {
-                    startMonitorFallback();
                 }
+                startMonitorFallback();
             } else {
                 stopMonitorFramePolling();
                 if (cameraUploadTimer) {
