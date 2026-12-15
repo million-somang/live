@@ -48,7 +48,7 @@
                 <a href="{{ (obs_base_url + '/host') if obs_base_url else '/host' }}" target="_blank" class="btn-header" title="쇼호스트 전용 프롬프터 창 열기">
                     <span>📱 쇼호스트</span>
                 </a>
-                <a id="studioCloudMallLink" href="{{ (mall_base_url + '/live') if mall_base_url else (mall_public_url + '/live') }}" target="_blank" class="btn-header" style="background:#fff1f2; border-color:#fda4af; color:#be123c;" title="선택 상품이 실시간 연동되는 쇼핑몰 라이브 페이지 열기">
+                <a id="studioCloudMallLink" href="{{ (mall_base_url + '/live') if mall_base_url else (mall_public_url + '/live') }}" target="_blank" class="btn-header" title="선택 상품이 실시간 연동되는 쇼핑몰 라이브 페이지 열기">
                     <span>🛍️ 쇼핑몰</span>
                 </a>
                 <button type="button" class="btn-header btn-fullscreen" id="fullscreenToggleBtn" onclick="toggleFullscreen()" title="전체화면 전환">
@@ -710,10 +710,10 @@
                             <span class="yt-tel-metric">
                                 <strong id="ytTelDbValue">-60.0 dB (0%)</strong>
                             </span>
-                            <button type="button" class="yt-tel-pill" id="btnQuickPhoneAudioMonitor" onclick="togglePhoneAudioMonitor()" style="cursor:pointer;">
+                            <button type="button" class="yt-tel-pill" id="btnQuickPhoneAudioMonitor" onclick="togglePhoneAudioMonitor()">
                                 🔇 폰 음성 듣기 꺼짐
                             </button>
-                            <button type="button" class="yt-tel-pill" onclick="openMonitoringTab('all')" style="cursor:pointer; border-color:#93c5fd; color:#1d4ed8;">
+                            <button type="button" class="yt-tel-pill" onclick="openMonitoringTab('all')">
                                 📊 진단 열기
                             </button>
                         </div>
@@ -747,17 +747,17 @@
                                 <div class="card-header">
                                     <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                                         <span class="card-title">▶️🎵📸 동시 송출 제어</span>
-                                        <span id="mainBroadcastStatusPill" class="summary-pill" style="background:#f1f5f9; border:1px solid #cbd5e1; color:#334155;">⚪ 방송 대기</span>
+                                        <span id="mainBroadcastStatusPill" class="summary-pill" style="background:#f1f5f9; color:#475569;">⚪ 방송 대기</span>
                                     </div>
                                     <div style="display:flex; align-items:center; gap:4px; flex-wrap:wrap;">
-                                        <span id="ytRtmpStatusBadge" class="summary-pill" style="background:#fef2f2; color:#b91c1c; border:1px solid #fecaca;">유튜브 대기</span>
-                                        <span id="ttRtmpStatusBadge" class="summary-pill" style="background:#ecfeff; color:#0e7490; border:1px solid #a5f3fc;">틱톡 대기</span>
-                                        <span id="igRtmpStatusBadge" class="summary-pill" style="background:#fdf2f8; color:#be185d; border:1px solid #fbcfe8;">인스타 대기</span>
+                                        <span id="ytRtmpStatusBadge" class="summary-pill" style="background:#fff1f2; color:#be123c;">유튜브 대기</span>
+                                        <span id="ttRtmpStatusBadge" class="summary-pill" style="background:#f0f9ff; color:#0369a1;">틱톡 대기</span>
+                                        <span id="igRtmpStatusBadge" class="summary-pill" style="background:#eef2ff; color:#4338ca;">인스타 대기</span>
                                     </div>
                                 </div>
 
                                 <div style="display:flex; gap:8px; align-items:stretch; flex-wrap:wrap;">
-                                    <button type="button" class="btn-action" id="btnStartSimulcastRtmp" onclick="startSimulcastDirectRtmp()" style="flex:1; background:linear-gradient(135deg, #ef4444 0%, #ec4899 50%, #06b6d4 100%); border:none; color:#fff; font-weight:900; padding:10px 12px;">
+                                    <button type="button" class="btn-action btn-primary" id="btnStartSimulcastRtmp" onclick="startSimulcastDirectRtmp()" style="flex:1; font-weight:900; padding:10px 12px;">
                                         <span>🔴 유튜브 + 틱톡 + 인스타 동시 송출 시작</span>
                                     </button>
                                     <div id="simulcastLiveActiveStatusBox" style="display:none; flex:1; align-items:center; justify-content:center; gap:8px; padding:9px 12px; border-radius:8px; background:#fef2f2; border:2px solid #ef4444; color:#991b1b; font-weight:900;">
