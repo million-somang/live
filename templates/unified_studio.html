@@ -696,6 +696,30 @@
 
                 <!-- 하단 4대 제어 탭 (.controls-pane) -->
                 <aside class="controls-pane">
+                    <!-- 상단 빠른 화면 제어 바 (#obsQuickOverlayBar) -->
+                    <div id="obsQuickOverlayBar" class="obs-quick-bar" aria-label="상단 빠른 화면 제어">
+                        <div class="obs-quick-toggle">
+                            <span class="obs-quick-label">📦 제품 보이기 / 숨기기</span>
+                            <div class="obs-quick-controls">
+                                <span id="productQuickStatusBadge" class="obs-quick-badge is-on">표시 중</span>
+                                <label class="switch" title="방송 화면에 상품 카드 보이기 / 숨기기">
+                                    <input type="checkbox" id="toggleProductQuick" checked onchange="syncProductToggles(this.checked)">
+                                    <span class="slider"></span>
+                                </label>
+                            </div>
+                        </div>
+                        <div class="obs-quick-toggle">
+                            <span class="obs-quick-label">📢 자막 보이기 / 숨기기</span>
+                            <div class="obs-quick-controls">
+                                <span id="tickerQuickStatusBadge" class="obs-quick-badge is-on">송출 중</span>
+                                <label class="switch" title="상단 안내 자막 표시 켜기/끄기">
+                                    <input type="checkbox" id="toggleTickerQuick" checked onchange="syncTickerToggles(this.checked)">
+                                    <span class="slider"></span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
                     <div class="studio-tabs">
                         <button type="button" class="tab-btn active" onclick="switchTab('tab-screen')">
                             <span>🎬 송출·카메라</span>

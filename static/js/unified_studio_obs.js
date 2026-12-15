@@ -1766,6 +1766,7 @@
 
     function updatePinnedVisStatusUI(checked) {
         const badge = document.getElementById('pinnedVisStatusBadge');
+        const quickBadge = document.getElementById('productQuickStatusBadge');
         const btnShow = document.getElementById('btnShowPinnedLive');
         const btnHide = document.getElementById('btnHidePinnedLive');
         if (badge) {
@@ -1774,6 +1775,11 @@
             badge.style.background = checked ? '#ecfdf5' : '#fef2f2';
             badge.style.borderColor = checked ? '#6ee7b7' : '#fecaca';
         }
+        if (quickBadge) {
+            quickBadge.innerText = checked ? '표시 중' : '숨김';
+            quickBadge.classList.toggle('is-on', !!checked);
+            quickBadge.classList.toggle('is-off', !checked);
+        }
         if (btnShow && btnHide) {
             btnShow.classList.toggle('active', !!checked);
             btnHide.classList.toggle('active', !checked);
@@ -1781,7 +1787,7 @@
     }
 
     async function syncPinnedToggles(checked, showNotice = false) {
-        ['togglePinnedShow', 'togglePinnedQuick', 'togglePinnedBottomQuick'].forEach((id) => {
+        ['togglePinnedShow', 'togglePinnedQuick', 'togglePinnedBottomQuick', 'toggleProductQuick', 'toggleProduct'].forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.checked = !!checked;
         });
@@ -1789,6 +1795,10 @@
         await saveWidgetSettings();
         if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
         if (showNotice) toast(checked ? '👁️ 방송 화면에 상품 카드를 표시합니다.' : '🙈 방송 화면에서 상품 카드를 숨겼습니다.');
+    }
+
+    async function syncProductToggles(checked, showNotice = false) {
+        return syncPinnedToggles(checked, showNotice);
     }
 
     async function syncTimerToggles(checked) {
@@ -1802,11 +1812,18 @@
 
     function updateTickerStatusBadgeUI(checked) {
         const badge = document.getElementById('tickerStatusBadge');
-        if (!badge) return;
-        badge.innerText = checked ? '송출 중' : '숨김';
-        badge.style.color = checked ? '#047857' : '#b91c1c';
-        badge.style.background = checked ? '#ecfdf5' : '#fef2f2';
-        badge.style.borderColor = checked ? '#6ee7b7' : '#fecaca';
+        const quickBadge = document.getElementById('tickerQuickStatusBadge');
+        if (badge) {
+            badge.innerText = checked ? '송출 중' : '숨김';
+            badge.style.color = checked ? '#047857' : '#b91c1c';
+            badge.style.background = checked ? '#ecfdf5' : '#fef2f2';
+            badge.style.borderColor = checked ? '#6ee7b7' : '#fecaca';
+        }
+        if (quickBadge) {
+            quickBadge.innerText = checked ? '송출 중' : '숨김';
+            quickBadge.classList.toggle('is-on', !!checked);
+            quickBadge.classList.toggle('is-off', !checked);
+        }
     }
 
     async function syncTickerToggles(checked) {
@@ -1865,6 +1882,10 @@
         if (pinnedEl) {
             if (pinnedQuickEl) pinnedQuickEl.checked = pinnedEl.checked;
             if (pinnedBottomQuickEl) pinnedBottomQuickEl.checked = pinnedEl.checked;
+            const productQuickEl = document.getElementById('toggleProductQuick');
+            const productEl = document.getElementById('toggleProduct');
+            if (productQuickEl) productQuickEl.checked = pinnedEl.checked;
+            if (productEl) productEl.checked = pinnedEl.checked;
             updatePinnedVisStatusUI(pinnedEl.checked);
         }
 
@@ -1973,7 +1994,7 @@
                 });
             }
             if (s.show_pinned !== undefined) {
-                ['togglePinnedShow', 'togglePinnedQuick', 'togglePinnedBottomQuick'].forEach((id) => {
+                ['togglePinnedShow', 'togglePinnedQuick', 'togglePinnedBottomQuick', 'toggleProductQuick', 'toggleProduct'].forEach((id) => {
                     const el = document.getElementById(id);
                     if (el) el.checked = s.show_pinned;
                 });
@@ -5550,6 +5571,7 @@
         onLogoOpacityChange,
         onOverlayScaleChange,
         syncPinnedToggles,
+        syncProductToggles,
         syncTimerToggles,
         syncTickerToggles,
         syncToastToggles,
