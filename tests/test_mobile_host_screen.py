@@ -10,6 +10,7 @@
 - 호스트 프롬프트 팝업(#hostPromptModal) 열기/실시간 동기화/CSRF 확인·닫기(200)/닫힘 후 2/3+1/3 레이아웃 보존
 """
 
+import json
 import logging
 import os
 import shutil
@@ -658,14 +659,15 @@ def test_host_prompt_popup_sync_csrf_dismiss_and_close(live_server_url):
             )
             assert seed_statuses == [200, 200, 200], f"프롬프트 데이터 시드 실패: {seed_statuses}"
 
-            # 폴링으로 동기화될 때까지 대기 후 팝업 열기
+            # 폴링으로 동기화될 때까지 대기 (새 지시/질문 수신 시 팝업 자동 오픈)
             page.wait_for_function(
                 """() => {
                     const cue = document.getElementById('mobilePromptCueText');
-                    return cue && cue.textContent.includes('지금 1번 니트 소재 클로즈업');
+                    const modal = document.getElementById('hostPromptModal');
+                    return cue && cue.textContent.includes('지금 1번 니트 소재 클로즈업')
+                        && modal && modal.classList.contains('is-open');
                 }"""
             )
-            page.click("#btnOpenHostPromptPopup")
             page.wait_for_selector("#hostPromptModal", state="visible")
 
             assert "지금 1번 니트 소재 클로즈업 해주세요" in page.locator("#mobilePromptCueText").inner_text()
@@ -1168,6 +1170,105 @@ def test_obs_priority_over_local_camera_and_fallback(live_server_url):
                 if not (r.startswith("404 ") and "/api/host/broadcast-frame.jpg" in r)
             ]
             _assert_no_errors(page_errors, filtered_console, filtered_bad, label="obs-priority-fallback")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_host_prompt_modal_auto_opens_on_new_cue_and_respects_dismiss(live_server_url):
+    """새 PD 지시(latest_cue) 또는 고정 질문(pinned_question) 수신 시 #hostPromptModal이 자동 오픈되고, 닫기 후 동일 키로는 재오픈되지 않는지 검증."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        try:
+            _login_studio_playwright(page, live_server_url)
+
+            poll_state = {
+                "latest_cue": None,
+                "pinned_question": None,
+                "poll_count": 0,
+            }
+
+            def handle_host_data(route):
+                poll_state["poll_count"] += 1
+                payload = {
+                    "is_live": False,
+                    "broadcast_started_ms": None,
+                    "latest_cue": poll_state["latest_cue"],
+                    "pinned_question": poll_state["pinned_question"],
+                    "timer": {"active": False, "remaining_seconds": 0},
+                    "pinned_product": None,
+                    "all_products": [],
+                    "recent_chats": [],
+                    "stats": {"chats": 0},
+                }
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(payload, ensure_ascii=False),
+                )
+
+            page.route("**/api/host/data*", handle_host_data)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#mobileHostShell")
+            page.wait_for_function("() => true")
+            page.wait_for_timeout(300)
+
+            modal = page.locator("#hostPromptModal")
+            assert not modal.is_visible()
+            assert "is-open" not in (modal.get_attribute("class") or "")
+
+            # 1) 새 latest_cue 수신 -> 자동 오픈
+            poll_state["latest_cue"] = {
+                "id": 101,
+                "cue_text": "첫 번째 긴급 지시입니다",
+                "priority": "URGENT",
+                "created_at": "2026-12-16 01:00:00",
+            }
+            page.wait_for_selector("#hostPromptModal.is-open", state="visible", timeout=5000)
+            assert "첫 번째 긴급 지시입니다" in page.locator("#mobilePromptCueText").inner_text()
+
+            # 2) 닫기 버튼 클릭 -> 닫힘 유지, 동일 cue로 재오픈되지 않음
+            page.click("#btnCloseHostPromptPopup")
+            page.wait_for_selector("#hostPromptModal", state="hidden", timeout=3000)
+            assert "is-open" not in (modal.get_attribute("class") or "")
+
+            polls_after_close = poll_state["poll_count"]
+            page.wait_for_function(
+                "(target) => window.__pollCheckCount ? window.__pollCheckCount >= target : true",
+                arg=polls_after_close,
+            )
+            page.wait_for_timeout(2300)
+            assert poll_state["poll_count"] >= polls_after_close + 1
+            assert not modal.is_visible()
+            assert "is-open" not in (modal.get_attribute("class") or "")
+
+            # 3) 더 새로운 latest_cue 도착 -> 다시 자동 오픈
+            poll_state["latest_cue"] = {
+                "id": 102,
+                "cue_text": "두 번째 새로운 지시입니다",
+                "priority": "NORMAL",
+                "created_at": "2026-12-16 01:00:10",
+            }
+            page.wait_for_selector("#hostPromptModal.is-open", state="visible", timeout=5000)
+            assert "두 번째 새로운 지시입니다" in page.locator("#mobilePromptCueText").inner_text()
+
+            # 4) Escape 닫기 후 새로운 pinned_question 수신 -> 다시 자동 오픈
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#hostPromptModal", state="hidden", timeout=3000)
+
+            poll_state["pinned_question"] = {
+                "user": "박쇼퍼",
+                "question": "사이즈 정사이즈인가요?",
+                "platform": "YOUTUBE",
+                "pinned_at": "2026-12-16 01:00:20",
+            }
+            page.wait_for_selector("#hostPromptModal.is-open", state="visible", timeout=5000)
+            assert "사이즈 정사이즈인가요?" in page.locator("#mobilePromptQuestionText").inner_text()
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="prompt-auto-open")
         finally:
             context.close()
             browser.close()

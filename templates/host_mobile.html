@@ -1106,6 +1106,8 @@
         let latestQuestionData = null;
         let latestTimerData = null;
         let latestPinnedProduct = null;
+        let lastAutoOpenedCueKey = null;
+        let lastAutoOpenedQuestionKey = null;
 
         let isFetchingHostData = false;
         let pendingHostRefresh = false;
@@ -1283,6 +1285,7 @@
 
         if (btnClearCueEl) {
             btnClearCueEl.addEventListener('click', async () => {
+                lastAutoOpenedCueKey = null;
                 renderPromptCue(null);
                 updatePromptAlertBadge();
                 try {
@@ -1294,6 +1297,7 @@
 
         if (btnClearQuestionEl) {
             btnClearQuestionEl.addEventListener('click', async () => {
+                lastAutoOpenedQuestionKey = null;
                 renderPromptQuestion(null);
                 updatePromptAlertBadge();
                 try {
@@ -1345,6 +1349,20 @@
                 badgeEl.textContent = '';
                 badgeEl.classList.remove('has-alert');
             }
+        }
+
+        function getPromptCueKey(cue) {
+            if (!cue || !(cue.cue_text || cue.message)) return null;
+            if (cue.id !== undefined && cue.id !== null && String(cue.id) !== '') {
+                return String(cue.id);
+            }
+            return `${cue.created_at || ''}|${cue.cue_text || cue.message || ''}`;
+        }
+
+        function getPromptQuestionKey(q) {
+            if (!q || !q.question) return null;
+            const base = `${q.user || ''}|${q.question || ''}`;
+            return q.pinned_at ? `${String(q.pinned_at)}|${base}` : base;
         }
 
         function renderPromptCue(cue) {
@@ -2229,6 +2247,8 @@
             broadcastStartMs = null;
             isBroadcastLive = false;
             updatePromptClock();
+            lastAutoOpenedCueKey = null;
+            lastAutoOpenedQuestionKey = null;
             renderPromptCue(null);
             renderPromptQuestion(null);
             renderPromptTimer(null);
@@ -2301,6 +2321,25 @@
                 renderPromptQuestion(data.pinned_question);
                 renderPromptTimer(data.timer);
                 updatePromptAlertBadge();
+
+                const cueKey = getPromptCueKey(data.latest_cue);
+                const questionKey = getPromptQuestionKey(data.pinned_question);
+                let shouldAutoOpenPrompt = false;
+                if (cueKey && cueKey !== lastAutoOpenedCueKey) {
+                    lastAutoOpenedCueKey = cueKey;
+                    shouldAutoOpenPrompt = true;
+                } else if (!cueKey) {
+                    lastAutoOpenedCueKey = null;
+                }
+                if (questionKey && questionKey !== lastAutoOpenedQuestionKey) {
+                    lastAutoOpenedQuestionKey = questionKey;
+                    shouldAutoOpenPrompt = true;
+                } else if (!questionKey) {
+                    lastAutoOpenedQuestionKey = null;
+                }
+                if (shouldAutoOpenPrompt) {
+                    setHostPromptModalOpen(true);
+                }
 
                 renderPinnedProduct(data.pinned_product || null);
                 renderAllProductsList(data.all_products || [], data.pinned_product || null);
