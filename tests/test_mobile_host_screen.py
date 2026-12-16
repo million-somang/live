@@ -1309,3 +1309,19 @@ def test_host_prompt_modal_auto_opens_on_new_cue_and_respects_dismiss(live_serve
         finally:
             context.close()
             browser.close()
+
+
+def test_host_mobile_camera_portrait_constraints_contract(isolated_env):
+    """/host/mobile HTML에 세로형(720x1280, 9:16) 카메라 제약 및 가로 프레임 9:16 중앙 크롭 로직이 포함되고 1280x720 가로 제약이 제거되었는지 검증."""
+    client = live_commerce_server.app.test_client()
+    _set_studio_session(client, isolated_env["admin_user"])
+    res = client.get("/host/mobile")
+    assert res.status_code == 200
+    html = res.get_data(as_text=True)
+
+    assert "width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }" in html
+    assert "aspectRatio: { ideal: 9 / 16 }" in html
+    assert "width: { ideal: 1280 }, height: { ideal: 720 }" not in html
+    assert "if (vw > vh)" in html
+    assert "Math.round(vh * 9 / 16)" in html
+

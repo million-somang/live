@@ -2105,10 +2105,19 @@
             }
             const vw = camVideoEl.videoWidth;
             const vh = camVideoEl.videoHeight;
+            let sx = 0;
+            let sy = 0;
+            let sw = vw;
+            let sh = vh;
+            if (vw > vh) {
+                sh = vh;
+                sw = Math.max(1, Math.min(vw, Math.round(vh * 9 / 16)));
+                sx = Math.max(0, Math.floor((vw - sw) / 2));
+            }
             const maxDim = 540;
-            const scale = Math.min(maxDim / Math.max(vw, vh), 1);
-            const cw = Math.max(1, Math.round(vw * scale));
-            const ch = Math.max(1, Math.round(vh * scale));
+            const scale = Math.min(maxDim / Math.max(sw, sh), 1);
+            const cw = Math.max(1, Math.round(sw * scale));
+            const ch = Math.max(1, Math.round(sh * scale));
             if (captureCanvasEl.width !== cw || captureCanvasEl.height !== ch) {
                 captureCanvasEl.width = cw;
                 captureCanvasEl.height = ch;
@@ -2121,10 +2130,10 @@
             if (currentFacingMode === 'user') {
                 ctx.save();
                 ctx.scale(-1, 1);
-                ctx.drawImage(camVideoEl, -cw, 0, cw, ch);
+                ctx.drawImage(camVideoEl, sx, sy, sw, sh, -cw, 0, cw, ch);
                 ctx.restore();
             } else {
-                ctx.drawImage(camVideoEl, 0, 0, cw, ch);
+                ctx.drawImage(camVideoEl, sx, sy, sw, sh, 0, 0, cw, ch);
             }
 
             cameraUploadInFlight = true;
@@ -2185,7 +2194,8 @@
 
             try {
                 const constraintsList = [
-                    { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+                    { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 } }, audio: false },
+                    { video: { facingMode: { ideal: currentFacingMode }, aspectRatio: { ideal: 9 / 16 } }, audio: false },
                     { video: { facingMode: currentFacingMode }, audio: false },
                     { video: true, audio: false }
                 ];
