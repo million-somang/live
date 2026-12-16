@@ -1325,3 +1325,101 @@ def test_host_mobile_camera_portrait_constraints_contract(isolated_env):
     assert "if (vw > vh)" in html
     assert "Math.round(vh * 9 / 16)" in html
 
+
+def test_host_mobile_portrait_video_contain_and_overlay_fit(live_server_url):
+    """모바일 뷰포트(390x844)에서 세로 영상 요소 object-fit: contain 및 #mobileHostOverlayIframe 720x1280 비율 축소·경계 내 맞춤을 검증."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+
+        def _handle_camera_upload(route):
+            route.fulfill(status=200, content_type="application/json", body='{"ok": true}')
+
+        def _handle_host_data(route):
+            payload = {
+                "is_live": False,
+                "broadcast_started_ms": None,
+                "latest_cue": None,
+                "pinned_question": None,
+                "timer": {"active": False, "remaining_seconds": 0},
+                "pinned_product": None,
+                "all_products": [],
+                "recent_chats": [],
+                "stats": {"chats": 0},
+                "host_view_mode": {"mode": "MONITOR"},
+            }
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(payload, ensure_ascii=False),
+            )
+
+        page.route("**/api/camera/frame*", _handle_camera_upload)
+        page.route("**/api/host/data*", _handle_host_data)
+
+        try:
+            _login_studio_playwright(page, live_server_url)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#mobileHostVideoSection")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+
+            # 1) 세 개 영상/이미지 요소 모두 computed objectFit === 'contain' 확인
+            object_fits = page.evaluate(
+                """() => ({
+                    camera: getComputedStyle(document.getElementById('mobileHostCameraVideo')).objectFit,
+                    streamImg: getComputedStyle(document.getElementById('mobileHostStreamImg')).objectFit,
+                    monitorVideo: getComputedStyle(document.getElementById('mobileHostMonitorVideo')).objectFit,
+                })"""
+            )
+            assert object_fits["camera"] == "contain", object_fits
+            assert object_fits["streamImg"] == "contain", object_fits
+            assert object_fits["monitorVideo"] == "contain", object_fits
+
+            # 2) 가짜 세로 9:16 MediaStream 주입 후 카메라 활성화 -> 오버레이 iframe 표시
+            page.evaluate(
+                """() => {
+                    const c = document.createElement('canvas');
+                    c.width = 72;
+                    c.height = 128;
+                    const ctx = c.getContext('2d');
+                    ctx.fillStyle = '#0f172a';
+                    ctx.fillRect(0, 0, 72, 128);
+                    const fakeStream = c.captureStream(15);
+                    navigator.mediaDevices.getUserMedia = async () => fakeStream;
+                }"""
+            )
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function(
+                """() => {
+                    const overlay = document.getElementById('mobileHostOverlayIframe');
+                    return overlay && getComputedStyle(overlay).display === 'block';
+                }""",
+                timeout=5000,
+            )
+
+            section_box = page.locator("#mobileHostVideoSection").bounding_box()
+            overlay_box = page.locator("#mobileHostOverlayIframe").bounding_box()
+            assert section_box is not None
+            assert overlay_box is not None
+            assert overlay_box["width"] > 0 and overlay_box["height"] > 0
+
+            # 상단/하단 경계 안에 100% 들어와 잘리지 않음을 검증
+            assert overlay_box["y"] >= section_box["y"] - 1, (overlay_box, section_box)
+            assert (
+                overlay_box["y"] + overlay_box["height"]
+                <= section_box["y"] + section_box["height"] + 1
+            ), (overlay_box, section_box)
+            assert overlay_box["x"] >= section_box["x"] - 1, (overlay_box, section_box)
+            assert (
+                overlay_box["x"] + overlay_box["width"]
+                <= section_box["x"] + section_box["width"] + 1
+            ), (overlay_box, section_box)
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="portrait-overlay-fit")
+        finally:
+            context.close()
+            browser.close()
+
+

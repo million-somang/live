@@ -103,7 +103,8 @@
             inset: 0;
             width: 100%;
             height: 100%;
-            object-fit: cover;
+            object-fit: contain;
+            object-position: center center;
             display: none;
             background: #020617;
         }
@@ -132,9 +133,11 @@
 
         #mobileHostOverlayIframe {
             position: absolute;
-            inset: 0;
-            width: 100%;
-            height: 100%;
+            left: 50%;
+            top: 50%;
+            width: 720px;
+            height: 1280px;
+            transform-origin: center center;
             border: none;
             pointer-events: none;
             z-index: 3;
@@ -148,7 +151,7 @@
 
         #mobileHostVideoModeBadge {
             position: absolute;
-            top: 10px;
+            top: calc(10px + env(safe-area-inset-top, 0px));
             left: 10px;
             z-index: 10;
             pointer-events: none;
@@ -171,7 +174,7 @@
         /* 우측 상단 컴팩트 카메라 제어 오버레이 */
         #mobileHostCamFabWrap {
             position: absolute;
-            top: 10px;
+            top: calc(10px + env(safe-area-inset-top, 0px));
             right: 10px;
             z-index: 10;
             display: flex;
@@ -1775,10 +1778,25 @@
         /* =========================================================
            상단 2/3 카메라 제어 & 모니터 프레임 폴백
            ========================================================= */
+        const videoSectionEl = document.getElementById('mobileHostVideoSection');
         const camVideoEl = document.getElementById('mobileHostCameraVideo');
         const monitorVideoEl = document.getElementById('mobileHostMonitorVideo');
         const streamImgEl = document.getElementById('mobileHostStreamImg');
         const overlayIframeEl = document.getElementById('mobileHostOverlayIframe');
+
+        function resizeMobileOverlayIframe() {
+            if (!overlayIframeEl || !videoSectionEl) return;
+            const w = videoSectionEl.clientWidth || 0;
+            const h = videoSectionEl.clientHeight || 0;
+            if (w <= 0 || h <= 0) return;
+            const scale = Math.min(w / 720, h / 1280);
+            overlayIframeEl.style.transform = 'translate(-50%, -50%) scale(' + scale + ')';
+        }
+
+        if (typeof ResizeObserver !== 'undefined' && videoSectionEl) {
+            new ResizeObserver(resizeMobileOverlayIframe).observe(videoSectionEl);
+        }
+        window.addEventListener('resize', resizeMobileOverlayIframe);
         const placeholderEl = document.getElementById('mobileHostVideoPlaceholder');
         const captureCanvasEl = document.getElementById('mobileHostCaptureCanvas');
         const videoModeBadgeEl = document.getElementById('mobileHostVideoModeBadge');
@@ -1830,6 +1848,7 @@
                 if (overlayIframeEl) {
                     overlayIframeEl.style.display = 'block';
                     overlayIframeEl.style.zIndex = '3';
+                    resizeMobileOverlayIframe();
                 }
                 if (streamImgEl) streamImgEl.style.display = 'none';
                 if (monitorVideoEl) monitorVideoEl.style.display = 'none';
