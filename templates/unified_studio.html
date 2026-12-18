@@ -9,6 +9,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/css/light_theme.css">
     <link rel="stylesheet" href="/static/css/unified_studio.css">
+    <script src="/static/js/studio_common.js"></script>
     <script src="/static/js/local_agent_bridge.js"></script>
 </head>
 <body class="font-regular">
@@ -193,6 +194,23 @@
                     </div>
                 </div>
 
+                <!-- R3: 관제탑 상단 1클릭 효과음·BGM 빠른 바 (#studioAudioQuickBar) -->
+                <div id="studioAudioQuickBar" class="studio-audio-quick-bar" aria-label="빠른 효과음 및 BGM 제어">
+                    <div class="audio-quick-left">
+                        <span class="audio-quick-label">🔊 효과음</span>
+                        <div id="sfxQuickPadGrid" class="sfx-quick-pad-grid" data-audio-sync-role="sfx-grid">
+                            <button type="button" class="ax-sfx-btn sfx-quick-btn" data-sound-slot="sfx_clap" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_clap')">👏 박수</button>
+                            <button type="button" class="ax-sfx-btn sfx-quick-btn" data-sound-slot="sfx_order_thanks" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_order_thanks')">🔔 주문 감사</button>
+                            <button type="button" class="ax-sfx-btn sfx-quick-btn" data-sound-slot="sfx_timesale" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_timesale')">⚡ 타임세일</button>
+                        </div>
+                    </div>
+                    <div class="audio-quick-right">
+                        <button type="button" id="btnQuickBgmPlayStop" class="btn-guide-mini" data-audio-sync-role="bgm-toggle">▶️ BGM 재생</button>
+                        <span id="quickDuckingBadge" class="ax-pill-muted ax-ducking-badge" data-audio-sync-role="ducking-badge">🦆 덕킹 대기</span>
+                        <button type="button" id="btnOpenAudioManagerFromQuick" class="btn-guide-mini" data-audio-sync-role="open-manager">🎵 음원 관리</button>
+                    </div>
+                </div>
+
                 <!-- 관제탑 내부 3단 탭 전환 바 -->
                 <div class="bc-main-tabs" role="tablist">
                     <button type="button" class="bc-main-tab-btn active" data-bc-tab-btn="chat" onclick="switchBroadcastMainTab('chat')">💬 실시간 채팅</button>
@@ -251,6 +269,15 @@
                                         </div>
                                     </div>
                                 </div>
+                            </div>
+
+                            <!-- R5: 실시간 채팅 분위기 1줄 요약 배너 (#studioChatTipBanner) -->
+                            <div id="studioChatTipBanner" class="studio-chat-tip-banner" style="display:none;" role="status" aria-live="polite">
+                                <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+                                    <span id="studioChatTipText" class="studio-chat-tip-text"></span>
+                                    <span id="studioChatTipDetail" class="studio-chat-tip-detail"></span>
+                                </div>
+                                <button type="button" id="btnDismissStudioChatTip" class="btn-guide-mini" onclick="window.dismissStudioChatTip && window.dismissStudioChatTip()" title="현재 팁 닫기">✕</button>
                             </div>
 
                             <!-- 실시간 채팅 스트림 -->
@@ -459,6 +486,48 @@
                                     <button type="button" class="btn-action" onclick="openHostSiteControllerFromBroadcast()" style="font-size:0.74rem;">
                                         🕹️ 웹사이트 원격 조작·로그인 창 열기
                                     </button>
+                                </div>
+
+                                <!-- R3: 효과음 패드 & BGM 자동 덕킹 콘솔 (#studioSfxBgmCard — 표준 고유 ID 보유) -->
+                                <div id="studioSfxBgmCard" class="side-card ax-assist-card">
+                                    <div class="side-card-title">
+                                        <span>🎵 효과음 패드 · BGM 자동 덕킹</span>
+                                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                            <span id="duckingStatusBadge" class="summary-pill ax-ducking-badge" data-audio-sync-role="ducking-badge">🦆 덕킹 대기</span>
+                                            <button type="button" id="btnOpenAudioManagerModal" class="btn-header" data-audio-sync-role="open-manager">📁 음원 관리</button>
+                                        </div>
+                                    </div>
+                                    <div id="sfxPadGrid" class="sfx-pad-grid" data-audio-sync-role="sfx-grid">
+                                        <button type="button" class="btn-action ax-sfx-btn sfx-pad-btn" data-sound-slot="sfx_clap" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_clap')">👏 박수</button>
+                                        <button type="button" class="btn-action ax-sfx-btn sfx-pad-btn" data-sound-slot="sfx_order_thanks" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_order_thanks')">🔔 주문 감사</button>
+                                        <button type="button" class="btn-action ax-sfx-btn sfx-pad-btn" data-sound-slot="sfx_timesale" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_timesale')">⚡ 타임세일 시작</button>
+                                        <button type="button" class="btn-action ax-sfx-btn sfx-pad-btn" data-sound-slot="sfx_fanfare" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_fanfare')">🎉 당첨 팡파레</button>
+                                        <button type="button" class="btn-action ax-sfx-btn sfx-pad-btn" data-sound-slot="sfx_attention" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_attention')">📣 주목 알람</button>
+                                    </div>
+                                    <div class="bgm-control-box">
+                                        <div class="bgm-track-row">
+                                            <select id="bgmTrackSelect" class="form-control" data-audio-sync-role="bgm-select">
+                                                <option value="bgm_lounge">🎵 잔잔한 라운지</option>
+                                                <option value="bgm_upbeat">🎶 경쾌한 라이브 팝</option>
+                                            </select>
+                                            <button type="button" id="btnBgmPlayStop" class="btn-action btn-primary" data-audio-sync-role="bgm-toggle">▶️ BGM 재생</button>
+                                        </div>
+                                        <div class="bgm-slider-row">
+                                            <span class="form-label" style="white-space:nowrap;">🔈 BGM 볼륨</span>
+                                            <input type="range" id="bgmVolumeSlider" min="0" max="100" step="1" value="35" data-audio-sync-role="bgm-volume" style="flex:1;">
+                                            <strong id="bgmVolumeVal" class="ax-num" data-audio-sync-role="bgm-volume-val">35%</strong>
+                                        </div>
+                                        <div class="toggle-row">
+                                            <div>
+                                                <div style="font-size:0.78rem; font-weight:800;">🦆 말할 때 BGM 자동 낮춤 (덕킹)</div>
+                                                <div style="font-size:0.68rem; color:#64748b;">호스트 음성이 감지되면 배경음악을 자동으로 부드럽게 낮춥니다.</div>
+                                            </div>
+                                            <label class="switch">
+                                                <input type="checkbox" id="chkAutoDucking" checked data-audio-sync-role="ducking-toggle">
+                                                <span class="slider"></span>
+                                            </label>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -718,10 +787,28 @@
                             <button type="button" class="yt-tel-pill" id="btnQuickPhoneAudioMonitor" onclick="togglePhoneAudioMonitor()">
                                 🔇 폰 음성 듣기 꺼짐
                             </button>
+                            <button type="button" class="yt-tel-pill" id="btnOpenRehearsalModal" onclick="window.StudioClipRecorder && window.StudioClipRecorder.openRehearsalModal()">
+                                🎬 10초 리허설
+                            </button>
+                            <button type="button" class="yt-tel-pill yt-tel-pill-accent" id="btnQuickSaveClip" onclick="window.StudioClipRecorder && window.StudioClipRecorder.saveHighlightClip()">
+                                ✂️ 9:16 클립 저장
+                            </button>
                             <button type="button" class="yt-tel-pill" onclick="openMonitoringTab('all')">
                                 📊 진단 열기
                             </button>
                         </div>
+                    </div>
+
+                    <!-- R2: 장면(Scene) 원클릭 프리셋 바 (#scenePresetBar — #ytMonitorTelemetryBar 아래 배치) -->
+                    <div id="scenePresetBar" class="scene-preset-bar" role="group" aria-label="방송 장면 원클릭 프리셋">
+                        <span class="scene-preset-title">🎬 장면 프리셋</span>
+                        <div class="scene-preset-btn-group">
+                            <button type="button" id="btnScene_waiting" class="scene-preset-btn" data-scene-id="waiting" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('waiting')">⏳ 대기</button>
+                            <button type="button" id="btnScene_opening" class="scene-preset-btn" data-scene-id="opening" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('opening')">🎉 오프닝</button>
+                            <button type="button" id="btnScene_showcase" class="scene-preset-btn" data-scene-id="showcase" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('showcase')">📌 상품 소개</button>
+                            <button type="button" id="btnScene_closing" class="scene-preset-btn" data-scene-id="closing" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('closing')">🔥 마감 임박</button>
+                        </div>
+                        <span id="activeSceneBadge" class="ax-pill-muted">🎬 기본 화면</span>
                     </div>
                 </div>
 
@@ -747,6 +834,54 @@
                              탭 1: 🎬 송출·카메라 (#tab-screen)
                              ============================================ -->
                         <div class="tab-content active" id="tab-screen">
+                            <!-- R1: 방송 전 1분 자동 점검 카드 (#preflightCheckCard — #youtubeDirectCard 바로 위) -->
+                            <div class="control-card ax-assist-card" id="preflightCheckCard">
+                                <div class="card-header">
+                                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                        <span class="card-title">✅ 방송 전 1분 자동 점검</span>
+                                        <span id="pfOverallBadge" class="summary-pill ax-pf-badge-warn" data-pf-summary-badge="true">점검 중...</span>
+                                    </div>
+                                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                        <button type="button" class="btn-guide-mini" id="btnOpenPaymentAccountModal" onclick="window.StudioAssist && window.StudioAssist.openPreflightPaymentModal()">💳 입금 계좌 설정</button>
+                                        <button type="button" class="btn-guide-mini" id="btnRefreshPreflight">🔄 다시 점검</button>
+                                    </div>
+                                </div>
+                                <div class="pf-checklist-grid">
+                                    <div id="pfItem_camera" class="pf-check-row" data-pf-key="camera">
+                                        <div class="pf-row-main">
+                                            <span class="pf-row-status" data-pf-role="status">⏳</span>
+                                            <span class="pf-row-label">카메라 수신 OK</span>
+                                            <button type="button" class="btn-guide-mini pf-row-action" data-pf-role="fix-btn" onclick="window.StudioAssist && window.StudioAssist.navigateToPreflightFix('camera')">카메라 열기</button>
+                                        </div>
+                                        <div class="pf-row-detail" data-pf-role="message" style="display:none;"></div>
+                                    </div>
+                                    <div id="pfItem_mic" class="pf-check-row" data-pf-key="mic">
+                                        <div class="pf-row-main">
+                                            <span class="pf-row-status" data-pf-role="status">⏳</span>
+                                            <span class="pf-row-label">마이크 음량 감지 OK</span>
+                                            <button type="button" class="btn-guide-mini pf-row-action" data-pf-role="fix-btn" onclick="window.StudioAssist && window.StudioAssist.navigateToPreflightFix('mic')">마이크 켜기</button>
+                                        </div>
+                                        <div class="pf-row-detail" data-pf-role="message" style="display:none;"></div>
+                                    </div>
+                                    <div id="pfItem_pinned_product" class="pf-check-row" data-pf-key="pinned_product">
+                                        <div class="pf-row-main">
+                                            <span class="pf-row-status" data-pf-role="status">⏳</span>
+                                            <span class="pf-row-label">핀 상품 선택 OK</span>
+                                            <button type="button" class="btn-guide-mini pf-row-action" data-pf-role="fix-btn" onclick="window.StudioAssist && window.StudioAssist.navigateToPreflightFix('pinned_product')">상품 선택</button>
+                                        </div>
+                                        <div class="pf-row-detail" data-pf-role="message" style="display:none;"></div>
+                                    </div>
+                                    <div id="pfItem_payment_account" class="pf-check-row" data-pf-key="payment_account">
+                                        <div class="pf-row-main">
+                                            <span class="pf-row-status" data-pf-role="status">⏳</span>
+                                            <span class="pf-row-label">결제/입금 계좌 설정 OK</span>
+                                            <button type="button" class="btn-guide-mini pf-row-action" data-pf-role="fix-btn" onclick="window.StudioAssist && window.StudioAssist.openPreflightPaymentModal()">계좌 설정</button>
+                                        </div>
+                                        <div class="pf-row-detail" data-pf-role="message" style="display:none;"></div>
+                                    </div>
+                                </div>
+                            </div>
+
                             <!-- 동시 송출 원클릭 제어 카드 -->
                             <div class="control-card" id="youtubeDirectCard">
                                 <div class="card-header">
@@ -888,6 +1023,31 @@
                                         </div>
                                     </div>
                                 </details>
+                            </div>
+
+                            <!-- R4: 리허설 10초 녹화 & 9:16 숏폼 하이라이트 클립 카드 (#studioRehearsalClipCard — #youtubeDirectCard 아래) -->
+                            <div class="control-card ax-assist-card" id="studioRehearsalClipCard">
+                                <div class="card-header">
+                                    <span class="card-title">🎬 리허설 녹화 · 9:16 하이라이트 클립</span>
+                                    <span id="clipBufferStatusBadge" class="summary-pill ax-pill-indigo">9:16 링버퍼 대기</span>
+                                </div>
+                                <p style="font-size:0.75rem; color:#475569; line-height:1.45;">
+                                    방송 시작 전 10초 리허설로 내 목소리와 화면을 바로 점검하고, 방송 중에는 직전 구간을 9:16 릴스·쇼츠 영상으로 즉시 저장할 수 있습니다.
+                                </p>
+                                <div class="clip-control-row">
+                                    <div class="form-row" style="min-width:120px;">
+                                        <label class="form-label" for="clipWindowSecSelect">저장 구간</label>
+                                        <select id="clipWindowSecSelect" class="form-control">
+                                            <option value="30" selected>직전 30초 (권장)</option>
+                                            <option value="60">직전 60초</option>
+                                        </select>
+                                    </div>
+                                    <div class="clip-btn-group">
+                                        <button type="button" id="btnStartRehearsalCard" class="btn-action" onclick="window.StudioClipRecorder && window.StudioClipRecorder.openRehearsalModal()">🎬 10초 리허설</button>
+                                        <button type="button" id="btnSaveHighlightClip" class="btn-action btn-primary" onclick="window.StudioClipRecorder && window.StudioClipRecorder.saveHighlightClip()">✂️ 9:16 클립 저장</button>
+                                        <button type="button" id="btnOpenClipArchiveModal" class="btn-action btn-charcoal" onclick="window.StudioClipRecorder && window.StudioClipRecorder.openClipArchiveModal()">🎞️ 클립 보관함</button>
+                                    </div>
+                                </div>
                             </div>
 
                             <!-- 5단 서브탭: 카메라·화면 / 마이크·음성 / 유튜브 / 틱톡 / 인스타 -->
@@ -1073,6 +1233,48 @@
                                             <option value="160">160 kbps · 48 kHz (고음질)</option>
                                             <option value="192">192 kbps · 48 kHz (최고음질)</option>
                                         </select>
+                                    </div>
+                                </div>
+
+                                <!-- R3: 음향 콘솔 요약 카드 (#studioAudioConsoleCard — 중복 ID 없이 data-audio-sync-role 동기화) -->
+                                <div id="studioAudioConsoleCard" class="control-card ax-assist-card">
+                                    <div class="card-header">
+                                        <span class="card-title">🎵 효과음 · BGM 덕킹 콘솔</span>
+                                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                            <span id="duckingConsoleStatusBadge" class="summary-pill ax-ducking-badge" data-audio-sync-role="ducking-badge">🦆 덕킹 대기</span>
+                                            <button type="button" id="btnOpenAudioManagerFromTab" class="btn-guide-mini" data-audio-sync-role="open-manager">📁 음원 관리</button>
+                                        </div>
+                                    </div>
+                                    <div id="sfxConsolePadGrid" class="sfx-pad-grid" data-audio-sync-role="sfx-grid">
+                                        <button type="button" class="btn-action ax-sfx-btn sfx-pad-btn" data-sound-slot="sfx_clap" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_clap')">👏 박수</button>
+                                        <button type="button" class="btn-action ax-sfx-btn sfx-pad-btn" data-sound-slot="sfx_order_thanks" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_order_thanks')">🔔 주문 감사</button>
+                                        <button type="button" class="btn-action ax-sfx-btn sfx-pad-btn" data-sound-slot="sfx_timesale" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_timesale')">⚡ 타임세일 시작</button>
+                                        <button type="button" class="btn-action ax-sfx-btn sfx-pad-btn" data-sound-slot="sfx_fanfare" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_fanfare')">🎉 당첨 팡파레</button>
+                                        <button type="button" class="btn-action ax-sfx-btn sfx-pad-btn" data-sound-slot="sfx_attention" onclick="window.StudioAudioMixer && window.StudioAudioMixer.playSfx('sfx_attention')">📣 주목 알람</button>
+                                    </div>
+                                    <div class="bgm-control-box">
+                                        <div class="bgm-track-row">
+                                            <select id="bgmConsoleTrackSelect" class="form-control" data-audio-sync-role="bgm-select">
+                                                <option value="bgm_lounge">🎵 잔잔한 라운지</option>
+                                                <option value="bgm_upbeat">🎶 경쾌한 라이브 팝</option>
+                                            </select>
+                                            <button type="button" id="btnBgmConsolePlayStop" class="btn-action btn-primary" data-audio-sync-role="bgm-toggle">▶️ BGM 재생</button>
+                                        </div>
+                                        <div class="bgm-slider-row">
+                                            <span class="form-label" style="white-space:nowrap;">🔈 BGM 볼륨</span>
+                                            <input type="range" id="bgmConsoleVolumeSlider" min="0" max="100" step="1" value="35" data-audio-sync-role="bgm-volume" style="flex:1;">
+                                            <strong id="bgmConsoleVolumeVal" class="ax-num" data-audio-sync-role="bgm-volume-val">35%</strong>
+                                        </div>
+                                        <div class="toggle-row">
+                                            <span style="font-size:0.78rem; font-weight:800;">🦆 말할 때 BGM 자동 낮춤</span>
+                                            <div style="display:flex; align-items:center; gap:8px;">
+                                                <span id="bgmConsoleStatus" style="font-size:0.72rem; color:#475569;">대기 중</span>
+                                                <label class="switch">
+                                                    <input type="checkbox" id="chkConsoleAutoDucking" checked data-audio-sync-role="ducking-toggle">
+                                                    <span class="slider"></span>
+                                                </label>
+                                            </div>
+                                        </div>
                                     </div>
                                 </div>
                             </div>
@@ -2217,6 +2419,155 @@
         </div>
     </div>
 
+    <!-- 9. ⚠️ 방송 전 자동 점검 미충족 경고 모달 (#preflightWarningModal) -->
+    <div id="preflightWarningModal" class="unified-modal-backdrop" onclick="if(event.target===this) window.StudioAssist && window.StudioAssist.closePreflightWarningModal()">
+        <div class="unified-modal-card" style="width:100%; max-width:540px; padding:20px; gap:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
+                <strong style="font-size:1.02rem; color:#be123c;">⚠️ 방송 시작 전 확인이 필요한 항목이 있습니다</strong>
+                <button type="button" class="btn-header" onclick="window.StudioAssist && window.StudioAssist.closePreflightWarningModal()">✕ 닫기</button>
+            </div>
+            <div style="font-size:0.8rem; color:#475569; line-height:1.45;">
+                아래 항목이 준비되지 않은 상태로 방송을 시작하면 무음 방송이나 주문 누락이 발생할 수 있습니다.
+            </div>
+            <div id="preflightWarningList" class="pf-warning-list"></div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" id="btnPreflightResolveIssue" class="btn-action btn-primary" style="flex:1;" onclick="window.StudioAssist && window.StudioAssist.goToFirstPreflightFix()">🛠️ 문제 항목 해결하러 가기</button>
+                <button type="button" id="btnPreflightForceStart" class="btn-action btn-danger" style="flex:1;" onclick="window.StudioAssist && window.StudioAssist.forceStartBroadcastBypassPreflight()">⚠️ 미충족 상태로 강제 방송 시작</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 10. 💳 입금·결제 계좌 설정 모달 (#preflightPaymentModal) -->
+    <div id="preflightPaymentModal" class="unified-modal-backdrop" onclick="if(event.target===this) window.StudioAssist && window.StudioAssist.closePreflightPaymentModal()">
+        <div class="unified-modal-card" style="width:100%; max-width:480px; padding:20px; gap:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
+                <strong style="font-size:1rem;">💳 결제·입금 계좌 설정</strong>
+                <button type="button" class="btn-header" onclick="window.StudioAssist && window.StudioAssist.closePreflightPaymentModal()">✕ 닫기</button>
+            </div>
+            <form id="preflightPaymentForm" style="display:flex; flex-direction:column; gap:10px;">
+                <div class="form-row">
+                    <label class="form-label" for="pfBankNameInput">은행명 *</label>
+                    <input type="text" id="pfBankNameInput" class="form-control" maxlength="40" placeholder="예: 국민은행" required>
+                </div>
+                <div class="form-row">
+                    <label class="form-label" for="pfAccountNumberInput">계좌번호 *</label>
+                    <input type="text" id="pfAccountNumberInput" class="form-control" maxlength="60" placeholder="예: 123456-01-123456" required>
+                </div>
+                <div class="form-row">
+                    <label class="form-label" for="pfAccountHolderInput">예금주 *</label>
+                    <input type="text" id="pfAccountHolderInput" class="form-control" maxlength="40" placeholder="예: 홍길동" required>
+                </div>
+                <div class="form-row">
+                    <label class="form-label" for="pfGuideTextInput">추가 입금 안내 문구 (선택)</label>
+                    <input type="text" id="pfGuideTextInput" class="form-control" maxlength="160" placeholder="예: 입금 후 성함을 채팅으로 남겨주세요.">
+                </div>
+                <div style="display:flex; gap:8px; justify-content:flex-end;">
+                    <button type="button" class="btn-action" onclick="window.StudioAssist && window.StudioAssist.closePreflightPaymentModal()">취소</button>
+                    <button type="submit" id="btnSavePreflightPayment" class="btn-action btn-primary">💾 계좌 저장 후 재점검</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 11. 🎵 테넌트 효과음·BGM 음원 관리 모달 (#audioManagerModal) -->
+    <div id="audioManagerModal" class="unified-modal-backdrop" onclick="if(event.target===this) window.closeAudioManagerModal && window.closeAudioManagerModal()">
+        <div class="unified-modal-card" style="width:100%; max-width:680px; padding:20px; gap:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
+                <div>
+                    <strong style="font-size:1.02rem;">🎵 스튜디오 효과음 · BGM 음원 관리</strong>
+                    <div style="font-size:0.74rem; color:#64748b;">내 스토어 전용 효과음(최대 3MB)과 배경음악(최대 10MB)을 업로드하거나 기본 슬롯을 교체합니다.</div>
+                </div>
+                <button type="button" class="btn-header" onclick="window.closeAudioManagerModal && window.closeAudioManagerModal()">✕ 닫기</button>
+            </div>
+            <form id="audioUploadForm" class="audio-upload-form-box">
+                <div class="btn-grid-2">
+                    <div class="form-row">
+                        <label class="form-label" for="audioUploadKindSelect">음원 종류</label>
+                        <select id="audioUploadKindSelect" class="form-control">
+                            <option value="SFX" selected>효과음 (SFX · 최대 3MB)</option>
+                            <option value="BGM">배경음악 (BGM · 최대 10MB)</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <label class="form-label" for="audioUploadLabelInput">버튼/트랙 이름 *</label>
+                        <input type="text" id="audioUploadLabelInput" class="form-control" maxlength="40" placeholder="예: 신나는 박수 소리" required>
+                    </div>
+                </div>
+                <div class="btn-grid-2">
+                    <div class="form-row">
+                        <label class="form-label" for="audioUploadSlotSelect">교체할 기본 슬롯 (선택)</label>
+                        <select id="audioUploadSlotSelect" class="form-control">
+                            <option value="">새 커스텀 슬롯으로 추가</option>
+                            <option value="sfx_clap">👏 박수 슬롯 교체</option>
+                            <option value="sfx_order_thanks">🔔 주문 감사 슬롯 교체</option>
+                            <option value="sfx_timesale">⚡ 타임세일 시작 슬롯 교체</option>
+                            <option value="sfx_fanfare">🎉 당첨 팡파레 슬롯 교체</option>
+                            <option value="sfx_attention">📣 주목 알람 슬롯 교체</option>
+                            <option value="bgm_lounge">🎵 잔잔한 라운지 슬롯 교체</option>
+                            <option value="bgm_upbeat">🎶 경쾌한 라이브 팝 슬롯 교체</option>
+                        </select>
+                    </div>
+                    <div class="form-row">
+                        <label class="form-label" for="audioUploadFileInput">음원 파일 (.mp3, .wav, .ogg, .m4a, .aac, .webm)</label>
+                        <input type="file" id="audioUploadFileInput" class="form-control" accept=".mp3,.wav,.ogg,.m4a,.aac,.webm,audio/*" required>
+                    </div>
+                </div>
+                <div style="display:flex; justify-content:flex-end;">
+                    <button type="submit" id="btnSubmitAudioUpload" class="btn-action btn-primary">⬆️ 음원 업로드 저장</button>
+                </div>
+            </form>
+            <div id="audioLibraryList" class="audio-library-list">
+                <div style="text-align:center; color:#64748b; padding:18px;">등록된 음원 목록을 불러오는 중입니다...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 12. 🎬 10초 리허설 테스트 녹화 모달 (#rehearsalModal) -->
+    <div id="rehearsalModal" class="unified-modal-backdrop" onclick="if(event.target===this) window.StudioClipRecorder && window.StudioClipRecorder.closeRehearsalModal()">
+        <div class="unified-modal-card" style="width:100%; max-width:520px; padding:20px; gap:12px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
+                <strong style="font-size:1.02rem;">🎬 방송 전 10초 리허설 테스트 녹화</strong>
+                <button type="button" class="btn-header" onclick="window.StudioClipRecorder && window.StudioClipRecorder.closeRehearsalModal()">✕ 닫기</button>
+            </div>
+            <div style="display:flex; align-items:center; justify-content:space-between; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:8px 12px;">
+                <span style="font-size:0.8rem; font-weight:700; color:#475569;">녹화 진행 상태</span>
+                <strong id="rehearsalCountdownText" class="ax-num" style="font-size:0.96rem; color:#4f46e5;">00:00 / 00:10</strong>
+            </div>
+            <div class="rehearsal-video-stage">
+                <video id="rehearsalPlaybackVideo" controls playsinline style="width:100%; max-height:360px; border-radius:10px; background:#020617;"></video>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button type="button" id="btnStartRehearsal" class="btn-action btn-primary" style="flex:1;" onclick="window.StudioClipRecorder && window.StudioClipRecorder.startRehearsalRecording()">🔴 10초 녹화 시작</button>
+                <button type="button" id="btnStopRehearsal" class="btn-action btn-danger" style="flex:1;" disabled onclick="window.StudioClipRecorder && window.StudioClipRecorder.stopRehearsalRecording()">⏹️ 녹화 중지</button>
+                <button type="button" id="btnDownloadRehearsal" class="btn-action btn-charcoal" style="flex:1;" disabled onclick="window.StudioClipRecorder && window.StudioClipRecorder.downloadRehearsalRecording()">💾 리허설 저장</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 13. 🎞️ 9:16 하이라이트 클립 보관함 모달 (#clipArchiveModal) -->
+    <div id="clipArchiveModal" class="unified-modal-backdrop" onclick="if(event.target===this) window.StudioClipRecorder && window.StudioClipRecorder.closeClipArchiveModal()">
+        <div class="unified-modal-card" style="width:100%; max-width:860px; padding:20px; gap:14px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
+                <div>
+                    <strong style="font-size:1.02rem;">🎞️ 9:16 하이라이트 클립 보관함</strong>
+                    <div style="font-size:0.74rem; color:#64748b;">저장된 숏폼 세로 영상(720×1280)을 바로 미리보기하거나 다시 다운로드할 수 있습니다.</div>
+                </div>
+                <button type="button" class="btn-header" onclick="window.StudioClipRecorder && window.StudioClipRecorder.closeClipArchiveModal()">✕ 닫기</button>
+            </div>
+            <div class="clip-archive-grid">
+                <div id="clipArchiveList" class="clip-archive-list">
+                    <div style="text-align:center; color:#64748b; padding:24px;">저장된 클립을 불러오는 중입니다...</div>
+                </div>
+                <div class="clip-preview-pane">
+                    <video id="clipPreviewVideo" controls playsinline style="width:100%; max-height:420px; border-radius:10px; background:#020617;"></video>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 9:16 하이라이트 클립 합성용 오프스크린 캔버스 -->
+    <canvas id="clipVerticalCanvas" width="720" height="1280" style="display:none;" aria-hidden="true"></canvas>
+
     <!-- 플로팅 토스트 -->
     <div class="studio-toast" id="studioToast">
         <span id="toastMsg">설정이 저장되었습니다.</span>
@@ -2227,5 +2578,8 @@
     <script src="/static/js/unified_studio_broadcast.js"></script>
     <script src="/static/js/unified_studio_obs.js"></script>
     <script src="/static/js/monitor_layout.js"></script>
+    <script src="/static/js/studio_audio_mixer.js"></script>
+    <script src="/static/js/studio_clip_recorder.js"></script>
+    <script src="/static/js/studio_assist.js"></script>
 </body>
 </html>

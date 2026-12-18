@@ -415,11 +415,11 @@
                     {% for p in platform_stats %}
                     <div class="bar-row">
                         <div class="bar-label">
-                            <span style="color:{{ p.color }};">● {{ p.name }}</span>
+                            <span class="js-platform-color" data-color="{{ p.color }}">● {{ p.name }}</span>
                             <strong>{{ p.count }}건 ({{ p.pct }}%)</strong>
                         </div>
                         <div class="bar-track">
-                            <div class="bar-fill" style="width: {{ p.pct }}%; background: {{ p.color }};"></div>
+                            <div class="bar-fill js-platform-bar" data-pct="{{ p.pct }}" data-color="{{ p.color }}"></div>
                         </div>
                     </div>
                     {% endfor %}
@@ -511,8 +511,8 @@
                                 {% else %}
                                     <div style="display:flex; align-items:center; gap:6px;">
                                         <span class="badge-status status-pending">⏳ 확인 대기</span>
-                                        <button class="btn-order-action btn-order-confirm" onclick="confirmOrder({{ ord[10] }}, this)">✅ 확인 및 차감</button>
-                                        <button class="btn-order-action btn-order-reject" onclick="rejectOrder({{ ord[10] }}, this)" title="주문 취소/반려">❌</button>
+                                        <button class="btn-order-action btn-order-confirm" data-order-id="{{ ord[10] }}" onclick="confirmOrder(Number(this.dataset.orderId), this)">✅ 확인 및 차감</button>
+                                        <button class="btn-order-action btn-order-reject" data-order-id="{{ ord[10] }}" onclick="rejectOrder(Number(this.dataset.orderId), this)" title="주문 취소/반려">❌</button>
                                     </div>
                                 {% endif %}
                             </td>
@@ -531,43 +531,27 @@
     </div>
 
     <script>
+        document.querySelectorAll('.js-platform-color').forEach((el) => {
+            if (el.dataset.color) el.style.color = el.dataset.color;
+        });
+        document.querySelectorAll('.js-platform-bar').forEach((el) => {
+            if (el.dataset.pct !== undefined) el.style.width = el.dataset.pct + '%';
+            if (el.dataset.color) el.style.background = el.dataset.color;
+        });
+
         function openBroadcastWindow(e) {
-            if (e) {
-                e.preventDefault();
-                e.stopPropagation();
-            }
-            const width = window.screen.availWidth || 1920;
-            const height = window.screen.availHeight || 1080;
-            const features = `width=${width},height=${height},left=0,top=0,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes`;
-            const win = window.open('/broadcast?mode=window', '_blank', features);
-            if (win) {
-                win.focus();
-            } else {
-                window.open('/broadcast?mode=window', '_blank');
-            }
+            return window.StudioCommon.openBroadcastWindow(e, { path: '/broadcast?mode=window', target: '_blank' });
         }
 
         async function confirmOrder(orderId, btn) {
-            if (!confirm(`주문 #${orderId}건을 확인하고 실시간 재고에서 수량을 차감하시겠습니까?`)) {
-                return;
-            }
-
-            if (btn) {
-                btn.disabled = true;
-                btn.innerText = "처리 중...";
-            }
-
-            try {
-                const res = await fetch('/api/orders/confirm', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ order_id: orderId })
-                });
-                const data = await res.json();
-
-                if (data.success) {
-                    let alertMsg = `✅ ${data.message}`;
-                    if (data.is_sold_out) {
+            return window.StudioCommon.confirmOrder(orderId, btn, {
+                confirmPrompt: true,
+                loadingText: '처리 중...',
+                resetText: '✅ 확인 및 차감',
+                onSuccess: (data) => {
+                    const ord = data.order || {};
+                    let alertMsg = `✅ ${data.message || ord.message || '주문이 확인되어 재고가 차감되었습니다.'}`;
+                    if (data.is_sold_out || ord.just_sold_out) {
                         alertMsg += `\n\n🚨 [긴급 알림] 해당 옵션의 잔여 재고가 0개가 되어 【품절(SOLD OUT)】 처리되었습니다!`;
                     }
                     alert(alertMsg);
@@ -575,52 +559,33 @@
                     if (cell) {
                         cell.innerHTML = `<span class="badge-status status-confirmed">✅ 확인 완료 (차감됨)</span>`;
                     }
-                    // 수치 갱신을 위해 1초 후 새로고침
                     setTimeout(() => location.reload(), 1000);
-                } else {
-                    alert(`❌ 확인 실패: ${data.message}`);
-                    if (btn) {
-                        btn.disabled = false;
-                        btn.innerText = "✅ 확인 및 차감";
+                },
+                onError: (msg, _data, b, resetTxt) => {
+                    alert(`❌ 확인 실패: ${msg}`);
+                    if (b) {
+                        b.disabled = false;
+                        b.innerText = resetTxt;
                     }
                 }
-            } catch (err) {
-                console.error(err);
-                alert("서버 통신 중 오류가 발생했습니다.");
-                if (btn) {
-                    btn.disabled = false;
-                    btn.innerText = "✅ 확인 및 차감";
-                }
-            }
+            });
         }
 
         async function rejectOrder(orderId, btn) {
-            if (!confirm(`주문 #${orderId}건을 반려(취소)하시겠습니까?\n(재고는 차감되지 않습니다)`)) {
-                return;
-            }
-
-            try {
-                const res = await fetch('/api/orders/reject', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ order_id: orderId })
-                });
-                const data = await res.json();
-
-                if (data.success) {
-                    alert(`✅ ${data.message}`);
+            return window.StudioCommon.rejectOrder(orderId, btn, {
+                confirmPrompt: `주문 #${orderId}건을 반려(취소)하시겠습니까?\n(재고는 차감되지 않습니다)`,
+                onSuccess: (data) => {
+                    alert(`✅ ${data.message || '주문이 반려되었습니다.'}`);
                     const cell = document.getElementById(`order-action-cell-${orderId}`);
                     if (cell) {
                         cell.innerHTML = `<span class="badge-status status-rejected">❌ 취소/반려됨</span>`;
                     }
                     setTimeout(() => location.reload(), 1000);
-                } else {
-                    alert(`❌ 반려 실패: ${data.message}`);
+                },
+                onError: (msg) => {
+                    alert(`❌ 반려 실패: ${msg}`);
                 }
-            } catch (err) {
-                console.error(err);
-                alert("서버 통신 중 오류가 발생했습니다.");
-            }
+            });
         }
 
         // OBS 스튜디오 [새로운 방송 시작] / [이전 방송 복원] 시 새로고침 없이 자동 갱신

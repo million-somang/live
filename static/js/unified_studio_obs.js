@@ -21,7 +21,51 @@
     })();
 
     function getObsBase() {
+        if (global.StudioCommon && typeof global.StudioCommon.getObsBase === 'function') {
+            return global.StudioCommon.getObsBase();
+        }
         return String(global.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
+    }
+
+    async function safeFetchJson(url, options) {
+        if (global.StudioCommon && typeof global.StudioCommon.studioFetchJson === 'function') {
+            return await global.StudioCommon.studioFetchJson(url, options);
+        }
+        const opts = Object.assign({}, options || {});
+        const res = await global.fetch(url, opts);
+        const ct = (res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '').toLowerCase();
+        let data = null;
+        if (ct.includes('application/json')) {
+            try {
+                data = await res.json();
+            } catch (e) {
+                data = { status: 'error', message: `서버 응답 JSON 파싱 오류 (${res.status || 0})` };
+            }
+        } else {
+            let text = '';
+            try {
+                text = await res.text();
+            } catch (e2) {
+                text = '';
+            }
+            if (text) {
+                try {
+                    data = JSON.parse(text);
+                } catch (e3) {
+                    const trimmed = text.trim();
+                    data = {
+                        status: 'error',
+                        message: trimmed.startsWith('<') ? `서버 오류 (${res.status || 0})` : trimmed.slice(0, 200)
+                    };
+                }
+            }
+        }
+        return {
+            ok: res.ok,
+            status: res.status,
+            res: res,
+            data: (data && typeof data === 'object') ? data : {}
+        };
     }
 
     function resolveCameraUrl(rawUrl, camSlot) {
@@ -46,9 +90,15 @@
     }
 
     function escapeStudioHtml(str) {
-        const div = document.createElement('div');
-        div.textContent = str == null ? '' : String(str);
-        return div.innerHTML;
+        if (global.StudioCommon && typeof global.StudioCommon.escapeHtml === 'function') {
+            return global.StudioCommon.escapeHtml(str);
+        }
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     // ------------------------------------------------------------------
@@ -515,9 +565,8 @@
                     return;
                 }
                 try {
-                    const res = await fetch(resolveCameraUrl('/api/camera/webrtc/answer/' + peerId));
-                    const data = await res.json();
-                    if (data.status === 'answered' && data.sdp) {
+                    const { ok, data } = await safeFetchJson(resolveCameraUrl('/api/camera/webrtc/answer/' + peerId));
+                    if (ok && data.status === 'answered' && data.sdp) {
                         await pc.setRemoteDescription(new RTCSessionDescription({ type: data.type || 'answer', sdp: data.sdp }));
                         setTimeout(() => {
                             activateStudioWebRtcVideoIfReady();
@@ -616,9 +665,8 @@
         cleanupDeadLocalWebcamStreams();
         if (webcamStream || screenStream) return;
         try {
-            const res = await fetch('/api/camera/host-info');
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/camera/host-info');
+            if (!ok) return;
             const isNowActive = !!(data.camera_active || data.vdo_connected);
             const c1Now = !!data.cam1_active;
             const c2Now = !!data.cam2_active;
@@ -709,13 +757,12 @@
         isMobileActive = true;
         userManuallyDisabledMobileCam = false;
         try {
-            const res = await fetch('/api/camera/switcher', {
+            const { ok, data } = await safeFetchJson('/api/camera/switcher', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ active_main_cam: targetCam })
             });
-            const data = await res.json();
-            if (data.switcher) {
+            if (ok && data.switcher) {
                 applyDualCameraSwitcherUI(data.switcher, data.cameras || null);
                 syncMainMonitorVideoSource(true);
                 syncChannel.postMessage({ type: 'CAMERA_SWITCHER_UPDATE', switcher: data.switcher });
@@ -736,13 +783,12 @@
         const validModes = ['single', 'pip', 'split_v', 'split_h'];
         const nextMode = validModes.includes(mode) ? mode : 'single';
         try {
-            const res = await fetch('/api/camera/switcher', {
+            const { ok, data } = await safeFetchJson('/api/camera/switcher', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ layout_mode: nextMode })
             });
-            const data = await res.json();
-            if (data.switcher) {
+            if (ok && data.switcher) {
                 applyDualCameraSwitcherUI(data.switcher, data.cameras || null);
                 syncMainMonitorVideoSource();
                 syncChannel.postMessage({ type: 'CAMERA_SWITCHER_UPDATE', switcher: data.switcher });
@@ -760,13 +806,12 @@
 
     async function setCameraPipPosition(pos) {
         try {
-            const res = await fetch('/api/camera/switcher', {
+            const { ok, data } = await safeFetchJson('/api/camera/switcher', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ pip_position: pos })
             });
-            const data = await res.json();
-            if (data.switcher) {
+            if (ok && data.switcher) {
                 applyDualCameraSwitcherUI(data.switcher, data.cameras || null);
                 syncMainMonitorVideoSource();
                 syncChannel.postMessage({ type: 'CAMERA_SWITCHER_UPDATE', switcher: data.switcher });
@@ -1187,9 +1232,8 @@
 
     async function loadProductList() {
         try {
-            const res = await fetch('/api/products');
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/products');
+            if (!ok) return;
             cachedProducts = data.products || data.items || [];
             const sel = document.getElementById('productSelect');
             if (sel) {
@@ -1238,7 +1282,7 @@
                 ? opts.slice(0, 4).map((o) => `${o.color || ''}/${o.size || ''}(${o.stock ?? 0})`).join(', ') + (opts.length > 4 ? ' 외' : '')
                 : '단일 옵션';
             return `
-                <div onclick="selectVisualProduct('${pNum}')" style="display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:10px; cursor:pointer; transition:all 0.15s; background:${isSelected ? '#eff6ff' : '#f8fafc'}; border:${isSelected ? '2px solid #2563eb' : '1px solid #e2e8f0'};">
+                <div data-product-num="${escapeStudioHtml(pNum)}" onclick="selectVisualProduct(this.dataset.productNum)" style="display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:10px; cursor:pointer; transition:all 0.15s; background:${isSelected ? '#eff6ff' : '#f8fafc'}; border:${isSelected ? '2px solid #2563eb' : '1px solid #e2e8f0'};">
                     <div style="width:68px; height:68px; border-radius:8px; overflow:hidden; background:#e2e8f0; border:1px solid #cbd5e1; flex-shrink:0; display:flex; align-items:center; justify-content:center;">
                         ${imgUrl
                             ? `<img src="${escapeStudioHtml(imgUrl)}" alt="" style="width:100%; height:100%; object-fit:cover; display:block;" onerror="this.style.display='none';" />`
@@ -1248,7 +1292,7 @@
                     <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:3px;">
                         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
                             <span style="font-size:0.82rem; font-weight:800; color:#0f172a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-                                <span style="background:${isSelected ? '#2563eb' : '#e0e7ff'}; color:${isSelected ? '#ffffff' : '#3730a3'}; font-size:0.7rem; padding:1px 6px; border-radius:5px; margin-right:5px;">${pNum}번</span>${escapeStudioHtml(p.name || '')}
+                                <span style="background:${isSelected ? '#2563eb' : '#e0e7ff'}; color:${isSelected ? '#ffffff' : '#3730a3'}; font-size:0.7rem; padding:1px 6px; border-radius:5px; margin-right:5px;">${escapeStudioHtml(pNum)}번</span>${escapeStudioHtml(p.name || '')}
                             </span>
                             ${isSelected ? `<span style="font-size:0.68rem; font-weight:800; color:#1d4ed8; background:#dbeafe; border:1px solid #93c5fd; padding:1px 6px; border-radius:6px; white-space:nowrap;">📌 선택됨</span>` : ''}
                         </div>
@@ -1336,7 +1380,7 @@
                     chip.style.cssText = 'background:#ffffff; border:1px solid #cbd5e1; border-radius:6px; padding:2px 7px; font-size:0.72rem; color:#334155; font-weight:700;';
                     const col = opt.color || opt.color_name || '';
                     const sz = opt.size || opt.size_name || '';
-                    const stk = opt.stock !== undefined ? opt.stock : 0;
+                    const stk = Number(opt.stock !== undefined ? opt.stock : 0);
                     chip.innerHTML = `${escapeStudioHtml(col)} ${escapeStudioHtml(sz)}: <strong style="color:${stk <= 2 ? '#dc2626' : '#0284c7'}">${stk}개</strong>`;
                     optList.appendChild(chip);
                 });
@@ -1353,9 +1397,8 @@
 
     async function checkCurrentlyPinnedProduct() {
         try {
-            const res = await fetch('/api/overlay/data');
-            if (!res.ok) return false;
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/overlay/data');
+            if (!ok) return false;
             const badge = document.getElementById('pinStatusBadge');
             const btn = document.getElementById('btnPinProduct');
             if (data.pinned_product) {
@@ -1364,14 +1407,14 @@
                 const autoPinChk = document.getElementById('toggleAutoPin');
                 const userInspectingOther = Boolean(autoPinChk && !autoPinChk.checked && sel && sel.value && String(sel.value) !== String(pNum));
                 if (badge) {
-                    badge.innerHTML = `🔴 송출 중: ${pNum}번`;
+                    badge.innerHTML = `🔴 송출 중: ${escapeStudioHtml(pNum)}번`;
                     badge.style.color = '#b91c1c';
                     badge.style.background = '#fef2f2';
                     badge.style.border = '1px solid #fca5a5';
                 }
                 if (btn) {
                     btn.classList.add('active');
-                    btn.innerHTML = `<span>📌 ${pNum}번 송출 중</span>`;
+                    btn.innerHTML = `<span>📌 ${escapeStudioHtml(pNum)}번 송출 중</span>`;
                 }
                 if (userInspectingOther) {
                     return false;
@@ -1427,7 +1470,7 @@
                 }
                 const badge = document.getElementById('pinStatusBadge');
                 if (badge) {
-                    badge.innerHTML = `🔴 송출 중: ${num}번`;
+                    badge.innerHTML = `🔴 송출 중: ${escapeStudioHtml(num)}번`;
                     badge.style.color = '#b91c1c';
                     badge.style.background = '#fef2f2';
                     badge.style.border = '1px solid #fca5a5';
@@ -1435,7 +1478,7 @@
                 const btn = document.getElementById('btnPinProduct');
                 if (btn) {
                     btn.classList.add('active');
-                    btn.innerHTML = `<span>📌 ${num}번 송출 중</span>`;
+                    btn.innerHTML = `<span>📌 ${escapeStudioHtml(num)}번 송출 중</span>`;
                 }
             }
         } catch (e) {
@@ -1485,46 +1528,58 @@
     async function startTimer(minutes) {
         const labelInput = document.getElementById('timerLabelInput');
         const label = (labelInput ? labelInput.value.trim() : '') || '⚡ 타임특가 마감까지';
-        const timerToggle = document.getElementById('toggleTimerShow');
-        if (timerToggle && !timerToggle.checked) {
-            await syncTimerToggles(true);
-        }
-        const res = await fetch('/api/overlay/timer', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ active: true, minutes: minutes, label: label })
-        });
-        if (res.ok) {
-            toast(`⚡ ${minutes}분 특가 타이머가 시작되었습니다.`);
-            syncChannel.postMessage({ type: 'TIMER_CHANGE', active: true, minutes: minutes, label: label });
-            const iframe = document.getElementById('overlayIframe');
-            if (iframe && iframe.contentWindow) {
-                try {
-                    iframe.contentWindow.postMessage({ type: 'TIMER_CHANGE', active: true, minutes: minutes, label: label }, '*');
-                    if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
-                } catch (e) {}
+        try {
+            const timerToggle = document.getElementById('toggleTimerShow');
+            if (timerToggle && !timerToggle.checked) {
+                await syncTimerToggles(true);
             }
-            if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+            const { ok, data } = await safeFetchJson('/api/overlay/timer', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ active: true, minutes: minutes, label: label })
+            });
+            if (ok) {
+                toast(`⚡ ${minutes}분 특가 타이머가 시작되었습니다.`);
+                syncChannel.postMessage({ type: 'TIMER_CHANGE', active: true, minutes: minutes, label: label });
+                const iframe = document.getElementById('overlayIframe');
+                if (iframe && iframe.contentWindow) {
+                    try {
+                        iframe.contentWindow.postMessage({ type: 'TIMER_CHANGE', active: true, minutes: minutes, label: label }, '*');
+                        if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
+                    } catch (e) {}
+                }
+                if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+            } else {
+                toast(data.message || '특가 타이머 시작에 실패했습니다.');
+            }
+        } catch (err) {
+            toast('특가 타이머 시작 오류: ' + (err && err.message ? err.message : ''));
         }
     }
 
     async function stopTimer() {
-        const res = await fetch('/api/overlay/timer', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ active: false })
-        });
-        if (res.ok) {
-            toast('⏹️ 방송 화면 특가 타이머가 종료되었습니다.');
-            syncChannel.postMessage({ type: 'TIMER_CHANGE', active: false });
-            const iframe = document.getElementById('overlayIframe');
-            if (iframe && iframe.contentWindow) {
-                try {
-                    iframe.contentWindow.postMessage({ type: 'TIMER_CHANGE', active: false }, '*');
-                    if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
-                } catch (e) {}
+        try {
+            const { ok, data } = await safeFetchJson('/api/overlay/timer', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ active: false })
+            });
+            if (ok) {
+                toast('⏹️ 방송 화면 특가 타이머가 종료되었습니다.');
+                syncChannel.postMessage({ type: 'TIMER_CHANGE', active: false });
+                const iframe = document.getElementById('overlayIframe');
+                if (iframe && iframe.contentWindow) {
+                    try {
+                        iframe.contentWindow.postMessage({ type: 'TIMER_CHANGE', active: false }, '*');
+                        if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
+                    } catch (e) {}
+                }
+                if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+            } else {
+                toast(data.message || '특가 타이머 종료에 실패했습니다.');
             }
-            if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+        } catch (err) {
+            toast('특가 타이머 종료 오류: ' + (err && err.message ? err.message : ''));
         }
     }
 
@@ -1539,26 +1594,32 @@
             if (inp) inp.focus();
             return;
         }
-        const tickerToggle = document.getElementById('toggleTicker');
-        if (tickerToggle && !tickerToggle.checked) {
-            await syncTickerToggles(true);
-        }
-        const res = await fetch('/api/overlay/ticker', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ message: msg })
-        });
-        if (res.ok) {
-            toast('📢 상단 안내 자막이 방송 화면에 적용되었습니다.');
-            syncChannel.postMessage({ type: 'TICKER_CHANGE', message: msg });
-            const iframe = document.getElementById('overlayIframe');
-            if (iframe && iframe.contentWindow) {
-                try {
-                    iframe.contentWindow.postMessage({ type: 'TICKER_CHANGE', message: msg }, '*');
-                    if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
-                } catch (e) {}
+        try {
+            const tickerToggle = document.getElementById('toggleTicker');
+            if (tickerToggle && !tickerToggle.checked) {
+                await syncTickerToggles(true);
             }
-            if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+            const { ok, data } = await safeFetchJson('/api/overlay/ticker', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ message: msg })
+            });
+            if (ok) {
+                toast('📢 상단 안내 자막이 방송 화면에 적용되었습니다.');
+                syncChannel.postMessage({ type: 'TICKER_CHANGE', message: msg });
+                const iframe = document.getElementById('overlayIframe');
+                if (iframe && iframe.contentWindow) {
+                    try {
+                        iframe.contentWindow.postMessage({ type: 'TICKER_CHANGE', message: msg }, '*');
+                        if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
+                    } catch (e) {}
+                }
+                if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+            } else {
+                toast(data.message || '상단 안내 자막 적용에 실패했습니다.');
+            }
+        } catch (err) {
+            toast('상단 안내 자막 적용 오류: ' + (err && err.message ? err.message : ''));
         }
     }
 
@@ -1591,9 +1652,8 @@
         const formData = new FormData();
         formData.append('file', file);
         try {
-            const res = await fetch('/api/overlay/upload-image', { method: 'POST', body: formData });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            const { ok, data } = await safeFetchJson('/api/overlay/upload-image', { method: 'POST', body: formData });
+            if (ok && data.status === 'ok') {
                 currentCustomImageUrl = data.url;
                 const urlInput = document.getElementById('customImageUrlInput');
                 if (urlInput) urlInput.value = data.url;
@@ -1693,9 +1753,8 @@
         const formData = new FormData();
         formData.append('file', file);
         try {
-            const res = await fetch('/api/overlay/upload-image', { method: 'POST', body: formData });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            const { ok, data } = await safeFetchJson('/api/overlay/upload-image', { method: 'POST', body: formData });
+            if (ok && data.status === 'ok') {
                 currentLogoUrl = data.url;
                 const urlInput = document.getElementById('logoUrlInput');
                 if (urlInput) urlInput.value = data.url;
@@ -1991,9 +2050,8 @@
 
     async function loadInitialSettings() {
         try {
-            const res = await fetch('/api/overlay/settings');
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/overlay/settings');
+            if (!ok) return;
             const s = data.settings || {};
 
             const hasActiveCamNow = !!(isMobileActive || webcamStream || screenStream || (vdoNinjaConfig && vdoNinjaConfig.receiver && vdoNinjaConfig.receiver.connected));
@@ -2141,9 +2199,8 @@
             updateMonitorViewportRatio();
 
             try {
-                const ovRes = await fetch('/api/overlay/data');
-                if (ovRes.ok) {
-                    const ovData = await ovRes.json();
+                const { ok: ovOk, data: ovData } = await safeFetchJson('/api/overlay/data');
+                if (ovOk) {
                     const tickerInp = document.getElementById('tickerInput');
                     if (tickerInp && !tickerInp.value.trim() && ovData.latest_reply) tickerInp.value = ovData.latest_reply;
                     const timerLblInp = document.getElementById('timerLabelInput');
@@ -2275,9 +2332,8 @@
                 btn.disabled = true;
             }
             if (urlEl) urlEl.innerText = '새로운 카메라 접속 주소를 발급받는 중입니다...';
-            const res = await fetch('/api/camera/renew-url', { method: 'POST' });
-            const data = await res.json();
-            if (data.status === 'ok') {
+            const { ok, data } = await safeFetchJson('/api/camera/renew-url', { method: 'POST' });
+            if (ok && data.status === 'ok') {
                 lastHostInfoData = Object.assign({}, lastHostInfoData || {}, data);
                 if (!currentQrMode) currentQrMode = 'remote_network';
                 lastRenderedQrUrl = '';
@@ -2297,8 +2353,11 @@
     async function openQrModal(camId) {
         if (camId === 1 || camId === 2) currentQrCamId = camId;
         try {
-            const res = await fetch(`/api/camera/host-info?cam=${currentQrCamId}`);
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson(`/api/camera/host-info?cam=${currentQrCamId}`);
+            if (!ok) {
+                toast(data.message || 'QR 코드 로드 실패');
+                return;
+            }
             lastHostInfoData = data;
             if (!currentQrMode) {
                 const isRemoteHost = global.__ZERO_TRAFFIC_AGENT_BRIDGE__ && global.__ZERO_TRAFFIC_AGENT_BRIDGE__.isRemoteCloudHost;
@@ -2314,8 +2373,8 @@
             if (qrStatusInterval) clearInterval(qrStatusInterval);
             qrStatusInterval = setInterval(async () => {
                 try {
-                    const r = await fetch(`/api/camera/host-info?cam=${currentQrCamId}`);
-                    const d = await r.json();
+                    const { ok: rOk, data: d } = await safeFetchJson(`/api/camera/host-info?cam=${currentQrCamId}`);
+                    if (!rOk) return;
                     lastHostInfoData = d;
                     applyQrModalUrl();
                     const badge = document.getElementById('qrCamStatusBadge');
@@ -2382,9 +2441,8 @@
 
     async function refreshHistoryBadgeCount() {
         try {
-            const res = await fetch('/api/broadcast/current-summary');
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/broadcast/current-summary');
+            if (!ok) return;
             const badge = document.getElementById('historyCountBadge');
             if (badge && data.history_count !== undefined) badge.innerText = data.history_count;
         } catch (e) {}
@@ -2405,9 +2463,8 @@
         if (titleInput) titleInput.value = defaultName;
 
         try {
-            const res = await fetch('/api/broadcast/current-summary');
-            if (res.ok) {
-                const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/broadcast/current-summary');
+            if (ok) {
                 const cur = data.current || {};
                 const totalChats = cur.total_chats || 0;
                 const totalOrders = cur.total_orders || 0;
@@ -2511,13 +2568,12 @@
             btn.innerHTML = '<span>⏳ 초기화 진행 중...</span>';
         }
         try {
-            const res = await fetch('/api/broadcast/new', {
+            const { ok, data } = await safeFetchJson('/api/broadcast/new', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ title: title, save_empty: false })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 closeNewBroadcastModal();
                 applyBroadcastEndStudioReset(data);
                 toast('🆕 ' + (data.message || '새로운 방송 화면으로 초기화되었습니다.'));
@@ -2551,9 +2607,8 @@
         const badge = document.getElementById('historyCountBadge');
         if (!listEl) return;
         try {
-            const res = await fetch('/api/broadcast/history');
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/broadcast/history');
+            if (!ok) return;
             const sessions = data.sessions || [];
             if (badge) badge.innerText = sessions.length;
 
@@ -2574,20 +2629,20 @@
             }
 
             listEl.innerHTML = sessions.map((s) => `
-                <div class="history-session-item" id="histSessionItem_${s.id}" onclick="selectBroadcastSession(${s.id})">
+                <div class="history-session-item" id="histSessionItem_${Number(s.id)}" onclick="selectBroadcastSession(${Number(s.id)})">
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
                         <span style="font-size:0.85rem; font-weight:800; color:#0f172a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
                             🎬 ${escapeStudioHtml(s.title)}
                         </span>
                         <span style="font-size:0.7rem; color:#5b21b6; background:#ede9fe; padding:2px 6px; border-radius:6px; flex-shrink:0; font-weight:700;">
-                            #${s.id}
+                            #${Number(s.id)}
                         </span>
                     </div>
                     <div style="font-size:0.72rem; color:#64748b;">⏱️ ${escapeStudioHtml(s.ended_at)} 보관</div>
                     <div style="display:flex; gap:8px; font-size:0.74rem; font-weight:700; margin-top:2px;">
-                        <span style="color:#d97706;">🛒 ${s.total_orders}건</span>
+                        <span style="color:#d97706;">🛒 ${Number(s.total_orders || 0)}건</span>
                         <span style="color:#059669;">💰 ${Number(s.total_revenue || 0).toLocaleString()}원</span>
-                        <span style="color:#2563eb;">💬 ${s.total_chats}</span>
+                        <span style="color:#2563eb;">💬 ${Number(s.total_chats || 0)}</span>
                     </div>
                 </div>
             `).join('');
@@ -2601,9 +2656,8 @@
         const activeItem = document.getElementById(`histSessionItem_${sessionId}`);
         if (activeItem) activeItem.classList.add('active');
         try {
-            const res = await fetch(`/api/broadcast/history/${sessionId}`);
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson(`/api/broadcast/history/${sessionId}`);
+            if (!ok) return;
             const sess = data.session;
             if (!sess) return;
             currentSelectedHistorySession = sess;
@@ -2668,7 +2722,7 @@
                                 <td><strong style="color:#4338ca;">${escapeStudioHtml(o.platform)}</strong></td>
                                 <td style="font-weight:700;">@${escapeStudioHtml(o.buyer_name)}</td>
                                 <td>${escapeStudioHtml(o.item_name)} <span style="color:#64748b;">(${escapeStudioHtml(o.color)}/${escapeStudioHtml(o.size)})</span></td>
-                                <td>${o.quantity}개</td>
+                                <td>${Number(o.quantity || 0)}개</td>
                                 <td style="color:#b45309; font-weight:800;">${Number(o.total_price || 0).toLocaleString()}원</td>
                                 <td>${statusBadge(o.status)}</td>
                             </tr>
@@ -2730,13 +2784,12 @@
         const sess = currentSelectedHistorySession;
         if (!confirm(`'${sess.title}' 방송 데이터(주문 ${sess.total_orders}건, 채팅 ${sess.total_chats}건)를 현재 화면으로 불러오시겠습니까?`)) return;
         try {
-            const res = await fetch(`/api/broadcast/restore/${sess.id}`, {
+            const { ok, data } = await safeFetchJson(`/api/broadcast/restore/${sess.id}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ auto_backup_current: false })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 closeBroadcastHistoryModal();
                 if (global.UnifiedStudio && typeof global.UnifiedStudio.onBroadcastReset === 'function') {
                     global.UnifiedStudio.onBroadcastReset({ type: 'RESTORE_BROADCAST' });
@@ -2758,9 +2811,8 @@
         const sess = currentSelectedHistorySession;
         if (!confirm(`정말로 '${sess.title}' 방송 보관 기록을 삭제하시겠습니까?`)) return;
         try {
-            const res = await fetch(`/api/broadcast/history/${sess.id}`, { method: 'DELETE' });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            const { ok, data } = await safeFetchJson(`/api/broadcast/history/${sess.id}`, { method: 'DELETE' });
+            if (ok && data.status === 'ok') {
                 toast('🗑️ 선택한 방송 기록이 삭제되었습니다.');
                 await loadBroadcastHistoryList();
             } else {
@@ -2880,13 +2932,12 @@
             updateAgcButtonsUi(!!forceAgcOn);
         }
         try {
-            const res = await fetch('/api/youtube/audio-gain', {
+            const { ok, data } = await safeFetchJson('/api/youtube/audio-gain', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
-            if (res.ok) {
-                const data = await res.json();
+            if (ok) {
                 updateAgcButtonsUi(data.audio_agc_enabled, data.rtmp && data.rtmp.audio_effective_gain_x);
                 if (data.audio_diagnostics) renderAudioDiagnosticsUI(data.audio_diagnostics);
                 if (!silentToast) toast(data.message || `🎚️ 마이크 음량 레벨이 ${gVal}%로 적용되었습니다.`);
@@ -2898,13 +2949,12 @@
         const nextAgc = !currentAudioAgcEnabled;
         updateAgcButtonsUi(nextAgc);
         try {
-            const res = await fetch('/api/youtube/audio-gain', {
+            const { ok, data } = await safeFetchJson('/api/youtube/audio-gain', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ audio_agc_enabled: nextAgc })
             });
-            if (res.ok) {
-                const data = await res.json();
+            if (ok) {
                 updateAgcButtonsUi(data.audio_agc_enabled, data.rtmp && data.rtmp.audio_effective_gain_x);
                 toast(nextAgc ? '🤖 마이크 자동 음량 보정이 켜졌습니다.' : '🔊 수동 음량 조절 모드로 전환되었습니다.');
             }
@@ -2938,13 +2988,12 @@
         const btn = document.getElementById('btnYtChatConnect');
         try {
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
-            const res = await fetch('/api/youtube/chat/connect', {
+            const { ok, data } = await safeFetchJson('/api/youtube/chat/connect', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ channel_input: chInput })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 toast('💬 유튜브 실시간 채팅 연결이 시작되었습니다.');
                 await syncYouTubeDirectStatus();
             } else {
@@ -2990,7 +3039,7 @@
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
             const dim = getRtmpOutputDimensions();
-            const res = await fetch('/api/youtube/rtmp/start', {
+            const { ok, data } = await safeFetchJson('/api/youtube/rtmp/start', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -3006,8 +3055,7 @@
                     keyframe_interval_sec: parseInt(document.getElementById('ytKeyframeIntervalInput')?.value || '1', 10) || 1
                 })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 isYouTubeRtmpActive = true;
                 runYouTubeCompositeCanvasLoop(true);
                 toast('🟡 유튜브 송출 신호를 전송하고 있습니다.');
@@ -3025,16 +3073,19 @@
     async function stopYouTubeDirectRtmp() {
         try {
             isYouTubeRtmpActive = false;
-            const res = await fetch('/api/youtube/rtmp/stop', { method: 'POST' });
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/youtube/rtmp/stop', { method: 'POST' });
             if (data && data.broadcast_ended) {
                 applyBroadcastEndStudioReset(data);
                 toast('⏹️ 방송이 종료되어 기록에 저장되었습니다.');
-            } else {
+            } else if (ok) {
                 toast('⏹️ 유튜브 송출이 종료되었습니다.');
+            } else {
+                toast(data.message || '유튜브 송출 종료 중 오류가 발생했습니다.');
             }
             await syncYouTubeDirectStatus();
-        } catch (e) {}
+        } catch (e) {
+            toast('유튜브 송출 종료 오류: ' + (e && e.message ? e.message : ''));
+        }
     }
 
     async function saveTikTokDirectConfig() {
@@ -3064,13 +3115,12 @@
         const btn = document.getElementById('btnTtChatConnect');
         try {
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
-            const res = await fetch('/api/tiktok/chat/connect', {
+            const { ok, data } = await safeFetchJson('/api/tiktok/chat/connect', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ channel_input: chInput })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 toast('🎵 틱톡 실시간 채팅 연결이 시작되었습니다.');
                 await syncYouTubeDirectStatus();
             } else {
@@ -3105,7 +3155,7 @@
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
             const dim = getRtmpOutputDimensions();
-            const res = await fetch('/api/tiktok/rtmp/start', {
+            const { ok, data } = await safeFetchJson('/api/tiktok/rtmp/start', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -3121,8 +3171,7 @@
                     keyframe_interval_sec: parseInt(document.getElementById('ttKeyframeIntervalInput')?.value || '1', 10) || 1
                 })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 isTikTokRtmpActive = true;
                 runYouTubeCompositeCanvasLoop(true);
                 toast('🟡 틱톡 송출 신호를 전송하고 있습니다.');
@@ -3140,16 +3189,19 @@
     async function stopTikTokDirectRtmp() {
         try {
             isTikTokRtmpActive = false;
-            const res = await fetch('/api/tiktok/rtmp/stop', { method: 'POST' });
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/tiktok/rtmp/stop', { method: 'POST' });
             if (data && data.broadcast_ended) {
                 applyBroadcastEndStudioReset(data);
                 toast('⏹️ 방송이 종료되어 기록에 저장되었습니다.');
-            } else {
+            } else if (ok) {
                 toast('⏹️ 틱톡 송출이 종료되었습니다.');
+            } else {
+                toast(data.message || '틱톡 송출 종료 중 오류가 발생했습니다.');
             }
             await syncYouTubeDirectStatus();
-        } catch (e) {}
+        } catch (e) {
+            toast('틱톡 송출 종료 오류: ' + (e && e.message ? e.message : ''));
+        }
     }
 
     async function saveInstagramDirectConfig() {
@@ -3179,13 +3231,12 @@
         const btn = document.getElementById('btnIgChatConnect');
         try {
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
-            const res = await fetch('/api/instagram/chat/connect', {
+            const { ok, data } = await safeFetchJson('/api/instagram/chat/connect', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ channel_input: chInput })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 toast('📸 인스타그램 실시간 채팅 연결이 시작되었습니다.');
                 await syncYouTubeDirectStatus();
             } else {
@@ -3221,7 +3272,7 @@
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
             const dim = getRtmpOutputDimensions();
-            const res = await fetch('/api/instagram/rtmp/start', {
+            const { ok, data } = await safeFetchJson('/api/instagram/rtmp/start', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -3237,8 +3288,7 @@
                     keyframe_interval_sec: parseInt(document.getElementById('igKeyframeIntervalInput')?.value || '2', 10) || 2
                 })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 isInstagramRtmpActive = true;
                 runYouTubeCompositeCanvasLoop(true);
                 toast('🟡 인스타그램 송출 신호를 전송하고 있습니다.');
@@ -3256,16 +3306,19 @@
     async function stopInstagramDirectRtmp() {
         try {
             isInstagramRtmpActive = false;
-            const res = await fetch('/api/instagram/rtmp/stop', { method: 'POST' });
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/instagram/rtmp/stop', { method: 'POST' });
             if (data && data.broadcast_ended) {
                 applyBroadcastEndStudioReset(data);
                 toast('⏹️ 방송이 종료되어 기록에 저장되었습니다.');
-            } else {
+            } else if (ok) {
                 toast('⏹️ 인스타그램 송출이 종료되었습니다.');
+            } else {
+                toast(data.message || '인스타그램 송출 종료 중 오류가 발생했습니다.');
             }
             await syncYouTubeDirectStatus();
-        } catch (e) {}
+        } catch (e) {
+            toast('인스타그램 송출 종료 오류: ' + (e && e.message ? e.message : ''));
+        }
     }
 
     async function startSimulcastDirectRtmp() {
@@ -3282,7 +3335,7 @@
             await captureAndSendCompositeFrame();
             const dim = getRtmpOutputDimensions();
             const audioBitrate = parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128;
-            const res = await fetch('/api/simulcast/rtmp/start', {
+            const { ok, data } = await safeFetchJson('/api/simulcast/rtmp/start', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -3310,8 +3363,7 @@
                     ig_keyframe_interval_sec: parseInt(document.getElementById('igKeyframeIntervalInput')?.value || '2', 10) || 2
                 })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 if (data.rtmp && data.rtmp.active) isYouTubeRtmpActive = true;
                 if (data.tiktok_rtmp && data.tiktok_rtmp.active) isTikTokRtmpActive = true;
                 if (data.instagram_rtmp && data.instagram_rtmp.active) isInstagramRtmpActive = true;
@@ -3336,16 +3388,20 @@
             isYouTubeRtmpActive = false;
             isTikTokRtmpActive = false;
             isInstagramRtmpActive = false;
-            const res = await fetch('/api/simulcast/rtmp/stop', {
+            const { ok, data } = await safeFetchJson('/api/simulcast/rtmp/stop', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ title: unifiedTitle })
             });
-            const data = await res.json();
-            applyBroadcastEndStudioReset(data || {});
-            toast('⏹️ 방송이 종료되어 이전 기록에 저장되고 화면이 초기화되었습니다.');
+            if (ok) {
+                applyBroadcastEndStudioReset(data || {});
+                toast('⏹️ 방송이 종료되어 이전 기록에 저장되고 화면이 초기화되었습니다.');
+            } else {
+                toast(data.message || '동시 송출 종료 중 오류가 발생했습니다.');
+            }
             await syncYouTubeDirectStatus();
         } catch (e) {
+            toast('동시 송출 종료 오류: ' + (e && e.message ? e.message : ''));
         } finally {
             if (btnStop) {
                 btnStop.disabled = false;
@@ -3773,6 +3829,7 @@
         displayPeakPct: 0.0,
         localPcLevelPct: 0.0,
         localPcPeakPct: 0.0,
+        localPcDb: -60.0,
         lastLocalPcTs: 0,
         audioDb: -60.0,
         audioBars: [0, 0, 0, 0, 0, 0, 0, 0]
@@ -3871,9 +3928,8 @@
         if (ytStatusSyncInFlight) return;
         ytStatusSyncInFlight = true;
         try {
-            const res = await fetch('/api/youtube/status');
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/youtube/status');
+            if (!ok) return;
             const chat = data.chat || {};
             const rtmp = data.rtmp || {};
             const ttChat = data.tiktok_chat || {};
@@ -4246,9 +4302,8 @@
         toggleSimulcastBrowserDock(true);
         switchBridgePreviewPlatform(platform);
         try {
-            const res = await fetch(`/api/simulcast/bridge/open-login/${platform}`, { method: 'POST' });
-            const data = await res.json();
-            toast(data.message || `🌐 ${platform} 로그인 창을 열었습니다.`);
+            const { ok, data } = await safeFetchJson(`/api/simulcast/bridge/open-login/${platform}`, { method: 'POST' });
+            toast(data.message || (ok ? `🌐 ${platform} 로그인 창을 열었습니다.` : `${platform} 로그인 창 열기 실패`));
             setTimeout(refreshBridgePreviewScreenshot, 1200);
         } catch (e) {
             toast('브라우저 열기 오류: ' + e.message);
@@ -4258,13 +4313,12 @@
     async function triggerBridgeManualAction(platform, action) {
         const title = document.getElementById('simulcastUnifiedTitleInput')?.value.trim() || '실시간 라이브 특가 방송';
         try {
-            const res = await fetch(`/api/simulcast/bridge/action/${platform}`, {
+            const { ok, data } = await safeFetchJson(`/api/simulcast/bridge/action/${platform}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ action, title })
             });
-            const data = await res.json();
-            toast(data.message || `🤖 ${platform} 실행 요청됨`);
+            toast(data.message || (ok ? `🤖 ${platform} 실행 요청됨` : `${platform} 실행 실패`));
             setTimeout(refreshBridgePreviewScreenshot, 800);
         } catch (e) {}
     }
@@ -4283,13 +4337,12 @@
             if (btn) { btn.innerText = '⏳ 진행 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
             const dim = getRtmpOutputDimensions();
-            const res = await fetch('/api/simulcast/bridge/start', {
+            const { ok, data } = await safeFetchJson('/api/simulcast/bridge/start', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ title, enable_yt: enableYt, enable_tt: enableTt, enable_ig: enableIg, width: dim.w, height: dim.h, fps: 30 })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 runYouTubeCompositeCanvasLoop(true);
                 toast(data.message || '🚀 자동 키 추출·동시 송출을 시작했습니다.');
                 if (data.bridge) renderSimulcastBridgeUI(data.bridge);
@@ -4365,9 +4418,8 @@
         const txt = document.getElementById('simulcastSelectorsTextarea');
         if (!modal || !txt) return;
         try {
-            const res = await fetch('/api/simulcast/selectors');
-            const data = await res.json();
-            if (data.selectors) txt.value = JSON.stringify(data.selectors, null, 2);
+            const { ok, data } = await safeFetchJson('/api/simulcast/selectors');
+            if (ok && data.selectors) txt.value = JSON.stringify(data.selectors, null, 2);
         } catch (e) {}
         modal.style.display = 'flex';
     }
@@ -4383,13 +4435,12 @@
         let parsed = null;
         try { parsed = JSON.parse(txt.value); } catch (e) { toast('JSON 형식 오류: ' + e.message); return; }
         try {
-            const res = await fetch('/api/simulcast/selectors', {
+            const { ok, data } = await safeFetchJson('/api/simulcast/selectors', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(parsed)
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 toast(data.message || '🛠️ 셀렉터 핫픽스 설정이 저장되었습니다.');
                 closeSimulcastSelectorsModal();
             } else {
@@ -4581,9 +4632,8 @@
 
     async function resetAudioDiagnosticsBuffer() {
         try {
-            const res = await fetch('/api/youtube/audio-diagnostics/reset', { method: 'POST' });
-            if (res.ok) {
-                const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/youtube/audio-diagnostics/reset', { method: 'POST' });
+            if (ok) {
                 if (data.audio_diagnostics) renderAudioDiagnosticsUI(data.audio_diagnostics);
                 toast('🔄 오디오 버퍼와 음성 끊김 카운터가 초기화되었습니다.');
             }
@@ -4593,13 +4643,12 @@
     async function toggleVideoBurninTimecode() {
         const nextVal = !currentBurninTimecodeState;
         try {
-            const res = await fetch('/api/youtube/video-diagnostics/burnin', {
+            const { ok, data } = await safeFetchJson('/api/youtube/video-diagnostics/burnin', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ enabled: nextVal })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 currentBurninTimecodeState = !!data.burnin_timecode;
                 toast(currentBurninTimecodeState ? '⏱️ 화면 시간 표시가 켜졌습니다.' : '⏱️ 화면 시간 표시가 꺼졌습니다.');
                 await syncYouTubeDirectStatus();
@@ -4615,9 +4664,8 @@
             let vidParam = '';
             const m = chIn.match(/(?:v=|\/live\/|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
             if (m) vidParam = `&video_id=${encodeURIComponent(m[1])}`;
-            const res = await fetch(`/api/youtube/video-diagnostics?refresh_yt=1${vidParam}`);
-            if (res.ok) {
-                const data = await res.json();
+            const { ok, data } = await safeFetchJson(`/api/youtube/video-diagnostics?refresh_yt=1${vidParam}`);
+            if (ok) {
                 renderVideoDiagnosticsUI(data);
                 toast('🔍 유튜브 지연 상태를 다시 확인했습니다.');
             }
@@ -4651,6 +4699,9 @@
                 studioMicStream.getTracks().forEach((t) => t.stop());
                 studioMicStream = null;
             }
+            ytTelemetryState.localPcLevelPct = 0;
+            ytTelemetryState.localPcPeakPct = 0;
+            ytTelemetryState.localPcDb = -60.0;
             if (btn) {
                 btn.innerText = '🎙️ PC 마이크 켜기';
                 btn.classList.remove('active');
@@ -4718,12 +4769,14 @@
                 if (pk <= 16 && rms <= 12) {
                     ytTelemetryState.localPcLevelPct = 0;
                     ytTelemetryState.localPcPeakPct = 0;
+                    ytTelemetryState.localPcDb = -60.0;
                 } else {
                     const dbRms = Math.max(-60, Math.min(0, 20 * Math.log10(Math.max(1, rms) / 32768)));
                     const dbPk = Math.max(-60, Math.min(0, 20 * Math.log10(Math.max(1, pk) / 32768)));
                     const effDb = Math.max(-55, Math.min(0, Math.max(dbRms + 6, dbPk)));
                     ytTelemetryState.localPcLevelPct = Math.max(0, Math.min(100, ((effDb + 55) / 55) * 100));
                     ytTelemetryState.localPcPeakPct = Math.max(0, Math.min(100, ((Math.max(-55, dbPk) + 55) / 55) * 100));
+                    ytTelemetryState.localPcDb = Number(effDb.toFixed(2));
                 }
                 ytTelemetryState.lastLocalPcTs = performance.now();
                 studioMicChunks.push(pcm16);
@@ -5191,12 +5244,12 @@
 
     async function scopeToggleBypass() {
         try {
-            const res = await fetch('/api/audio/dsp-bypass', {
+            const { ok, data: d } = await safeFetchJson('/api/audio/dsp-bypass', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ enabled: !scopeBypass })
             });
-            const d = await res.json();
+            if (!ok) return;
             scopeBypass = !!d.enabled;
             scopeUpdateBypassBtn();
             toast(scopeBypass ? '🔀 보정 우회가 켜졌습니다.' : '🔀 보정 우회가 꺼졌습니다.');
@@ -5206,10 +5259,9 @@
     async function scopeSaveSnapshot() {
         const box = document.getElementById('scopeSnapshotBox');
         try {
-            const res = await fetch('/api/audio/scope/snapshot', { method: 'POST' });
-            const d = await res.json();
-            if (d.status !== 'ok') throw new Error(d.message || '실패');
-            const links = (d.files || []).map((f) => `<a href="/api/audio/scope/snapshot/${encodeURIComponent(f.file)}" style="color:${SCOPE_COLORS[f.tap] || '#38bdf8'}; margin-right:8px;">${SCOPE_LABELS[f.tap] || f.tap} ${f.seconds}s</a>`).join('');
+            const { ok, data: d } = await safeFetchJson('/api/audio/scope/snapshot', { method: 'POST' });
+            if (!ok || d.status !== 'ok') throw new Error(d.message || '실패');
+            const links = (d.files || []).map((f) => `<a href="/api/audio/scope/snapshot/${encodeURIComponent(f.file)}" style="color:${escapeStudioHtml(SCOPE_COLORS[f.tap] || '#38bdf8')}; margin-right:8px;">${escapeStudioHtml(SCOPE_LABELS[f.tap] || f.tap)} ${Number(f.seconds || 0)}s</a>`).join('');
             if (box) box.innerHTML = `💾 저장 완료: ${links}`;
             toast('💾 10초 WAV 스냅샷이 저장되었습니다.');
         } catch (e) {
@@ -5220,9 +5272,8 @@
     async function initAudioScope() {
         document.querySelectorAll('.scope-tap-btn').forEach((b) => b.classList.toggle('active', b.dataset.tap === scopeTap));
         try {
-            const res = await fetch('/api/audio/dsp-bypass');
-            if (res.ok) {
-                const d = await res.json();
+            const { ok, data: d } = await safeFetchJson('/api/audio/dsp-bypass');
+            if (ok) {
                 scopeBypass = !!d.enabled;
             }
         } catch (e) {}
@@ -5237,9 +5288,9 @@
 
     async function loadVdoNinjaConfig() {
         try {
-            const res = await fetch('/api/overlay/vdo-ninja');
-            if (!res.ok) return;
-            vdoNinjaConfig = await res.json();
+            const { ok, data } = await safeFetchJson('/api/overlay/vdo-ninja');
+            if (!ok) return;
+            vdoNinjaConfig = data;
             updateVdoNinjaUi();
         } catch (e) {}
     }
@@ -5316,13 +5367,12 @@
             userManuallyDisabledMobileCam = false;
             setMobileCamState(true, true);
             changeBgMode('screen');
-            const res = await fetch('/api/overlay/vdo-ninja', {
+            const { ok, data } = await safeFetchJson('/api/overlay/vdo-ninja', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ stream_id: streamId, embed_active: vdoNinjaConfig.embed_active, reconnect: true })
             });
-            const data = await res.json();
-            if (data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 vdoNinjaConfig = data;
                 updateVdoNinjaUi();
             }
@@ -5363,7 +5413,7 @@
             return;
         }
         try {
-            const res = await fetch('/api/overlay/vdo-ninja', {
+            const { ok, data } = await safeFetchJson('/api/overlay/vdo-ninja', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -5372,8 +5422,7 @@
                     audio_mode: vdoNinjaConfig.audio_mode || 'music_raw'
                 })
             });
-            const data = await res.json();
-            if (data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 vdoNinjaConfig = data;
                 updateVdoNinjaUi();
                 syncChannel.postMessage({ type: 'VDO_NINJA_EMBED', embed_active: vdoNinjaConfig.embed_active, view_url: vdoNinjaConfig.view_url });
@@ -5407,13 +5456,12 @@
     async function toggleVdoNinjaEmbed() {
         try {
             const nextActive = !vdoNinjaConfig.embed_active;
-            const res = await fetch('/api/overlay/vdo-ninja', {
+            const { ok, data } = await safeFetchJson('/api/overlay/vdo-ninja', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ stream_id: vdoNinjaConfig.stream_id, embed_active: nextActive })
             });
-            const data = await res.json();
-            if (data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 vdoNinjaConfig = data;
                 if (nextActive) changeBgMode('screen');
                 updateVdoNinjaUi();
@@ -5454,9 +5502,8 @@
 
     async function syncStudioHostViewMode() {
         try {
-            const res = await fetch('/api/host/data?source=obs_studio');
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/host/data?source=obs_studio');
+            if (!ok) return;
             if (data.host_view_mode && data.host_view_mode.mode) updateStudioHostModeUI(data.host_view_mode.mode);
         } catch (e) {}
     }
@@ -5488,9 +5535,8 @@
             linkEl.href = _resolvePublicMallBaseUrl(hrefVal.replace(/\/live$/, '')) + '/live';
         }
         try {
-            const res = await fetch('/api/agent/cloud-config');
-            if (!res.ok) return;
-            const cfg = await res.json();
+            const { ok, data: cfg } = await safeFetchJson('/api/agent/cloud-config');
+            if (!ok) return;
             const targetBase = _resolvePublicMallBaseUrl(cfg.public_mall_url || cfg.mall_url);
             if (linkEl && targetBase) linkEl.href = targetBase + '/live';
         } catch (e) {}
@@ -5500,16 +5546,17 @@
         const modal = document.getElementById('cloudMallConfigModal');
         if (!modal) return;
         try {
-            const res = await fetch('/api/agent/cloud-config');
-            const cfg = await res.json();
-            const urlInp = document.getElementById('cloudMallUrlInput');
-            const chk = document.getElementById('cloudMallAgentOnlyChk');
-            if (urlInp) {
-                urlInp.value = (global.__MALL_BASE_URL__ || '').trim()
-                    ? _resolvePublicMallBaseUrl(cfg.mall_url)
-                    : (cfg.mall_url || `${global.location.protocol}//${global.location.hostname}:6001`);
+            const { ok, data: cfg } = await safeFetchJson('/api/agent/cloud-config');
+            if (ok) {
+                const urlInp = document.getElementById('cloudMallUrlInput');
+                const chk = document.getElementById('cloudMallAgentOnlyChk');
+                if (urlInp) {
+                    urlInp.value = (global.__MALL_BASE_URL__ || '').trim()
+                        ? _resolvePublicMallBaseUrl(cfg.mall_url)
+                        : (cfg.mall_url || `${global.location.protocol}//${global.location.hostname}:6001`);
+                }
+                if (chk) chk.checked = Boolean(cfg.agent_only_mode);
             }
-            if (chk) chk.checked = Boolean(cfg.agent_only_mode);
         } catch (e) {}
         modal.style.display = 'flex';
     }
@@ -5526,13 +5573,12 @@
         const payload = { mall_url, agent_only_mode };
         if (sync_secret) payload.sync_secret = sync_secret;
         try {
-            const res = await fetch('/api/agent/cloud-config', {
+            const { ok, data } = await safeFetchJson('/api/agent/cloud-config', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
             });
-            const data = await res.json();
-            if (data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 const linkEl = document.getElementById('studioCloudMallLink');
                 const targetBase = _resolvePublicMallBaseUrl(data.public_mall_url || data.mall_url);
                 if (linkEl && targetBase) linkEl.href = targetBase + '/live';
@@ -5556,8 +5602,42 @@
         });
     }
 
+    function getStudioTelemetryState() {
+        const pcFresh = studioPcMicActive && (performance.now() - ytTelemetryState.lastLocalPcTs < 1000);
+        const effLocalPct = pcFresh ? Number(ytTelemetryState.localPcLevelPct || 0) : 0;
+        const effLocalDb = pcFresh ? Number(ytTelemetryState.localPcDb !== undefined ? ytTelemetryState.localPcDb : -60.0) : -60.0;
+        const effLevelPct = Math.max(Number(ytTelemetryState.targetLevelPct || 0), effLocalPct);
+        const hasLiveLocalCam = Boolean(
+            (webcamStream && webcamStream.active)
+            || (screenStream && screenStream.active)
+            || (cam1LocalWebcamStream && cam1LocalWebcamStream.active)
+            || (cam2LocalWebcamStream && cam2LocalWebcamStream.active)
+        );
+        const hasRemoteCam = Boolean(
+            lastCam1ActiveState
+            || lastCam2ActiveState
+            || (vdoNinjaConfig && vdoNinjaConfig.receiver && vdoNinjaConfig.receiver.connected)
+        );
+        return {
+            audioDb: Number(ytTelemetryState.audioDb !== undefined ? ytTelemetryState.audioDb : -60.0),
+            audioLevelPct: effLevelPct,
+            localPcDb: effLocalDb,
+            localPcLevelPct: effLocalPct,
+            micSource: ytTelemetryState.audioSource || (studioPcMicActive ? 'pc' : 'none'),
+            isYouTubeRtmpActive: !!isYouTubeRtmpActive,
+            isBroadcastLive: !!(isYouTubeRtmpActive || isTikTokRtmpActive || isInstagramRtmpActive || ytTelemetryState.active),
+            isCameraConnected: hasLiveLocalCam || hasRemoteCam
+        };
+    }
+
+    function getStudioMicStream() {
+        return studioMicStream || null;
+    }
+
     // window.* 명시 노출 (인라인 핸들러 및 SPEC §5.3 호환)
     Object.assign(global, {
+        getStudioTelemetryState,
+        getStudioMicStream,
         resizeMonitorViewport,
         onAspectRatioChange,
         onResolutionPresetChange,

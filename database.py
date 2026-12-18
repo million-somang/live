@@ -9,12 +9,15 @@ import os
 import sys
 import io
 import json
+import logging
 import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
 from threading import RLock
 from typing import Optional
+
+_logger = logging.getLogger(__name__)
 try:
     import openpyxl
 except ImportError:
@@ -207,7 +210,7 @@ def init_db(reset=False, db_path: Optional[str] = None):
             for tbl, col, col_def in migrations:
                 try:
                     cursor.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {col_def}")
-                except Exception:
+                except sqlite3.OperationalError:
                     pass
 
             # 4. 3사 라이브 채팅 원본 로그 (chats)
@@ -420,6 +423,43 @@ def init_db(reset=False, db_path: Optional[str] = None):
                 )
             """)
 
+            # 14. 스튜디오 효과음 / BGM 음원 테이블 (studio_sounds)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS studio_sounds (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slot_key TEXT UNIQUE NOT NULL,
+                    kind TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    emoji TEXT DEFAULT '🔊',
+                    is_builtin INTEGER NOT NULL DEFAULT 0,
+                    file_name TEXT DEFAULT '',
+                    original_filename TEXT DEFAULT '',
+                    mime_type TEXT DEFAULT '',
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    duration_sec REAL NOT NULL DEFAULT 0.0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+
+            # 15. 9:16 숏폼 하이라이트 클립 보관함 테이블 (highlight_clips)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS highlight_clips (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    file_name TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    duration_sec REAL NOT NULL DEFAULT 0.0,
+                    width INTEGER NOT NULL DEFAULT 720,
+                    height INTEGER NOT NULL DEFAULT 1280,
+                    aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+                    product_name TEXT DEFAULT '',
+                    session_title TEXT DEFAULT '',
+                    created_at TEXT NOT NULL
+                )
+            """)
+
             # 고속 검색용 인덱스
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_products_num ON products (num)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_orders_time ON orders (order_time DESC)")
@@ -431,9 +471,11 @@ def init_db(reset=False, db_path: Optional[str] = None):
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_sessions_ended ON broadcast_sessions (ended_at DESC, id DESC)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_studio_users_status ON studio_users (status, role)")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_audit_time ON security_audit_logs (event_time DESC)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_studio_sounds_kind ON studio_sounds (kind, id ASC)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_highlight_clips_created ON highlight_clips (id DESC)")
 
             conn.commit()
-            print("✅ [SQLite DB 초기화 완료] live_commerce.db 13개 테이블 및 인덱스 준비됨")
+            print("✅ [SQLite DB 초기화 완료] live_commerce.db 15개 테이블 및 인덱스 준비됨")
         finally:
             conn.close()
 
@@ -656,8 +698,8 @@ def add_product(product_data):
             raise
     try:
         sync_to_shopping_mall("upsert_product", {"product": created_prod}, blocking=True)
-    except Exception:
-        pass
+    except Exception as exc:
+        _logger.warning("Shopping mall sync failed on create_product(%s): %s", created_prod.get("id") if isinstance(created_prod, dict) else "", exc)
     return created_prod
 
 
@@ -784,8 +826,8 @@ def update_product(product_id, update_data):
         return False
     try:
         sync_to_shopping_mall("upsert_product", {"product": updated_prod}, blocking=True)
-    except Exception:
-        pass
+    except Exception as exc:
+        _logger.warning("Shopping mall sync failed on update_product(%s): %s", product_id, exc)
     return True
 
 
@@ -807,8 +849,8 @@ def delete_product(product_id):
     if ok:
         try:
             sync_to_shopping_mall("delete_product", {"num": deleted_num, "obs_product_id": real_id})
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.warning("Shopping mall sync failed on delete_product(%s): %s", real_id, exc)
     return ok
 
 
@@ -832,8 +874,8 @@ def update_stock(product_id, color, size, new_stock):
     if ok and updated_prod:
         try:
             sync_to_shopping_mall("upsert_product", {"product": updated_prod})
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.warning("Shopping mall sync failed on update_stock(%s): %s", real_id, exc)
     return ok
 
 
@@ -2035,6 +2077,370 @@ def get_host_timer():
 
 
 # ==========================================
+# 🔊 스튜디오 효과음·BGM 및 하이라이트 클립 CRUD (R3/R4)
+# ==========================================
+
+_assist_tables_lock = RLock()
+_assist_tables_ready: set = set()
+
+
+def _resolve_conn_db_key(conn: sqlite3.Connection) -> str:
+    """연결된 SQLite main DB의 정규화 파일 경로를 반환합니다(:memory:는 빈 문자열)."""
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+        for r in rows:
+            name = r["name"] if isinstance(r, sqlite3.Row) else r[1]
+            if name == "main":
+                file_path = r["file"] if isinstance(r, sqlite3.Row) else r[2]
+                if file_path:
+                    return os.path.abspath(str(file_path))
+                return ""
+    except Exception:
+        pass
+    return ""
+
+
+def _ensure_assist_tables(conn: sqlite3.Connection) -> None:
+    """기존 테넌트 obs.db 파일에도 studio_sounds / highlight_clips 테이블을 멱등·스레드 안전하게 보장합니다."""
+    db_key = _resolve_conn_db_key(conn)
+    if db_key and db_key in _assist_tables_ready:
+        return
+    with _assist_tables_lock:
+        if db_key and db_key in _assist_tables_ready:
+            return
+        cur = conn.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS studio_sounds (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                slot_key TEXT UNIQUE NOT NULL,
+                kind TEXT NOT NULL,
+                label TEXT NOT NULL,
+                emoji TEXT DEFAULT '🔊',
+                is_builtin INTEGER NOT NULL DEFAULT 0,
+                file_name TEXT DEFAULT '',
+                original_filename TEXT DEFAULT '',
+                mime_type TEXT DEFAULT '',
+                file_size INTEGER NOT NULL DEFAULT 0,
+                duration_sec REAL NOT NULL DEFAULT 0.0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS highlight_clips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                duration_sec REAL NOT NULL DEFAULT 0.0,
+                width INTEGER NOT NULL DEFAULT 720,
+                height INTEGER NOT NULL DEFAULT 1280,
+                aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+                product_name TEXT DEFAULT '',
+                session_title TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+        """)
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_studio_sounds_kind ON studio_sounds (kind, id ASC)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_highlight_clips_created ON highlight_clips (id DESC)")
+        conn.commit()
+        if db_key:
+            _assist_tables_ready.add(db_key)
+
+
+def _format_studio_sound_row(row) -> Optional[dict]:
+    if not row:
+        return None
+    d = dict(row)
+    d["is_builtin"] = bool(d.get("is_builtin", 0))
+    d["file_size"] = int(d.get("file_size") or 0)
+    d["duration_sec"] = float(d.get("duration_sec") or 0.0)
+    return d
+
+
+def _format_highlight_clip_row(row) -> Optional[dict]:
+    if not row:
+        return None
+    d = dict(row)
+    d["file_size"] = int(d.get("file_size") or 0)
+    d["duration_sec"] = float(d.get("duration_sec") or 0.0)
+    d["width"] = int(d.get("width") or 720)
+    d["height"] = int(d.get("height") or 1280)
+    return d
+
+
+def list_studio_sounds(kind: Optional[str] = None) -> list:
+    """현재 테넌트 obs.db의 스튜디오 음원 목록을 반환합니다."""
+    norm_kind = str(kind or "").strip().upper()
+    with db_lock:
+        conn = get_connection()
+        try:
+            _ensure_assist_tables(conn)
+            cur = conn.cursor()
+            if norm_kind in ("SFX", "BGM"):
+                cur.execute("SELECT * FROM studio_sounds WHERE kind = ? ORDER BY id ASC", (norm_kind,))
+            else:
+                cur.execute("SELECT * FROM studio_sounds ORDER BY kind ASC, id ASC")
+            return [_format_studio_sound_row(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def get_studio_sound(sound_id: int) -> Optional[dict]:
+    """ID로 스튜디오 음원 레코드를 조회합니다."""
+    with db_lock:
+        conn = get_connection()
+        try:
+            _ensure_assist_tables(conn)
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM studio_sounds WHERE id = ?", (int(sound_id),))
+            return _format_studio_sound_row(cur.fetchone())
+        finally:
+            conn.close()
+
+
+def get_studio_sound_by_slot(slot_key: str) -> Optional[dict]:
+    """slot_key로 스튜디오 음원 레코드를 조회합니다."""
+    key = str(slot_key or "").strip()
+    if not key:
+        return None
+    with db_lock:
+        conn = get_connection()
+        try:
+            _ensure_assist_tables(conn)
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM studio_sounds WHERE slot_key = ?", (key,))
+            return _format_studio_sound_row(cur.fetchone())
+        finally:
+            conn.close()
+
+
+def upsert_studio_sound(
+    slot_key: str,
+    kind: str,
+    label: str,
+    emoji: str = "🔊",
+    is_builtin: bool = False,
+    file_name: str = "",
+    original_filename: str = "",
+    mime_type: str = "",
+    file_size: int = 0,
+    duration_sec: float = 0.0,
+) -> dict:
+    """slot_key 기준으로 스튜디오 음원을 등록하거나 교체합니다."""
+    norm_slot = str(slot_key or "").strip()
+    norm_kind = "BGM" if str(kind or "").strip().upper() == "BGM" else "SFX"
+    norm_label = str(label or "").strip() or norm_slot
+    norm_emoji = str(emoji or ("🎵" if norm_kind == "BGM" else "🔊")).strip() or "🔊"
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_lock:
+        conn = get_connection()
+        try:
+            _ensure_assist_tables(conn)
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO studio_sounds (
+                    slot_key, kind, label, emoji, is_builtin,
+                    file_name, original_filename, mime_type, file_size, duration_sec,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(slot_key) DO UPDATE SET
+                    kind = excluded.kind,
+                    label = excluded.label,
+                    emoji = excluded.emoji,
+                    is_builtin = excluded.is_builtin,
+                    file_name = excluded.file_name,
+                    original_filename = excluded.original_filename,
+                    mime_type = excluded.mime_type,
+                    file_size = excluded.file_size,
+                    duration_sec = excluded.duration_sec,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    norm_slot,
+                    norm_kind,
+                    norm_label,
+                    norm_emoji,
+                    1 if is_builtin else 0,
+                    str(file_name or ""),
+                    str(original_filename or ""),
+                    str(mime_type or ""),
+                    int(file_size or 0),
+                    float(duration_sec or 0.0),
+                    now_str,
+                    now_str,
+                ),
+            )
+            conn.commit()
+            cur.execute("SELECT * FROM studio_sounds WHERE slot_key = ?", (norm_slot,))
+            return _format_studio_sound_row(cur.fetchone())
+        finally:
+            conn.close()
+
+
+def update_studio_sound_by_id(
+    sound_id: int,
+    label: Optional[str] = None,
+    emoji: Optional[str] = None,
+    file_name: Optional[str] = None,
+    original_filename: Optional[str] = None,
+    mime_type: Optional[str] = None,
+    file_size: Optional[int] = None,
+    duration_sec: Optional[float] = None,
+) -> Optional[dict]:
+    """ID로 기존 스튜디오 음원의 메타데이터/파일을 교체합니다."""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_lock:
+        conn = get_connection()
+        try:
+            _ensure_assist_tables(conn)
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM studio_sounds WHERE id = ?", (int(sound_id),))
+            existing = cur.fetchone()
+            if not existing:
+                return None
+            new_label = str(label).strip() if label is not None and str(label).strip() else existing["label"]
+            new_emoji = str(emoji).strip() if emoji is not None and str(emoji).strip() else existing["emoji"]
+            new_file = str(file_name) if file_name is not None else existing["file_name"]
+            new_orig = str(original_filename) if original_filename is not None else existing["original_filename"]
+            new_mime = str(mime_type) if mime_type is not None else existing["mime_type"]
+            new_size = int(file_size) if file_size is not None else int(existing["file_size"] or 0)
+            new_dur = float(duration_sec) if duration_sec is not None else float(existing["duration_sec"] or 0.0)
+            cur.execute(
+                """
+                UPDATE studio_sounds
+                SET label = ?, emoji = ?, file_name = ?, original_filename = ?,
+                    mime_type = ?, file_size = ?, duration_sec = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_label, new_emoji, new_file, new_orig, new_mime, new_size, new_dur, now_str, int(sound_id)),
+            )
+            conn.commit()
+            cur.execute("SELECT * FROM studio_sounds WHERE id = ?", (int(sound_id),))
+            return _format_studio_sound_row(cur.fetchone())
+        finally:
+            conn.close()
+
+
+def delete_studio_sound(sound_id: int) -> Optional[dict]:
+    """ID로 스튜디오 음원을 삭제하고 삭제된 레코드(파일 정리용)를 반환합니다."""
+    with db_lock:
+        conn = get_connection()
+        try:
+            _ensure_assist_tables(conn)
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM studio_sounds WHERE id = ?", (int(sound_id),))
+            row = cur.fetchone()
+            if not row:
+                return None
+            deleted = _format_studio_sound_row(row)
+            cur.execute("DELETE FROM studio_sounds WHERE id = ?", (int(sound_id),))
+            conn.commit()
+            return deleted
+        finally:
+            conn.close()
+
+
+def create_highlight_clip(
+    title: str,
+    file_name: str,
+    mime_type: str,
+    file_size: int = 0,
+    duration_sec: float = 0.0,
+    width: int = 720,
+    height: int = 1280,
+    aspect_ratio: str = "9:16",
+    product_name: str = "",
+    session_title: str = "",
+) -> dict:
+    """9:16 하이라이트 클립 레코드를 현재 테넌트 obs.db에 저장합니다."""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    norm_title = str(title or "").strip() or f"하이라이트 클립 {now_str}"
+    with db_lock:
+        conn = get_connection()
+        try:
+            _ensure_assist_tables(conn)
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO highlight_clips (
+                    title, file_name, mime_type, file_size, duration_sec,
+                    width, height, aspect_ratio, product_name, session_title, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    norm_title,
+                    str(file_name or ""),
+                    str(mime_type or "video/webm"),
+                    int(file_size or 0),
+                    float(duration_sec or 0.0),
+                    int(width or 720),
+                    int(height or 1280),
+                    str(aspect_ratio or "9:16"),
+                    str(product_name or ""),
+                    str(session_title or ""),
+                    now_str,
+                ),
+            )
+            clip_id = cur.lastrowid
+            conn.commit()
+            cur.execute("SELECT * FROM highlight_clips WHERE id = ?", (clip_id,))
+            return _format_highlight_clip_row(cur.fetchone())
+        finally:
+            conn.close()
+
+
+def list_highlight_clips(limit: int = 100) -> list:
+    """현재 테넌트 obs.db의 하이라이트 클립 목록을 최신순(id DESC)으로 반환합니다."""
+    safe_limit = max(1, min(int(limit or 100), 500))
+    with db_lock:
+        conn = get_connection()
+        try:
+            _ensure_assist_tables(conn)
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM highlight_clips ORDER BY id DESC LIMIT ?", (safe_limit,))
+            return [_format_highlight_clip_row(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+
+def get_highlight_clip(clip_id: int) -> Optional[dict]:
+    """ID로 하이라이트 클립 레코드를 조회합니다."""
+    with db_lock:
+        conn = get_connection()
+        try:
+            _ensure_assist_tables(conn)
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM highlight_clips WHERE id = ?", (int(clip_id),))
+            return _format_highlight_clip_row(cur.fetchone())
+        finally:
+            conn.close()
+
+
+def delete_highlight_clip(clip_id: int) -> Optional[dict]:
+    """ID로 하이라이트 클립을 삭제하고 삭제된 레코드(파일 정리용)를 반환합니다."""
+    with db_lock:
+        conn = get_connection()
+        try:
+            _ensure_assist_tables(conn)
+            cur = conn.cursor()
+            cur.execute("SELECT * FROM highlight_clips WHERE id = ?", (int(clip_id),))
+            row = cur.fetchone()
+            if not row:
+                return None
+            deleted = _format_highlight_clip_row(row)
+            cur.execute("DELETE FROM highlight_clips WHERE id = ?", (int(clip_id),))
+            conn.commit()
+            return deleted
+        finally:
+            conn.close()
+
+
+# ==========================================
 # 🎁 시청자 댓글 럭키 드로우 추첨기 API
 # ==========================================
 
@@ -2085,22 +2491,24 @@ def get_lottery_history(limit=20):
 
 def update_order_payment_status(order_id, new_status, memo=None):
     """주문 상태(결제, 배송 등)를 갱신합니다."""
+    status_str = str(new_status if new_status is not None else "CONFIRMED").strip().upper() or "CONFIRMED"
+    memo_str = None if memo is None else str(memo)
     with db_lock:
         conn = get_connection()
         try:
             cursor = conn.cursor()
-            if memo is not None:
+            if memo_str is not None:
                 cursor.execute("""
                     UPDATE orders
                     SET payment_status = ?, memo = ?
                     WHERE id = ?
-                """, (new_status.upper(), memo, order_id))
+                """, (status_str, memo_str, int(order_id)))
             else:
                 cursor.execute("""
                     UPDATE orders
                     SET payment_status = ?
                     WHERE id = ?
-                """, (new_status.upper(), order_id))
+                """, (status_str, int(order_id)))
             conn.commit()
             return True
         finally:
@@ -2109,6 +2517,11 @@ def update_order_payment_status(order_id, new_status, memo=None):
 
 def bundle_orders_by_buyer(buyer_name, platform=None, order_ids=None):
     """동일 고객의 복수 주문을 단일 합배송 번호(bundle_id)로 묶습니다."""
+    clean_ids = None
+    if order_ids is not None:
+        if not isinstance(order_ids, (list, tuple)):
+            raise ValueError("order_ids는 리스트여야 합니다.")
+        clean_ids = [int(oid) for oid in order_ids if not isinstance(oid, bool)]
     with db_lock:
         conn = get_connection()
         try:
@@ -2116,9 +2529,9 @@ def bundle_orders_by_buyer(buyer_name, platform=None, order_ids=None):
             b = str(buyer_name).strip()
             bundle_id = f"BUNDLE_{int(datetime.now().timestamp())}_{b[:4]}"
 
-            if order_ids and len(order_ids) > 0:
-                placeholders = ",".join("?" for _ in order_ids)
-                params = [bundle_id] + list(order_ids) + [b]
+            if clean_ids and len(clean_ids) > 0:
+                placeholders = ",".join("?" for _ in clean_ids)
+                params = [bundle_id] + clean_ids + [b]
                 sql = f"UPDATE orders SET bundle_id = ? WHERE id IN ({placeholders}) AND buyer_name = ?"
                 if platform:
                     sql += " AND platform = ?"
@@ -2778,6 +3191,7 @@ def export_session_orders_to_excel(session_id, excel_path):
 # ==============================================================================
 # 🛍️ 독립 쇼핑몰(shopping_mall/shopping_mall.db & Port 6001) 실시간 동기화 브릿지
 # ==============================================================================
+_mall_sync_lock = RLock()
 _pushed_cloud_image_sig = {}  # tenant_key -> {fname: sig}
 _mall_db_inited = False
 _DEFAULT_MALL_SYNC_STATUS = {
@@ -2801,7 +3215,8 @@ def _current_sync_tenant_key(tenant_slug: Optional[str] = None) -> str:
 def get_last_mall_sync_status(tenant_slug: Optional[str] = None):
     """가장 최근 쇼핑몰 동기화(상품 등록/수정/삭제/일괄동기화) 상태 진단 정보를 반환합니다."""
     tkey = _current_sync_tenant_key(tenant_slug)
-    return dict(_last_mall_sync_status.get(tkey) or _DEFAULT_MALL_SYNC_STATUS)
+    with _mall_sync_lock:
+        return dict(_last_mall_sync_status.get(tkey) or _DEFAULT_MALL_SYNC_STATUS)
 
 
 def _normalize_mall_port_url(raw_url: str, default_port: int = 6001) -> str:
@@ -2901,13 +3316,15 @@ def _read_local_product_image_b64_if_changed(base_dir, img_url, force=False, ten
     try:
         st = os.stat(src_p)
         sig = f"{st.st_size}:{int(st.st_mtime)}"
-        t_cache = _pushed_cloud_image_sig.setdefault(tkey, {})
-        if not force and t_cache.get(fname) == sig:
-            return fname, None, None
+        with _mall_sync_lock:
+            t_cache = _pushed_cloud_image_sig.setdefault(tkey, {})
+            if not force and t_cache.get(fname) == sig:
+                return fname, None, None
         with open(src_p, "rb") as f:
             b64 = base64.b64encode(f.read()).decode("ascii")
         return fname, b64, sig
-    except Exception:
+    except Exception as exc:
+        _logger.warning("Failed to read product image %s for mall sync: %s", src_p, exc)
         return fname, None, None
 
 
@@ -3005,7 +3422,8 @@ def sync_to_shopping_mall(action, payload=None, blocking=False):
                     15.0,
                 )
                 if ok_img and sig:
-                    _pushed_cloud_image_sig.setdefault(tkey, {})[fname] = sig
+                    with _mall_sync_lock:
+                        _pushed_cloud_image_sig.setdefault(tkey, {})[fname] = sig
 
         def _push_webhook():
             effective_url = mall_url
@@ -3068,32 +3486,34 @@ def sync_to_shopping_mall(action, payload=None, blocking=False):
                 else:
                     sync_ok = bool(webhook_ok or local_db_synced)
                     final_err = "" if sync_ok else (err_msg or local_sync_error or "동기화 실패")
-                _last_mall_sync_status[tkey] = {
-                    "ok": sync_ok,
-                    "action": action,
-                    "mall_url": effective_url,
-                    "local_db_synced": local_db_synced,
-                    "webhook_ok": webhook_ok,
-                    "detail_fields_supported": detail_supported,
-                    "stale_mall_server": stale_mall_server,
-                    "error": final_err,
-                }
+                with _mall_sync_lock:
+                    _last_mall_sync_status[tkey] = {
+                        "ok": sync_ok,
+                        "action": action,
+                        "mall_url": effective_url,
+                        "local_db_synced": local_db_synced,
+                        "webhook_ok": webhook_ok,
+                        "detail_fields_supported": detail_supported,
+                        "stale_mall_server": stale_mall_server,
+                        "error": final_err,
+                    }
             return bool(webhook_ok and not stale_mall_server)
 
         if blocking:
             return _push_webhook()
         threading.Thread(target=_push_webhook, daemon=True).start()
     elif action in ("upsert_product", "bulk_sync", "delete_product"):
-        _last_mall_sync_status[tkey] = {
-            "ok": local_db_synced,
-            "action": action,
-            "mall_url": "",
-            "local_db_synced": local_db_synced,
-            "webhook_ok": False,
-            "detail_fields_supported": True,
-            "stale_mall_server": False,
-            "error": "" if local_db_synced else (local_sync_error or "MALL_SERVER_URL 미설정"),
-        }
+        with _mall_sync_lock:
+            _last_mall_sync_status[tkey] = {
+                "ok": local_db_synced,
+                "action": action,
+                "mall_url": "",
+                "local_db_synced": local_db_synced,
+                "webhook_ok": False,
+                "detail_fields_supported": True,
+                "stale_mall_server": False,
+                "error": "" if local_db_synced else (local_sync_error or "MALL_SERVER_URL 미설정"),
+            }
     return True
 
 

@@ -5,13 +5,13 @@
 - 회원/공개 POST 경로는 로그인(401), CSRF(403), Rate Limit(429) 직접 검증
 """
 
-import io
 import os
 import re
 import uuid
 from typing import Any, Optional
-from flask import Blueprint, current_app, jsonify, render_template, request, send_from_directory, session
+from flask import Blueprint, jsonify, render_template, request, send_from_directory, session
 
+import mall_common
 import mall_cs_service
 import mall_database
 import mall_ops
@@ -44,21 +44,8 @@ def serve_review_image(filename):
     return send_from_directory(_get_upload_reviews_dir(), safe_name)
 
 
-def _resolve_current_user() -> Optional[dict]:
-    fn = current_app.config.get("MALL_GET_CURRENT_USER")
-    if callable(fn):
-        return fn()
-    uid = session.get("mall_user_id")
-    if uid:
-        return mall_database.get_mall_user_by_id(int(uid))
-    return None
-
-
-def _read_request_payload() -> dict:
-    if request.is_json:
-        data = request.get_json(silent=True)
-        return data if isinstance(data, dict) else {}
-    return request.form.to_dict()
+_resolve_current_user = mall_common.resolve_current_user
+_read_request_payload = mall_common.read_request_payload
 
 
 @cs_bp.route("/cs", methods=["GET"])
@@ -391,43 +378,16 @@ def _parse_strict_review_rating(raw_val: Any) -> tuple[bool, Optional[int], str]
 
 
 def _parse_strict_positive_int(raw_val: Any) -> Optional[int]:
-    return mall_database.parse_strict_int64(raw_val, min_val=1)
+    return mall_common.parse_strict_int64(raw_val, min_val=1)
 
 
 def _validate_review_image_bytes(raw_bytes: bytes, ext: str) -> tuple[bool, str]:
-    if not raw_bytes:
-        return False, "빈 이미지 파일은 업로드할 수 없습니다."
-    if len(raw_bytes) > _MAX_REVIEW_IMAGE_BYTES:
-        return False, "리뷰 이미지는 5MB 이하만 업로드할 수 있습니다."
-
-    e = ext.lower()
-    magic_ok = False
-    if e == "png":
-        magic_ok = raw_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-    elif e in ("jpg", "jpeg"):
-        magic_ok = raw_bytes.startswith(b"\xff\xd8\xff")
-    elif e == "gif":
-        magic_ok = raw_bytes.startswith(b"GIF87a") or raw_bytes.startswith(b"GIF89a")
-    elif e == "webp":
-        magic_ok = len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP"
-
-    if not magic_ok:
-        return False, "이미지 파일의 실제 헤더가 확장자와 일치하지 않습니다."
-
-    try:
-        from PIL import Image
-        expected_fmt = "JPEG" if e in ("jpg", "jpeg") else e.upper()
-        with Image.open(io.BytesIO(raw_bytes)) as im:
-            detected_fmt = str(im.format or "").upper()
-            im.verify()
-        if detected_fmt != expected_fmt:
-            return False, "이미지 포맷 검증에 실패했습니다."
-    except ImportError:
-        pass
-    except Exception:
-        return False, "손상되었거나 유효하지 않은 이미지 파일입니다."
-
-    return True, ""
+    return mall_common.validate_uploaded_image_bytes(
+        raw_bytes,
+        ext,
+        _MAX_REVIEW_IMAGE_BYTES,
+        label="리뷰 이미지",
+    )
 
 
 @cs_bp.route("/api/reviews/upload-image", methods=["POST"])

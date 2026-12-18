@@ -8,13 +8,12 @@
 
 from flask import Blueprint, render_template, request, jsonify, session, redirect, url_for, current_app, make_response
 import os
-import sys
 import secrets
 from typing import Optional
-from urllib.parse import urlencode
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 import database
 import security_core
+import studio_common
 import tenant_provisioning
 import tenant_runtime
 
@@ -67,12 +66,7 @@ def _clear_admin_cookie(resp):
 
 
 def _parse_required_int(raw_val) -> Optional[int]:
-    if raw_val is None or isinstance(raw_val, bool):
-        return None
-    try:
-        return int(raw_val)
-    except (TypeError, ValueError):
-        return None
+    return studio_common.parse_strict_int(raw_val)
 
 
 def _get_current_admin_user():
@@ -170,7 +164,9 @@ def admin_login():
         return render_template("admin/login.html", error=msg), 429
 
     if request.is_json:
-        data = request.get_json(silent=True) or {}
+        data, err = studio_common.read_json_dict()
+        if err:
+            return err
         login_id = data.get("login_id") or data.get("username") or data.get("email") or ""
         password = data.get("password") or ""
     else:
@@ -219,44 +215,6 @@ def admin_logout():
     return resp
 
 
-def _get_mall_sso_secret() -> str:
-    env_sec = (os.getenv("MALL_SYNC_SECRET") or "").strip()
-    if env_sec:
-        return env_sec
-    try:
-        cfg = database.get_cloud_mall_config() or {}
-        cfg_sec = str(cfg.get("sync_secret") or "").strip()
-        if cfg_sec:
-            return cfg_sec
-    except Exception:
-        pass
-    return str(current_app.secret_key or "").strip()
-
-
-def _resolve_mall_public_url_for_sso() -> str:
-    mall_port = int(os.getenv("MALL_PORT", 6001))
-    raw_env_pub = (os.getenv("MALL_PUBLIC_URL") or "").strip().rstrip("/")
-    if raw_env_pub and not any(h in raw_env_pub for h in ("localhost", "127.0.0.1")):
-        return database._normalize_mall_port_url(raw_env_pub, mall_port)
-    try:
-        cfg = database.get_cloud_mall_config() or {}
-        if cfg.get("is_remote") and cfg.get("mall_url"):
-            return database._normalize_mall_port_url(str(cfg["mall_url"]), mall_port)
-    except Exception:
-        pass
-    try:
-        fwd_host = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
-        raw_host = fwd_host or (request.host or "localhost")
-        if raw_host.startswith("[") and "]" in raw_host:
-            hostname = raw_host[:raw_host.index("]") + 1]
-        else:
-            hostname = raw_host.split(":")[0].strip() or "localhost"
-        scheme = (request.headers.get("X-Forwarded-Proto") or request.scheme or "http").split(",")[0].strip()
-        return f"{scheme}://{hostname}:{mall_port}"
-    except Exception:
-        return f"http://localhost:{mall_port}"
-
-
 @admin_bp.route("/mall-sso", methods=["GET"])
 def admin_mall_sso():
     """Phase 1: 플랫폼 관리자 ↔ 본사 쇼핑몰 관리자 SSO 브릿지 폐지 (직접 로그인 일원화)."""
@@ -273,7 +231,9 @@ def admin_api_user_status():
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     uid = _parse_required_int(data.get("user_id"))
     raw_status = data.get("status")
     new_status = str(raw_status).strip().upper() if raw_status is not None else ""
@@ -326,7 +286,9 @@ def admin_api_user_update_slug(user_id: int):
     admin_user = _get_current_admin_user()
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     new_slug = data.get("tenant_slug") or data.get("slug") or ""
     res = database.update_pending_tenant_slug(
         user_id=user_id,
@@ -357,7 +319,9 @@ def admin_api_user_reject(user_id: int):
     admin_user = _get_current_admin_user()
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     reason = str(data.get("reject_reason") or data.get("reason") or "").strip()
     if not reason:
         return jsonify({"status": "error", "message": "반려 사유(reject_reason)를 입력해 주세요."}), 400
@@ -378,7 +342,9 @@ def admin_api_user_suspend(user_id: int):
     admin_user = _get_current_admin_user()
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     reason = str(data.get("suspended_reason") or data.get("reason") or "").strip()
     res = database.suspend_studio_user(
         user_id=user_id,
@@ -413,7 +379,9 @@ def admin_api_user_terminate(user_id: int):
     admin_user = _get_current_admin_user()
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     reason = str(data.get("reason") or "").strip()
     res = database.terminate_studio_user(
         user_id=user_id,
@@ -452,7 +420,9 @@ def admin_api_user_create():
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     res = database.create_studio_user_by_admin(
         username=data.get("username", ""),
         email=data.get("email", ""),
@@ -474,7 +444,9 @@ def admin_api_user_delete():
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     uid = _parse_required_int(data.get("user_id"))
     if uid is None:
         return jsonify({"status": "error", "message": "올바른 회원 ID(user_id)가 필요합니다."}), 400
@@ -493,7 +465,9 @@ def admin_api_user_reset_password():
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     uid = _parse_required_int(data.get("user_id"))
     if uid is None:
         return jsonify({"status": "error", "message": "올바른 회원 ID(user_id)가 필요합니다."}), 400
@@ -513,11 +487,17 @@ def admin_api_invite_create():
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    raw_max_uses = data.get("max_uses", 10)
+    max_uses = 10 if raw_max_uses in (None, "") else studio_common.parse_strict_int(raw_max_uses, min_val=1, max_val=10000)
+    if max_uses is None:
+        return jsonify({"status": "error", "message": "최대 사용 횟수(max_uses)는 1 이상의 정수여야 합니다."}), 400
     res = database.create_studio_invite_code(
         code=data.get("code", ""),
         memo=data.get("memo", ""),
-        max_uses=data.get("max_uses", 10),
+        max_uses=max_uses,
         created_by=admin_user.get("username", "ADMIN")
     )
     return jsonify({"status": "ok" if res.get("ok") else "error", **res}), (200 if res.get("ok") else 400)
@@ -530,7 +510,9 @@ def admin_api_invite_toggle():
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     code_id = _parse_required_int(data.get("code_id"))
     if code_id is None:
         return jsonify({"status": "error", "message": "올바른 초대 코드 ID(code_id)가 필요합니다."}), 400
@@ -545,7 +527,9 @@ def admin_api_change_own_password():
     if not admin_user:
         return jsonify({"status": "error", "message": "관리자 권한이 필요합니다."}), 403
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     new_pw = data.get("new_password", "")
     res = database.change_studio_user_password(
         user_id=admin_user["id"],

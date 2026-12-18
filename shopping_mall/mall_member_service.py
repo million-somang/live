@@ -12,10 +12,10 @@ import re
 import secrets
 import smtplib
 import time
-from datetime import datetime
 from email.message import EmailMessage
 from typing import Any, Optional
 
+import mall_common
 import mall_database
 import mall_security
 
@@ -24,8 +24,7 @@ RESET_TTL_SECONDS = 1800
 RESET_MAX_ATTEMPTS = 5
 
 
-def _now_str() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+_now_str = mall_common.now_str
 
 
 def _normalize_zipcode(val: Any) -> str:
@@ -480,7 +479,7 @@ def send_or_log_email(
     raw_port = (os.getenv("MALL_SMTP_PORT") or os.getenv("SMTP_PORT") or "587").strip()
     try:
         smtp_port = int(raw_port)
-    except Exception:
+    except (ValueError, TypeError):
         smtp_port = 587
     smtp_user = (os.getenv("MALL_SMTP_USER") or os.getenv("SMTP_USER") or "").strip()
     smtp_pass = (os.getenv("MALL_SMTP_PASSWORD") or os.getenv("SMTP_PASSWORD") or "").strip()
@@ -503,7 +502,7 @@ def send_or_log_email(
             with smtplib.SMTP(smtp_host, smtp_port, timeout=5) as server:
                 try:
                     server.starttls()
-                except Exception:
+                except (smtplib.SMTPException, OSError):
                     pass
                 if smtp_user and smtp_pass:
                     server.login(smtp_user, smtp_pass)
@@ -885,7 +884,7 @@ def list_admin_users(
         params.append(role_f)
 
     where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
-    eff_limit = mall_database._parse_clamped_query_int(limit, 200, 1, 500)
+    eff_limit = mall_common.parse_clamped_query_int(limit, 200, 1, 500)
 
     with mall_database.mall_db_lock:
         conn = mall_database.get_connection()

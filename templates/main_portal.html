@@ -964,29 +964,11 @@
     <script src="/static/js/monitor_layout.js"></script>
     <script>
         function openBroadcastWindow(e) {
-            if (window.LiveMonitorLayout && typeof window.LiveMonitorLayout.openBroadcastSingleWindow === 'function') {
-                return window.LiveMonitorLayout.openBroadcastSingleWindow(e);
-            }
-            if (e) {
-                e.preventDefault();
-                e.stopPropagation();
-            }
-
-            // 사용자의 모니터 가용 크기 측정
-            const width = window.screen.availWidth || 1920;
-            const height = window.screen.availHeight || 1080;
-
-            // 브라우저 툴바, 메뉴바, 주소창을 제거한 단독 팝업 창 규격
-            const features = `width=${width},height=${height},left=0,top=0,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes`;
-
-            // 클릭 즉시 동기 실행하여 팝업 차단 방지 및 새창 생성
-            const win = window.open((window.__OBS_BASE_URL__ || '') + '/broadcast?mode=window', '_blank', features);
-            if (win) {
-                win.focus();
-            } else {
-                // 팝업이 차단된 경우 일반 새 탭으로 즉시 열기
-                window.open((window.__OBS_BASE_URL__ || '') + '/broadcast?mode=window', '_blank');
-            }
+            return window.StudioCommon.openBroadcastWindow(e, {
+                path: '/broadcast?mode=window',
+                target: '_blank',
+                useMonitorLayout: true
+            });
         }
 
         // OBS 스튜디오 [새로운 방송 시작] / [이전 방송 복원] 시 새로고침 없이 자동 갱신

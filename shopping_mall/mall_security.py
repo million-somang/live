@@ -34,7 +34,8 @@ def load_or_create_secret_key(env_var_name: str, key_file_path: str) -> str:
         with open(key_file_path, "w", encoding="utf-8") as f:
             f.write(new_key)
         return new_key
-    except Exception:
+    except OSError as exc:
+        print(f"[ShoppingMall] 시크릿 키 파일 로드/생성 경고({key_file_path}): {exc}")
         return secrets.token_hex(32)
 
 
@@ -47,7 +48,7 @@ def verify_password(password_hash: str, password: str) -> bool:
         return False
     try:
         return check_password_hash(str(password_hash), str(password))
-    except Exception:
+    except (ValueError, TypeError):
         return False
 
 
@@ -81,7 +82,7 @@ def constant_time_equals(val_a: str, val_b: str) -> bool:
             str(val_a).encode("utf-8"),
             str(val_b).encode("utf-8")
         )
-    except Exception:
+    except (ValueError, TypeError):
         return False
 
 
@@ -226,8 +227,8 @@ def inject_csrf_into_html_response(response, csrf_token: str):
         else:
             body = snippet + "\n" + body
         response.set_data(body)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[ShoppingMall] CSRF HTML 주입 경고: {exc}")
     return response
 
 
@@ -269,7 +270,7 @@ def verify_signed_token(secret_key: Any, purpose: Any, token: Any):
         if int(body.get("exp", 0)) < int(time.time()):
             return None
         return body.get("d") if isinstance(body.get("d"), dict) else {}
-    except Exception:
+    except (ValueError, TypeError):
         return None
 
 
@@ -463,7 +464,7 @@ class _DetailHTMLSanitizer(HTMLParser):
                         n = int(val.strip())
                         if 1 <= n <= 20:
                             out.append((name, str(n)))
-                    except Exception:
+                    except (ValueError, TypeError):
                         pass
                 elif name == "align" and val.strip().lower() in ("left", "center", "right"):
                     out.append(("align", val.strip().lower()))
@@ -472,7 +473,7 @@ class _DetailHTMLSanitizer(HTMLParser):
                     n = int(val.strip())
                     if 1 <= n <= 20:
                         out.append(("span", str(n)))
-                except Exception:
+                except (ValueError, TypeError):
                     pass
         if tag == "a" and has_target_blank:
             out.append(("rel", "noopener noreferrer"))

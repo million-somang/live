@@ -282,13 +282,12 @@
             return null;
         }
         try {
-            const res = await fetch('/api/cart/revalidate', {
+            const { ok, data } = await mallFetchJson('/api/cart/revalidate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ items: cart, source_page: 'CART_CHECKOUT' })
             });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'ok' || !Array.isArray(data.items)) {
+            if (!ok || data.status !== 'ok' || !Array.isArray(data.items)) {
                 return null;
             }
             __cartValidationItems = data.items;
@@ -343,13 +342,12 @@
         if (goAllBtn) goAllBtn.disabled = true;
 
         try {
-            const res = await fetch('/api/cart/revalidate', {
+            const { ok, data } = await mallFetchJson('/api/cart/revalidate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ items: targetItems, source_page: 'CART_CHECKOUT' })
             });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'ok') {
+            if (!ok || data.status !== 'ok') {
                 alert((data && data.message) || '장바구니 상품 확인 중 오류가 발생했습니다.');
                 return;
             }
@@ -386,9 +384,7 @@
                 return;
             }
 
-            try {
-                sessionStorage.setItem(MALL_CHECKOUT_ITEMS_KEY, JSON.stringify(targetItems));
-            } catch (e) { }
+            mallWriteStorageJson('session', MALL_CHECKOUT_ITEMS_KEY, targetItems);
             window.location.href = window.__mallUrl('/checkout');
         } catch (err) {
             alert('장바구니 확인 중 네트워크 오류가 발생했습니다: ' + err.message);

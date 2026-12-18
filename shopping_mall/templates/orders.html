@@ -197,38 +197,34 @@
 <script>
     (function autoLookupRecentGuestOrder() {
         const __ordersBootEl = document.getElementById('mallOrdersBootstrap');
-        const hasRenderedOrders = __ordersBootEl ? JSON.parse(__ordersBootEl.dataset.hasOrders || 'false') : false;
-        try {
-            const raw = sessionStorage.getItem(window.tenantStorageKey ? window.tenantStorageKey('mall_last_guest_lookup_v1') : 'mall_last_guest_lookup_v1');
-            if (!raw) return;
-            const saved = JSON.parse(raw);
-            sessionStorage.removeItem(window.tenantStorageKey ? window.tenantStorageKey('mall_last_guest_lookup_v1') : 'mall_last_guest_lookup_v1');
-            if (hasRenderedOrders || window.__MALL_USER_LOGGED_IN__) return;
-            if (!saved || !saved.order_code || !saved.buyer_phone || !saved.guest_password) return;
-            const codeEl = document.getElementById('lookupOrderCode');
-            const phoneEl = document.getElementById('lookupBuyerPhone');
-            const pwEl = document.getElementById('lookupGuestPassword');
-            const formEl = document.getElementById('guestOrderLookupForm');
-            if (codeEl && phoneEl && pwEl && formEl) {
-                codeEl.value = saved.order_code;
-                phoneEl.value = saved.buyer_phone;
-                pwEl.value = saved.guest_password;
-                formEl.submit();
-            }
-        } catch (e) {}
+        const hasRenderedOrders = Boolean(mallParseDataset(__ordersBootEl, 'hasOrders', false));
+        const lookupKey = window.tenantStorageKey ? window.tenantStorageKey('mall_last_guest_lookup_v1') : 'mall_last_guest_lookup_v1';
+        const saved = mallReadStorageJson('session', lookupKey, null);
+        mallRemoveStorageItem('session', lookupKey);
+        if (!saved || hasRenderedOrders || window.__MALL_USER_LOGGED_IN__) return;
+        if (!saved.order_code || !saved.buyer_phone || !saved.guest_password) return;
+        const codeEl = document.getElementById('lookupOrderCode');
+        const phoneEl = document.getElementById('lookupBuyerPhone');
+        const pwEl = document.getElementById('lookupGuestPassword');
+        const formEl = document.getElementById('guestOrderLookupForm');
+        if (codeEl && phoneEl && pwEl && formEl) {
+            codeEl.value = saved.order_code;
+            phoneEl.value = saved.buyer_phone;
+            pwEl.value = saved.guest_password;
+            formEl.submit();
+        }
     })();
 
     async function cancelMyMallOrder(orderCode) {
         if (!orderCode) return;
         if (!confirm(`주문 [${orderCode}]을 즉시 취소하시겠습니까?\n취소 시 차감된 재고는 즉시 복구됩니다.`)) return;
         try {
-            const res = await fetch('/api/orders/self-cancel', {
+            const { ok, data } = await mallFetchJson('/api/orders/self-cancel', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ order_code: orderCode })
             });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'ok') {
+            if (!ok || data.status !== 'ok') {
                 alert((data && data.message) || '주문 취소에 실패했습니다.');
                 return;
             }
@@ -304,7 +300,7 @@
             const btn = document.getElementById('btnSubmitOrderClaim');
             if (btn) btn.disabled = true;
             try {
-                const res = await fetch('/api/orders/self-claim', {
+                const { ok, data } = await mallFetchJson('/api/orders/self-claim', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -313,8 +309,7 @@
                         claim_reason: claimReason
                     })
                 });
-                const data = await res.json();
-                if (!res.ok || data.status !== 'ok') {
+                if (!ok || data.status !== 'ok') {
                     alert((data && data.message) || '교환/반품 접수에 실패했습니다.');
                     return;
                 }

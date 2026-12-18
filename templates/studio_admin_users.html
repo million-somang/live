@@ -98,9 +98,9 @@
                             <td>{{ u.last_login_at or '-' }}</td>
                             <td>{{ u.created_at }}</td>
                             <td>
-                                <button class="btn-act approve" onclick="changeUserStatus({{ u.id }}, 'APPROVED')">승인</button>
-                                <button class="btn-act reject" onclick="changeUserStatus({{ u.id }}, 'SUSPENDED')">정지</button>
-                                <button class="btn-act" onclick="changeUserStatus({{ u.id }}, 'PENDING')">대기전환</button>
+                                <button class="btn-act approve" data-user-id="{{ u.id }}" data-next-status="APPROVED" onclick="changeUserStatus(Number(this.dataset.userId), this.dataset.nextStatus)">승인</button>
+                                <button class="btn-act reject" data-user-id="{{ u.id }}" data-next-status="SUSPENDED" onclick="changeUserStatus(Number(this.dataset.userId), this.dataset.nextStatus)">정지</button>
+                                <button class="btn-act" data-user-id="{{ u.id }}" data-next-status="PENDING" onclick="changeUserStatus(Number(this.dataset.userId), this.dataset.nextStatus)">대기전환</button>
                             </td>
                         </tr>
                         {% endfor %}
@@ -138,7 +138,7 @@
                             <td>{{ '활성' if c.is_active else '비활성' }}</td>
                             <td>{{ c.created_at }}</td>
                             <td>
-                                <button class="btn-act" onclick="toggleInvite({{ c.id }}, {{ 'false' if c.is_active else 'true' }})">
+                                <button class="btn-act" data-code-id="{{ c.id }}" data-next-active="{{ 'false' if c.is_active else 'true' }}" onclick="toggleInvite(Number(this.dataset.codeId), this.dataset.nextActive === 'true')">
                                     {{ '비활성화' if c.is_active else '활성화' }}
                                 </button>
                             </td>
@@ -153,7 +153,7 @@
 
         <section class="panel">
             <h2>🛡️ 최근 보안 감사 로그 (Security Audit Logs)</h2>
-            <div style="overflow-x:auto; max-height:320px;">
+            <div style="overflow-x:auto;">
                 <table>
                     <thead>
                         <tr>
@@ -182,43 +182,26 @@
 
     <script>
         async function changeUserStatus(userId, status) {
-            const res = await fetch('/api/studio/admin/user-status', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({user_id: userId, status: status})
-            });
-            const data = await res.json();
-            if (data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '처리 실패');
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson('/api/studio/admin/user-status', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({user_id: userId, status: status})
+                });
+                if (ok && data.status === 'ok') {
+                    location.reload();
+                } else {
+                    alert(data.message || '처리 실패');
+                }
+            } catch (err) {
+                alert('처리 중 오류가 발생했습니다.');
             }
         }
-        async function createInviteCode(e) {
-            e.preventDefault();
-            const res = await fetch('/api/studio/admin/invite-code', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    code: document.getElementById('invCode').value,
-                    memo: document.getElementById('invMemo').value,
-                    max_uses: Number(document.getElementById('invMaxUses').value || 10)
-                })
-            });
-            const data = await res.json();
-            if (data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '생성 실패');
-            }
+        function createInviteCode(e) {
+            return window.StudioCommon.createInviteCode(e, { endpoint: '/api/studio/admin/invite-code' });
         }
-        async function toggleInvite(codeId, active) {
-            const res = await fetch('/api/studio/admin/invite-toggle', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({code_id: codeId, is_active: active})
-            });
-            if (res.ok) location.reload();
+        function toggleInvite(codeId, active) {
+            return window.StudioCommon.toggleInvite(codeId, active, { endpoint: '/api/studio/admin/invite-toggle' });
         }
     </script>
 </body>

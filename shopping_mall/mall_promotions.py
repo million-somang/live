@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import math
 import re
+import sqlite3
 from datetime import datetime
 from typing import Any, Optional
 
 from flask import Blueprint, current_app, jsonify, request, session
 
+import mall_common
 import mall_database
 import mall_security
 
@@ -26,89 +28,11 @@ def _now_dt() -> datetime:
     return datetime.now()
 
 
-def _now_str() -> str:
-    return _now_dt().strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _resolve_current_user() -> Optional[dict]:
-    fn = current_app.config.get("MALL_GET_CURRENT_USER")
-    if callable(fn):
-        return fn()
-    uid = session.get("mall_user_id")
-    if uid:
-        return mall_database.get_mall_user_by_id(int(uid))
-    return None
-
-
-def _read_request_payload() -> dict:
-    if request.is_json:
-        data = request.get_json(silent=True)
-        return data if isinstance(data, dict) else {}
-    return request.form.to_dict()
-
-
-def parse_strict_non_neg_int(
-    raw_val: Any,
-    field_name: str = "값",
-    max_val: Optional[int] = None,
-    default: Optional[int] = None,
-) -> tuple[bool, Optional[int], str]:
-    effective_max = (
-        mall_database.SQLITE_INT64_MAX
-        if max_val is None
-        else min(int(max_val), mall_database.SQLITE_INT64_MAX)
-    )
-    if raw_val is None or (isinstance(raw_val, str) and raw_val.strip() == ""):
-        if default is not None:
-            return True, int(default), ""
-        return False, None, f"{field_name}을(를) 입력해 주세요."
-    if isinstance(raw_val, bool):
-        return False, None, f"{field_name}은(는) 0 이상의 정수로 입력해 주세요."
-    if isinstance(raw_val, float):
-        if math.isnan(raw_val) or math.isinf(raw_val) or not raw_val.is_integer():
-            return False, None, f"{field_name}은(는) 0 이상의 정수로 입력해 주세요."
-        parsed = int(raw_val)
-    elif isinstance(raw_val, int):
-        parsed = int(raw_val)
-    else:
-        s = str(raw_val).strip().replace(",", "")
-        if not re.fullmatch(r"-?[0-9]+", s):
-            return False, None, f"{field_name}은(는) 0 이상의 정수로 입력해 주세요."
-        is_neg = s.startswith("-")
-        digits = (s[1:] if is_neg else s).lstrip("0") or "0"
-        if is_neg and digits != "0":
-            return False, None, f"{field_name}은(는) 0 이상이어야 합니다."
-        if len(digits) > 19:
-            if max_val is not None:
-                return False, None, f"{field_name}은(는) {effective_max:,} 이하로 입력해 주세요."
-            return False, None, f"{field_name}이(가) 허용 범위를 초과했습니다."
-        try:
-            parsed = int(digits)
-        except ValueError:
-            return False, None, f"{field_name}이(가) 허용 범위를 초과했습니다."
-
-    if parsed < 0:
-        return False, None, f"{field_name}은(는) 0 이상이어야 합니다."
-    if parsed > effective_max:
-        if max_val is not None:
-            return False, None, f"{field_name}은(는) {effective_max:,} 이하로 입력해 주세요."
-        return False, None, f"{field_name}이(가) 허용 범위를 초과했습니다."
-    return True, parsed, ""
-
-
-def parse_strict_bool(val: Any, default: bool = False) -> bool:
-    if isinstance(val, bool):
-        return val
-    if val is None:
-        return default
-    if isinstance(val, (int, float)):
-        return int(val) != 0
-    s = str(val).strip().lower()
-    if s in ("1", "true", "yes", "y", "on"):
-        return True
-    if s in ("0", "false", "no", "n", "off", ""):
-        return False
-    return default
+_now_str = mall_common.now_str
+_resolve_current_user = mall_common.resolve_current_user
+_read_request_payload = mall_common.read_request_payload
+parse_strict_non_neg_int = mall_common.parse_strict_non_neg_int
+parse_strict_bool = mall_common.parse_strict_bool
 
 
 def _parse_datetime_bound(raw_val: Any, is_end: bool = False) -> Optional[datetime]:
@@ -153,8 +77,9 @@ def ensure_promotions_schema(conn) -> None:
     ]:
         try:
             cur.execute(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_def}")
-        except Exception:
-            pass
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                print(f"[ShoppingMall] 프로모션 마이그레이션 경고({tbl}.{col_name}): {exc}")
 
     cur.execute("""
         CREATE TABLE IF NOT EXISTS mall_coupons (
@@ -1652,7 +1577,7 @@ def list_admin_restock_alerts(
             if not ok_pnum or parsed_pnum is None or parsed_pnum <= 0:
                 return []
             pnum_filter = parsed_pnum
-    eff_limit = mall_database._parse_clamped_query_int(limit, 200, 1, 500)
+    eff_limit = mall_common.parse_clamped_query_int(limit, 200, 1, 500)
 
     with mall_database.mall_db_lock:
         conn = mall_database.get_connection()
@@ -1765,7 +1690,7 @@ def api_admin_restock_alerts():
         if not ok_pnum or parsed_pnum is None or parsed_pnum <= 0:
             return jsonify({"status": "error", "ok": False, "message": "유효한 상품 번호 범위를 벗어났습니다."}), 400
     query = str(request.args.get("q") or "")
-    limit = mall_database._parse_clamped_query_int(request.args.get("limit"), 200, 1, 500)
+    limit = mall_common.parse_clamped_query_int(request.args.get("limit"), 200, 1, 500)
     alerts = list_admin_restock_alerts(
         status=status,
         product_num=product_num,

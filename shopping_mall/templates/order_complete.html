@@ -146,7 +146,7 @@
 <script>
     document.addEventListener('DOMContentLoaded', () => {
         const bootEl = document.getElementById('orderCompleteBootstrap');
-        const orderCode = bootEl ? JSON.parse(bootEl.dataset.orderCode || '""') : '';
+        const orderCode = String(mallParseDataset(bootEl, 'orderCode', '') || '');
 
         document.getElementById('btnCopyOrderCode')?.addEventListener('click', () => {
             if (!orderCode) return;

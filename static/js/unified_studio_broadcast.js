@@ -17,7 +17,51 @@
     };
 
     function getObsBase() {
+        if (global.StudioCommon && typeof global.StudioCommon.getObsBase === 'function') {
+            return global.StudioCommon.getObsBase();
+        }
         return String(global.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
+    }
+
+    async function safeFetchJson(url, options) {
+        if (global.StudioCommon && typeof global.StudioCommon.studioFetchJson === 'function') {
+            return await global.StudioCommon.studioFetchJson(url, options);
+        }
+        const opts = Object.assign({}, options || {});
+        const res = await global.fetch(url, opts);
+        const ct = (res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '').toLowerCase();
+        let data = null;
+        if (ct.includes('application/json')) {
+            try {
+                data = await res.json();
+            } catch (e) {
+                data = { status: 'error', message: `서버 응답 JSON 파싱 오류 (${res.status || 0})` };
+            }
+        } else {
+            let text = '';
+            try {
+                text = await res.text();
+            } catch (e2) {
+                text = '';
+            }
+            if (text) {
+                try {
+                    data = JSON.parse(text);
+                } catch (e3) {
+                    const trimmed = text.trim();
+                    data = {
+                        status: 'error',
+                        message: trimmed.startsWith('<') ? `서버 오류 (${res.status || 0})` : trimmed.slice(0, 200)
+                    };
+                }
+            }
+        }
+        return {
+            ok: res.ok,
+            status: res.status,
+            res: res,
+            data: (data && typeof data === 'object') ? data : {}
+        };
     }
 
     // 전역 상태 (인라인 핸들러 호환을 위해 window 프로퍼티와 동기화)
@@ -221,24 +265,73 @@
     }
 
     function escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text == null ? '' : String(text);
-        return div.innerHTML;
+        if (global.StudioCommon && typeof global.StudioCommon.escapeHtml === 'function') {
+            return global.StudioCommon.escapeHtml(text);
+        }
+        return String(text == null ? '' : text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function parseSafeEmojiImgTag(attrStr) {
+        if (!attrStr || typeof attrStr !== 'string') return null;
+        let pos = 0;
+        const len = attrStr.length;
+        const attrs = {};
+        const allowedAttrs = { src: true, alt: true, 'class': true, width: true, height: true, title: true };
+        while (pos < len) {
+            while (pos < len && /\s/.test(attrStr.charAt(pos))) pos++;
+            if (pos >= len) break;
+            const slice = attrStr.slice(pos);
+            const m = slice.match(/^([a-zA-Z][a-zA-Z0-9_-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([A-Za-z0-9_.:/-]+)))?/);
+            if (!m) return null;
+            const name = m[1].toLowerCase();
+            if (/^on/i.test(name) || !allowedAttrs[name]) {
+                return null;
+            }
+            const val = (m[2] !== undefined) ? m[2] : ((m[3] !== undefined) ? m[3] : (m[4] !== undefined ? m[4] : ''));
+            attrs[name] = val;
+            pos += m[0].length;
+            if (pos < len && !/\s/.test(attrStr.charAt(pos))) {
+                return null;
+            }
+        }
+        const src = attrs.src || '';
+        if (!src || src.indexOf('..') !== -1) return null;
+        if (!/^\/static\/emojis\/[A-Za-z0-9_.-]+\.(png|gif|webp|jpg|jpeg)$/i.test(src)) {
+            return null;
+        }
+        return '<img src="' + escapeHtml(src) + '" alt="' + escapeHtml(attrs.alt || '') + '" class="emoji-img">';
     }
 
     function renderChatHtml(raw) {
-        if (!raw) return '';
+        if (global.StudioCommon && typeof global.StudioCommon.renderChatHtml === 'function') {
+            return global.StudioCommon.renderChatHtml(raw);
+        }
+        if (raw == null || raw === '') return '';
         const str = String(raw);
-        if (!/[<>]/.test(str)) {
+        if (str.indexOf('<') === -1 && str.indexOf('>') === -1) {
             return escapeHtml(str);
         }
-        return str
-            .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-            .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-            .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-            .replace(/<embed\b[^>]*>/gi, '')
-            .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-            .replace(/javascript\s*:/gi, '');
+        let out = '';
+        let lastIndex = 0;
+        const imgRe = /<img\s+([^<>]*?)\s*\/?>/gi;
+        let match;
+        while ((match = imgRe.exec(str)) !== null) {
+            if (match.index > lastIndex) {
+                out += escapeHtml(str.slice(lastIndex, match.index));
+            }
+            const safeTag = parseSafeEmojiImgTag(match[1]);
+            out += safeTag ? safeTag : escapeHtml(match[0]);
+            lastIndex = imgRe.lastIndex;
+        }
+        if (lastIndex < str.length) {
+            out += escapeHtml(str.slice(lastIndex));
+        }
+        return out;
     }
 
     function setChatFilter(filter) {
@@ -317,6 +410,8 @@
 
         const pinSel = document.getElementById('pinProductSelect');
         if (pinSel) pinSel.value = '';
+        const tipBanner = document.getElementById('studioChatTipBanner');
+        if (tipBanner) tipBanner.style.display = 'none';
     }
 
     // ------------------------------------------------------------------
@@ -375,7 +470,7 @@
                     const orderTag = m.order_count > 0 ? `<span style="color:#d97706; font-size:0.7rem;">🛒${m.order_count}</span>` : '';
                     const chatTag = m.chat_count > 1 ? `<span style="color:#64748b; font-size:0.68rem;">(${m.chat_count})</span>` : '';
                     return `
-                        <button type="button" class="bc-yt-chip ${isSelected ? 'active-user' : ''}" onclick="filterBroadcastChatByUser('${escapeHtml(cleanId)}')" title="${platLabel} ${escapeHtml(handleStr)}">
+                        <button type="button" class="bc-yt-chip ${isSelected ? 'active-user' : ''}" data-user-id="${escapeHtml(cleanId)}" onclick="filterBroadcastChatByUser(this.dataset.userId)" title="${platLabel} ${escapeHtml(handleStr)}">
                             <span class="${dotCls}"></span>
                             <span>[${platLabel}] ${escapeHtml(handleStr)}</span>
                             ${orderTag}
@@ -411,16 +506,16 @@
                     const platColor = m._platform === 'TIKTOK' ? '#0e7490' : (m._platform === 'INSTAGRAM' ? '#be185d' : '#b91c1c');
                     return `
                         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:6px 9px;">
-                            <div onclick="filterBroadcastChatByUser('${escapeHtml(cleanId)}')" style="display:flex; align-items:center; gap:6px; min-width:0; flex:1; cursor:pointer;" title="클릭 시 ${escapeHtml(handleStr)}님의 채팅만 모아보기">
+                            <div data-user-id="${escapeHtml(cleanId)}" onclick="filterBroadcastChatByUser(this.dataset.userId)" style="display:flex; align-items:center; gap:6px; min-width:0; flex:1; cursor:pointer;" title="클릭 시 ${escapeHtml(handleStr)}님의 채팅만 모아보기">
                                 <span style="width:7px; height:7px; border-radius:50%; background:${dotColor}; flex-shrink:0;"></span>
                                 <span style="font-size:0.66rem; font-weight:800; color:${platColor}; flex-shrink:0;">${platLabel}</span>
                                 <strong style="color:#0f172a; font-size:0.78rem; font-weight:800; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(handleStr)}</strong>
-                                ${m.order_count > 0 ? `<span style="color:#d97706; font-size:0.68rem; font-weight:800;">🛒${m.order_count}</span>` : ''}
-                                <span style="color:#64748b; font-size:0.68rem; flex-shrink:0;">💬${m.chat_count || 1}</span>
+                                ${m.order_count > 0 ? `<span style="color:#d97706; font-size:0.68rem; font-weight:800;">🛒${Number(m.order_count)}</span>` : ''}
+                                <span style="color:#64748b; font-size:0.68rem; flex-shrink:0;">💬${Number(m.chat_count || 1)}</span>
                             </div>
                             <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
                                 <span style="color:#64748b; font-size:0.66rem;">${escapeHtml(m.time_str || '')}</span>
-                                <button type="button" onclick="sendHostGreetingForMember('${escapeHtml(cleanId)}', '${m._platform}')" style="background:#fdf2f8; border:1px solid #f9a8d4; color:#be185d; font-size:0.67rem; font-weight:800; padding:2px 7px; border-radius:5px; cursor:pointer;" title="쇼호스트 화면에 환영 인사 지시 보내기">🗣️인사</button>
+                                <button type="button" data-user-id="${escapeHtml(cleanId)}" data-platform="${escapeHtml(m._platform)}" onclick="sendHostGreetingForMember(this.dataset.userId, this.dataset.platform)" style="background:#fdf2f8; border:1px solid #f9a8d4; color:#be185d; font-size:0.67rem; font-weight:800; padding:2px 7px; border-radius:5px; cursor:pointer;" title="쇼호스트 화면에 환영 인사 지시 보내기">🗣️인사</button>
                             </div>
                         </div>
                     `;
@@ -513,18 +608,18 @@
                 : `<span style="background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; font-size:0.7rem; font-weight:800; padding:2px 7px; border-radius:999px;">⚪ 비활성</span>`;
             return `
                 <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:9px 12px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-                    <div onclick="filterBroadcastChatByUser('${escapeHtml(cleanId)}'); toggleBroadcastYtMembersModal(false);" style="display:flex; align-items:center; gap:7px; min-width:0; flex:1; cursor:pointer; flex-wrap:wrap;">
+                    <div data-user-id="${escapeHtml(cleanId)}" onclick="filterBroadcastChatByUser(this.dataset.userId); toggleBroadcastYtMembersModal(false);" style="display:flex; align-items:center; gap:7px; min-width:0; flex:1; cursor:pointer; flex-wrap:wrap;">
                         <span style="background:#e2e8f0; color:#334155; font-size:0.72rem; font-weight:900; padding:2px 6px; border-radius:5px;">#${idx + 1}</span>
                         ${platBadge}
                         ${statusBadge}
                         <strong style="font-size:0.9rem; color:#0f172a; font-weight:900;">${escapeHtml(handleStr)}</strong>
-                        ${m.order_count > 0 ? `<span style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; font-size:0.72rem; font-weight:800; padding:1px 6px; border-radius:5px;">🛒 주문 ${m.order_count}건</span>` : ''}
-                        <span style="color:#64748b; font-size:0.74rem;">채팅 ${m.chat_count || 1}회</span>
+                        ${m.order_count > 0 ? `<span style="background:#fffbeb; color:#b45309; border:1px solid #fde68a; font-size:0.72rem; font-weight:800; padding:1px 6px; border-radius:5px;">🛒 주문 ${Number(m.order_count)}건</span>` : ''}
+                        <span style="color:#64748b; font-size:0.74rem;">채팅 ${Number(m.chat_count || 1)}회</span>
                         <span style="color:#475569; font-size:0.76rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:220px;">"${escapeHtml(m.last_message || '-')}"</span>
                     </div>
                     <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
                         <span style="color:#64748b; font-size:0.72rem;">${escapeHtml(m.time_str || '')}</span>
-                        <button type="button" onclick="sendHostGreetingForMember('${escapeHtml(cleanId)}', '${m._platform}')" style="background:#fdf2f8; border:1px solid #f9a8d4; color:#be185d; font-size:0.73rem; font-weight:800; padding:4px 9px; border-radius:6px; cursor:pointer;">🗣️ 인사 보내기</button>
+                        <button type="button" data-user-id="${escapeHtml(cleanId)}" data-platform="${escapeHtml(m._platform)}" onclick="sendHostGreetingForMember(this.dataset.userId, this.dataset.platform)" style="background:#fdf2f8; border:1px solid #f9a8d4; color:#be185d; font-size:0.73rem; font-weight:800; padding:4px 9px; border-radius:6px; cursor:pointer;">🗣️ 인사 보내기</button>
                     </div>
                 </div>
             `;
@@ -536,14 +631,20 @@
         const platName = platform === 'TIKTOK' ? '틱톡' : (platform === 'INSTAGRAM' ? '인스타' : '유튜브');
         const cueText = `👋 지금 ${platName}에 접속하신 @${cleanId}님 반갑습니다! 이름 불러드리며 환영 인사 부탁드려요!`;
         try {
-            await fetch('/api/host/cue', {
+            const { ok, data } = await safeFetchJson('/api/host/cue', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ cue_text: cueText, priority: 'NORMAL' })
             });
+            if (!ok) {
+                toast(data.message || '환영 인사 전송에 실패했습니다.');
+                return;
+            }
             toast(`🗣️ @${cleanId}님 환영 인사를 쇼호스트 화면에 전송했습니다.`);
             syncHostStudioMonitor();
-        } catch (e) {}
+        } catch (e) {
+            toast('환영 인사 전송 오류: ' + (e && e.message ? e.message : ''));
+        }
     }
 
     // ------------------------------------------------------------------
@@ -595,6 +696,7 @@
         else if (chat.category === 'QUESTION') catLabel = '❓ 문의';
 
         let replyBlock = '';
+        const safeChatAttrId = escapeHtml(chatId);
         if (chat.reply) {
             const isAdmin = chat.reply_by === 'ADMIN';
             const replyIcon = isAdmin ? '💬' : '🤖';
@@ -603,26 +705,27 @@
                 : '<strong style="color: #0284c7;">[자동 안내]</strong>';
             const replyClass = isAdmin ? 'chat-row-reply admin-reply' : 'chat-row-reply';
             replyBlock = `
-                <div class="${replyClass}" id="replyDisplay_${chatId}">
+                <div class="${replyClass}" id="replyDisplay_${safeChatAttrId}">
                     <span>${replyIcon}</span>
                     <div>${replyTitle} ${escapeHtml(chat.reply)}</div>
                 </div>
             `;
         } else {
-            replyBlock = `<div id="replyDisplay_${chatId}"></div>`;
+            replyBlock = `<div id="replyDisplay_${safeChatAttrId}"></div>`;
         }
 
         let orderActionBlock = '';
         if (chat.category === 'ORDER' && chat.order_id) {
-            const safeBuyerEsc = (chat.user || '시청자').replace(/'/g, "\\'");
-            const safeItemEsc = (chat.item_name || '상품').replace(/'/g, "\\'");
-            const safeColorEsc = (chat.color || '-').replace(/'/g, "\\'");
-            const safeSizeEsc = (chat.size || '-').replace(/'/g, "\\'");
-            const safeQtyEsc = chat.quantity || 1;
-            const safeTotalEsc = chat.total_price || 0;
+            const safeOrderId = Number(chat.order_id);
+            const safeBuyerAttr = escapeHtml(chat.user || '시청자');
+            const safeItemAttr = escapeHtml(chat.item_name || '상품');
+            const safeColorAttr = escapeHtml(chat.color || '-');
+            const safeSizeAttr = escapeHtml(chat.size || '-');
+            const safeQtyVal = Number(chat.quantity || 1);
+            const safeTotalVal = Number(chat.total_price || 0);
 
             const copyBtn = `
-                <button type="button" onclick="copyPaymentGuide('${safeBuyerEsc}', '${safeItemEsc}', '${safeColorEsc}', '${safeSizeEsc}', ${safeQtyEsc}, ${safeTotalEsc})" style="background:#eef2ff; color:#3730a3; border:1px solid #c7d2fe; padding:4px 8px; border-radius:6px; font-size:0.72rem; cursor:pointer; font-weight:700;">
+                <button type="button" data-buyer="${safeBuyerAttr}" data-item="${safeItemAttr}" data-color="${safeColorAttr}" data-size="${safeSizeAttr}" data-qty="${safeQtyVal}" data-total="${safeTotalVal}" onclick="copyPaymentGuide(this.dataset.buyer, this.dataset.item, this.dataset.color, this.dataset.size, Number(this.dataset.qty), Number(this.dataset.total))" style="background:#eef2ff; color:#3730a3; border:1px solid #c7d2fe; padding:4px 8px; border-radius:6px; font-size:0.72rem; cursor:pointer; font-weight:700;">
                     📋 결제안내 복사
                 </button>
             `;
@@ -633,10 +736,10 @@
                         <span style="font-size: 0.78rem; color: #047857; font-weight: 800;">✅ 관리자 확인 완료 (재고 차감됨)</span>
                         <div style="display: flex; gap: 5px; align-items: center; flex-wrap: wrap;">
                             ${copyBtn}
-                            <button type="button" onclick="updateOrderStatus(${chat.order_id}, 'PAID')" style="background:#d1fae5; color:#065f46; border:1px solid #10b981; padding:4px 8px; border-radius:6px; font-size:0.72rem; font-weight:700; cursor:pointer;">
+                            <button type="button" onclick="updateOrderStatus(${safeOrderId}, 'PAID')" style="background:#d1fae5; color:#065f46; border:1px solid #10b981; padding:4px 8px; border-radius:6px; font-size:0.72rem; font-weight:700; cursor:pointer;">
                                 💰 입금확인
                             </button>
-                            <span style="font-size: 0.72rem; color: #64748b;">#${chat.order_id}</span>
+                            <span style="font-size: 0.72rem; color: #64748b;">#${safeOrderId}</span>
                         </div>
                     </div>
                 `;
@@ -644,7 +747,7 @@
                 orderActionBlock = `
                     <div style="margin-top: 8px; display: flex; align-items: center; justify-content: space-between; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 6px 10px;">
                         <span style="font-size: 0.78rem; color: #b91c1c; font-weight: 700;">❌ 주문 반려됨 (재고 유지)</span>
-                        <span style="font-size: 0.72rem; color: #64748b;">주문번호 #${chat.order_id}</span>
+                        <span style="font-size: 0.72rem; color: #64748b;">주문번호 #${safeOrderId}</span>
                     </div>
                 `;
             } else {
@@ -653,10 +756,10 @@
                         <span style="font-size: 0.78rem; color: #b45309; font-weight: 800;">⏳ 주문 대기 중 (재고 미차감)</span>
                         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
                             ${copyBtn}
-                            <button type="button" onclick="confirmOrderFromChat(${chat.order_id}, this)" style="background: linear-gradient(135deg, #10b981, #059669); color: #fff; border: none; padding: 5px 12px; border-radius: 6px; font-size: 0.76rem; font-weight: 800; cursor: pointer;">
+                            <button type="button" onclick="confirmOrderFromChat(${safeOrderId}, this)" style="background: linear-gradient(135deg, #10b981, #059669); color: #fff; border: none; padding: 5px 12px; border-radius: 6px; font-size: 0.76rem; font-weight: 800; cursor: pointer;">
                                 ✅ 확인 및 재고 차감
                             </button>
-                            <button type="button" onclick="rejectOrderFromChat(${chat.order_id}, this)" style="background: #fef2f2; color: #b91c1c; border: 1px solid #fca5a5; padding: 5px 9px; border-radius: 6px; font-size: 0.75rem; font-weight: 700; cursor: pointer;">
+                            <button type="button" onclick="rejectOrderFromChat(${safeOrderId}, this)" style="background: #fef2f2; color: #b91c1c; border: 1px solid #fca5a5; padding: 5px 9px; border-radius: 6px; font-size: 0.75rem; font-weight: 700; cursor: pointer;">
                                 ❌ 반려
                             </button>
                         </div>
@@ -674,25 +777,25 @@
         row.className = `chat-row ${catLower} ${isOfficialChat ? 'official-chat' : ''} ${isNew ? 'chat-row-enter' : ''}`;
         row.setAttribute('data-chat-id', chatId);
 
-        const safeUser = (chat.user || '시청자').replace(/'/g, "\\'").replace(/"/g, '&quot;');
-        const safeMsg = (chat.message || '').replace(/'/g, "\\'").replace(/"/g, '&quot;').replace(/\r?\n/g, ' ');
+        const safeUserAttr = escapeHtml(chat.user || '시청자');
+        const safeMsgAttr = escapeHtml(String(chat.message || '').replace(/\r?\n/g, ' '));
         const inlineReplyBlock = `
-            <div id="replyBox_${chatId}" class="inline-reply-box" style="display: none;">
+            <div id="replyBox_${safeChatAttrId}" class="inline-reply-box" style="display: none;">
                 <div style="display:flex; justify-content:space-between; align-items:center;">
                     <span style="font-size:0.75rem; color:#2563eb; font-weight:800;">
                         💬 @${escapeHtml(chat.user)}님에게 바로 답변 (방송 화면 자막 연동)
                     </span>
-                    <span style="font-size:0.72rem; color:#64748b; cursor:pointer;" onclick="toggleInlineReply('${chatId}', event)">✕ 닫기</span>
+                    <span style="font-size:0.72rem; color:#64748b; cursor:pointer;" data-chat-id="${safeChatAttrId}" onclick="toggleInlineReply(this.dataset.chatId, event)">✕ 닫기</span>
                 </div>
                 <div class="quick-chips-row">
-                    <button type="button" class="quick-chip" onclick="applyQuickChip('${chatId}', '방송 특가 할인 혜택이 적용됩니다! 지금 주문하세요!')">⚡ 방송 특가</button>
-                    <button type="button" class="quick-chip" onclick="applyQuickChip('${chatId}', '주문 확인 완료되었습니다. 방송 후 즉시 출고됩니다!')">📦 주문 확인</button>
-                    <button type="button" class="quick-chip" onclick="applyQuickChip('${chatId}', '평소 착용하시는 정사이즈로 주문하시는 것을 추천드립니다!')">📏 정사이즈 추천</button>
-                    <button type="button" class="quick-chip" onclick="applyQuickChip('${chatId}', '실시간 잔여 재고가 얼마 남지 않았으니 서둘러 주세요!')">🚨 품절 임박</button>
+                    <button type="button" class="quick-chip" data-chat-id="${safeChatAttrId}" onclick="applyQuickChip(this.dataset.chatId, '방송 특가 할인 혜택이 적용됩니다! 지금 주문하세요!')">⚡ 방송 특가</button>
+                    <button type="button" class="quick-chip" data-chat-id="${safeChatAttrId}" onclick="applyQuickChip(this.dataset.chatId, '주문 확인 완료되었습니다. 방송 후 즉시 출고됩니다!')">📦 주문 확인</button>
+                    <button type="button" class="quick-chip" data-chat-id="${safeChatAttrId}" onclick="applyQuickChip(this.dataset.chatId, '평소 착용하시는 정사이즈로 주문하시는 것을 추천드립니다!')">📏 정사이즈 추천</button>
+                    <button type="button" class="quick-chip" data-chat-id="${safeChatAttrId}" onclick="applyQuickChip(this.dataset.chatId, '실시간 잔여 재고가 얼마 남지 않았으니 서둘러 주세요!')">🚨 품절 임박</button>
                 </div>
                 <div class="reply-input-group">
-                    <input type="text" id="replyInput_${chatId}" class="reply-input form-control" placeholder="답변 내용을 입력하고 Enter를 누르세요..." onkeydown="handleReplyKey(event, '${chatId}', '${safeUser}', '${safeMsg}')">
-                    <button type="button" class="btn-reply-submit" id="replySubmitBtn_${chatId}" onclick="submitDirectReply('${chatId}', '${safeUser}', '${safeMsg}')">
+                    <input type="text" id="replyInput_${safeChatAttrId}" class="reply-input form-control" placeholder="답변 내용을 입력하고 Enter를 누르세요..." data-chat-id="${safeChatAttrId}" data-user="${safeUserAttr}" data-msg="${safeMsgAttr}" onkeydown="handleReplyKey(event, this.dataset.chatId, this.dataset.user, this.dataset.msg)">
+                    <button type="button" class="btn-reply-submit" id="replySubmitBtn_${safeChatAttrId}" data-chat-id="${safeChatAttrId}" data-user="${safeUserAttr}" data-msg="${safeMsgAttr}" onclick="submitDirectReply(this.dataset.chatId, this.dataset.user, this.dataset.msg)">
                         전송 ↵
                     </button>
                 </div>
@@ -702,20 +805,20 @@
         row.innerHTML = `
             <div class="chat-row-header">
                 <div class="chat-row-user">
-                    <span class="platform-badge ${badgeClass}">${escapeHtml(formatPlatformLabel(chat))}</span>
+                    <span class="platform-badge ${escapeHtml(badgeClass)}">${escapeHtml(formatPlatformLabel(chat))}</span>
                     <span class="chat-username">${escapeHtml(chat.user)}</span>
                     ${officialBadge}
                     <span class="chat-time">${escapeHtml(chat.time)}</span>
                     ${newestTag}
                 </div>
                 <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-                    <button type="button" class="btn-reply-trigger" style="background:#fdf2f8; border-color:#f9a8d4; color:#be185d;" onclick="pushQuestionToHost('${safeUser}', '${safeMsg}', '${escapeHtml(chat.platform || 'LIVE')}')" title="쇼호스트 화면에 이 질문 크게 띄우기">
+                    <button type="button" class="btn-reply-trigger" style="background:#fdf2f8; border-color:#f9a8d4; color:#be185d;" data-user="${safeUserAttr}" data-msg="${safeMsgAttr}" data-platform="${escapeHtml(chat.platform || 'LIVE')}" onclick="pushQuestionToHost(this.dataset.user, this.dataset.msg, this.dataset.platform)" title="쇼호스트 화면에 이 질문 크게 띄우기">
                         📱 호스트 전달
                     </button>
-                    <button type="button" class="btn-reply-trigger" onclick="toggleInlineReply('${chatId}', event)">
+                    <button type="button" class="btn-reply-trigger" data-chat-id="${safeChatAttrId}" onclick="toggleInlineReply(this.dataset.chatId, event)">
                         💬 바로 답변
                     </button>
-                    <span class="cat-tag cat-${catLower}">${catLabel}</span>
+                    <span class="cat-tag cat-${escapeHtml(catLower)}">${catLabel}</span>
                 </div>
             </div>
             <div class="chat-row-message">${renderChatHtml(chat.message)}</div>
@@ -869,15 +972,16 @@
             btn.innerText = '점검 중...';
         }
         try {
-            const res = await fetch('/api/chat/verify-sync?limit=500', { method: 'POST' });
-            if (res.ok) {
-                const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/chat/verify-sync?limit=500', { method: 'POST' });
+            if (ok) {
                 if (Array.isArray(data.recent_chats)) {
                     mergeChatsIntoCache(data.recent_chats);
                     renderChatStream(false);
                 }
                 updateChatIntegrityBadge(data.chat_integrity, data.stats ? data.stats.total : allChatsCache.length);
                 toast('🟢 실시간 채팅 수신 무결성 점검이 완료되었습니다.');
+            } else {
+                toast(data.message || '채팅 무결성 점검에 실패했습니다.');
             }
         } catch (e) {
             toast('채팅 무결성 점검 중 오류가 발생했습니다.');
@@ -902,9 +1006,8 @@
         }
         isFetchingDashboard = true;
         try {
-            const res = await fetch('/api/dashboard-summary?limit=500');
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/dashboard-summary?limit=500');
+            if (!ok) return;
 
             let didForceReset = false;
             if (data.broadcast_reset_seq !== undefined) {
@@ -983,7 +1086,7 @@
                     let opts = '<option value="">-- 상품 선택 --</option>';
                     data.inventory_items.forEach((p) => {
                         const isSel = String(currentVal) === String(p.id) ? 'selected' : '';
-                        opts += `<option value="${p.id}" ${isSel}>${p.num}번 ${escapeHtml(p.name)}</option>`;
+                        opts += `<option value="${escapeHtml(p.id)}" ${isSel}>${Number(p.num)}번 ${escapeHtml(p.name)}</option>`;
                     });
                     pinSel.innerHTML = opts;
                     pinSel.dataset.lastItems = countKey;
@@ -1008,6 +1111,9 @@
             }
 
             updateChatIntegrityBadge(data.chat_integrity, totalChats);
+            if (Object.prototype.hasOwnProperty.call(data, 'host_tip')) {
+                renderStudioChatTipBanner(data.host_tip);
+            }
         } catch (err) {
             console.error('관제탑 대시보드 동기화 실패:', err);
         } finally {
@@ -1184,7 +1290,7 @@
             btn.innerText = '저장 중...';
         }
         try {
-            const res = await fetch('/api/chat/quick-phrases', {
+            const { ok, data } = await safeFetchJson('/api/chat/quick-phrases', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1195,8 +1301,7 @@
                     color: color
                 })
             });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'ok') {
+            if (!ok || data.status !== 'ok') {
                 toast(data.message || '빠른 문구 저장에 실패했습니다.');
                 return;
             }
@@ -1218,13 +1323,12 @@
         if (!target) return;
         if (!confirm(`[${target.label}] 빠른 문구 버튼을 삭제하시겠습니까?`)) return;
         try {
-            const res = await fetch('/api/chat/quick-phrases', {
+            const { ok, data } = await safeFetchJson('/api/chat/quick-phrases', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ action: 'delete', id: target.id })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 syncQuickChatPhrases(data.phrases, true);
                 toast('빠른 문구가 삭제되었습니다.');
             } else {
@@ -1238,16 +1342,17 @@
     async function resetQuickPhrasesToDefault() {
         if (!confirm('빠른 문구 목록을 초기 기본 5개 문구로 복원하시겠습니까?')) return;
         try {
-            const res = await fetch('/api/chat/quick-phrases', {
+            const { ok, data } = await safeFetchJson('/api/chat/quick-phrases', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ action: 'reset' })
             });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 syncQuickChatPhrases(data.phrases, true);
                 closeQuickPhraseEditor();
                 toast('↺ 기본 빠른 문구 5개로 복원되었습니다.');
+            } else {
+                toast(data.message || '기본값 복원에 실패했습니다.');
             }
         } catch (e) {
             toast('기본값 복원 오류: ' + e.message);
@@ -1307,7 +1412,7 @@
         }
 
         try {
-            const res = await fetch('/api/chat/send', {
+            const { ok, data } = await safeFetchJson('/api/chat/send', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1319,8 +1424,7 @@
                     send_host_cue: sendHostCue
                 })
             });
-            const data = await res.json();
-            if (!res.ok || data.status === 'error') {
+            if (!ok || data.status === 'error') {
                 msgInput.value = message;
                 toast(data.message || '채팅 전송에 실패했습니다.');
                 return;
@@ -1411,7 +1515,7 @@
 
         try {
             const simId = 'sim_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
-            await fetch('/chat', {
+            const { ok, data } = await safeFetchJson('/chat', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1424,6 +1528,11 @@
                     bot: false
                 })
             });
+            if (!ok) {
+                if (simMsgInput) simMsgInput.value = message;
+                toast(data.message || '테스트 댓글 전송에 실패했습니다.');
+                return;
+            }
             await fetchDashboardData(true);
             toast('🚀 테스트 댓글이 전송되었습니다.');
         } catch (e) {
@@ -1443,7 +1552,11 @@
             return;
         }
         try {
-            await fetch('/api/clear-all', { method: 'POST' });
+            const { ok, data } = await safeFetchJson('/api/clear-all', { method: 'POST' });
+            if (!ok) {
+                toast(data.message || '채팅 초기화에 실패했습니다.');
+                return;
+            }
             resetBroadcastDashboardUI();
             if (global.UnifiedStudio && typeof global.UnifiedStudio.onBroadcastReset === 'function') {
                 global.UnifiedStudio.onBroadcastReset({});
@@ -1466,13 +1579,12 @@
             btn.innerText = '차감 중...';
         }
         try {
-            const res = await fetch('/api/orders/confirm', {
+            const { ok, data } = await safeFetchJson('/api/orders/confirm', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ order_id: orderId })
             });
-            const data = await res.json();
-            if (data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 const ord = data.order || {};
                 if (ord.just_sold_out) {
                     toast(`🚨 [전량 품절] ${ord.item_name} (${ord.color}/${ord.size}) 옵션이 방금 품절되었습니다!`);
@@ -1506,13 +1618,12 @@
             btn.innerText = '취소 중...';
         }
         try {
-            const res = await fetch('/api/orders/reject', {
+            const { ok, data } = await safeFetchJson('/api/orders/reject', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ order_id: orderId })
             });
-            const data = await res.json();
-            if (data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 toast('❌ 주문이 반려되었습니다. (재고 유지)');
                 await fetchDashboardData(true);
                 if (global.UnifiedStudio && typeof global.UnifiedStudio.onStockChanged === 'function') {
@@ -1534,12 +1645,35 @@
         }
     }
 
+    async function copyTextToClipboardSafe(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(text);
+            return true;
+        }
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+            document.execCommand('copy');
+        } finally {
+            ta.remove();
+        }
+        return true;
+    }
+
     async function copyPaymentGuide(buyer, itemName, color, size, qty, total) {
         const fallbackText = `[라이브 주문안내]\n구매자: ${buyer}님\n주문상품: ${itemName} (${color}/${size}) ${qty}개\n결제금액: ${Number(total).toLocaleString()}원\n* 입금 확인 후 순차 출고됩니다!`;
         try {
-            const res = await fetch('/api/payment-template', {
+            const headers = { 'Content-Type': 'application/json' };
+            const csrfTok = global.__CSRF_TOKEN__ || (document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '');
+            if (csrfTok) headers['X-CSRF-Token'] = csrfTok;
+            const { ok, data } = await safeFetchJson('/api/payment-template', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: headers,
                 body: JSON.stringify({
                     buyer: buyer,
                     item_name: itemName,
@@ -1549,15 +1683,12 @@
                     total_price: total
                 })
             });
-            const data = await res.json();
-            const textToCopy = (data.status === 'ok' && data.template) ? data.template : fallbackText;
-            if (navigator.clipboard) {
-                await navigator.clipboard.writeText(textToCopy);
-            }
+            const textToCopy = (ok && data.status === 'ok' && data.template) ? data.template : fallbackText;
+            await copyTextToClipboardSafe(textToCopy);
             toast(`📋 ${buyer}님 맞춤 결제 안내문이 클립보드에 복사되었습니다!`);
         } catch (e) {
             try {
-                if (navigator.clipboard) await navigator.clipboard.writeText(fallbackText);
+                await copyTextToClipboardSafe(fallbackText);
             } catch (err) {}
             toast(`📋 ${buyer}님 주문 안내문이 복사되었습니다!`);
         }
@@ -1567,13 +1698,12 @@
         const statusLabel = status === 'PAID' ? '입금완료' : status;
         if (!confirm(`주문번호 #${orderId} 상태를 [${statusLabel}] 상태로 변경하시겠습니까?`)) return;
         try {
-            const res = await fetch('/api/orders/update-status', {
+            const { ok, data } = await safeFetchJson('/api/orders/update-status', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ order_id: orderId, status: status })
             });
-            const data = await res.json();
-            if (data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 toast(`✅ 주문 #${orderId} [${statusLabel}] 처리가 완료되었습니다.`);
                 await fetchDashboardData(true);
             } else {
@@ -1639,7 +1769,7 @@
         }
 
         try {
-            const res = await fetch('/api/chat/reply', {
+            const { ok, data } = await safeFetchJson('/api/chat/reply', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1650,8 +1780,7 @@
                     broadcast_obs: true
                 })
             });
-            const data = await res.json();
-            if (data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 const dispEl = document.getElementById(`replyDisplay_${chatId}`);
                 if (dispEl) {
                     dispEl.className = 'chat-row-reply admin-reply';
@@ -1713,13 +1842,12 @@
                 btn.innerText = '전송중...';
                 btn.disabled = true;
             }
-            const res = await fetch('/api/host/cue', {
+            const { ok, data } = await safeFetchJson('/api/host/cue', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ cue_text: msg, priority: priority })
             });
-            const data = await res.json();
-            if (data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 input.value = '';
                 toast('📢 쇼호스트에게 실시간 지시를 전달했습니다.');
                 if (btn) {
@@ -1730,9 +1858,12 @@
                     }, 800);
                 }
                 syncHostStudioMonitor();
-            } else if (btn) {
-                btn.innerText = '전송 ↵';
-                btn.disabled = false;
+            } else {
+                toast(data.message || '지시 전송에 실패했습니다.');
+                if (btn) {
+                    btn.innerText = '전송 ↵';
+                    btn.disabled = false;
+                }
             }
         } catch (e) {
             console.error('지시 전송 오류:', e);
@@ -1753,7 +1884,7 @@
 
     async function pushQuestionToHost(user, message, platform) {
         try {
-            const res = await fetch('/api/host/pin-question', {
+            const { ok, data } = await safeFetchJson('/api/host/pin-question', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -1762,10 +1893,11 @@
                     platform: platform || 'LIVE'
                 })
             });
-            const data = await res.json();
-            if (data.status === 'ok') {
+            if (ok && data.status === 'ok') {
                 toast(`📱 @${user}님의 질문을 쇼호스트 화면에 띄웠습니다.`);
                 syncHostStudioMonitor();
+            } else {
+                toast(data.message || '질문 전달에 실패했습니다.');
             }
         } catch (e) {
             console.error('질문 전달 오류:', e);
@@ -1774,7 +1906,11 @@
 
     async function clearOnlyPDCue() {
         try {
-            await fetch('/api/host/clear-cues', { method: 'POST' });
+            const { ok, data } = await safeFetchJson('/api/host/clear-cues', { method: 'POST' });
+            if (!ok) {
+                toast(data.message || '지시 내리기에 실패했습니다.');
+                return;
+            }
             syncHostStudioMonitor();
             toast('지시 멘트를 내렸습니다.');
         } catch (e) {}
@@ -1782,7 +1918,11 @@
 
     async function clearOnlyHostQuestion() {
         try {
-            await fetch('/api/host/clear-question', { method: 'POST' });
+            const { ok, data } = await safeFetchJson('/api/host/clear-question', { method: 'POST' });
+            if (!ok) {
+                toast(data.message || '질문 닫기에 실패했습니다.');
+                return;
+            }
             syncHostStudioMonitor();
             toast('질문 카드를 닫았습니다.');
         } catch (e) {}
@@ -1794,9 +1934,9 @@
                 try { hostSitePopupWin.close(); } catch (e) {}
             }
             await Promise.all([
-                fetch('/api/host/clear-cues', { method: 'POST' }),
-                fetch('/api/host/clear-question', { method: 'POST' }),
-                fetch('/api/host/view-mode', {
+                safeFetchJson('/api/host/clear-cues', { method: 'POST' }),
+                safeFetchJson('/api/host/clear-question', { method: 'POST' }),
+                safeFetchJson('/api/host/view-mode', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ mode: 'MONITOR', sub_mode: 'LIVE' })
@@ -1865,12 +2005,15 @@
             const normMode = (rawMode === 'DEFAULT') ? 'MONITOR' : rawMode;
             const subMode = (normMode === 'MONITOR') ? 'LIVE' : (normMode === 'PRODUCTS' ? 'PRODUCTS' : 'WEB');
             updateHostModeButtonsUI(normMode);
-            const res = await fetch('/api/host/view-mode', {
+            const { ok, data } = await safeFetchJson('/api/host/view-mode', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ mode: normMode, sub_mode: subMode })
             });
-            const data = await res.json();
+            if (!ok) {
+                toast(data.message || '쇼호스트 화면 모드 변경 실패');
+                return;
+            }
             try {
                 syncChannel.postMessage({
                     type: 'HOST_VIEW_MODE_UPDATE',
@@ -1907,8 +2050,15 @@
                 btn.innerText = '⏳ 새로고침 중...';
                 btn.disabled = true;
             }
-            const res = await fetch('/api/host/reload', { method: 'POST' });
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/host/reload', { method: 'POST' });
+            if (!ok) {
+                toast(data.message || '호스트 새로고침 요청 실패');
+                if (btn) {
+                    btn.innerText = '🔄 호스트 새로고침';
+                    btn.disabled = false;
+                }
+                return;
+            }
             try {
                 syncChannel.postMessage({ type: 'RELOAD_HOST_VIEW', seq: data.host_reload_seq || Date.now() });
             } catch (err) {}
@@ -1930,11 +2080,15 @@
 
     async function startHostTimer(minutes) {
         try {
-            await fetch('/api/host/timer', {
+            const { ok, data } = await safeFetchJson('/api/host/timer', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ action: 'start', minutes: minutes, label: `⚡ ${minutes}분 코너 진행` })
             });
+            if (!ok) {
+                toast(data.message || '쇼호스트 코너 타이머 시작 실패');
+                return;
+            }
             toast(`⏳ 쇼호스트 코너 타이머 ${minutes}분이 시작되었습니다.`);
         } catch (e) {
             console.error('타이머 오류:', e);
@@ -1943,22 +2097,71 @@
 
     async function stopHostTimer() {
         try {
-            await fetch('/api/host/timer', {
+            const { ok, data } = await safeFetchJson('/api/host/timer', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ action: 'stop' })
             });
+            if (!ok) {
+                toast(data.message || '쇼호스트 코너 타이머 종료 실패');
+                return;
+            }
             toast('⏹️ 쇼호스트 코너 타이머가 종료되었습니다.');
         } catch (e) {
             console.error('타이머 종료 오류:', e);
         }
     }
 
+    let dismissedStudioTipId = '';
+
+    function dismissStudioChatTip() {
+        const banner = document.getElementById('studioChatTipBanner');
+        if (!banner) return;
+        const curId = banner.dataset.tipId || '';
+        if (curId) dismissedStudioTipId = curId;
+        banner.style.display = 'none';
+    }
+
+    function renderStudioChatTipBanner(tip) {
+        const banner = document.getElementById('studioChatTipBanner');
+        if (!banner) return;
+        if (!tip || !tip.has_tip) {
+            banner.style.display = 'none';
+            banner.dataset.tipId = '';
+            return;
+        }
+        const tipId = String(tip.tip_id || '');
+        if (tipId && dismissedStudioTipId && tipId === dismissedStudioTipId) {
+            banner.style.display = 'none';
+            return;
+        }
+        banner.dataset.tipId = tipId;
+        const textEl = document.getElementById('studioChatTipText');
+        const detailEl = document.getElementById('studioChatTipDetail');
+        if (textEl) {
+            textEl.innerText = tip.badge_text || '';
+            if (detailEl) detailEl.innerText = tip.detail_text || '';
+        } else {
+            banner.innerHTML = `
+                <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+                    <span style="font-weight:800; color:#3730a3; font-size:0.8rem;">${escapeHtml(tip.badge_text || '')}</span>
+                    ${tip.detail_text ? `<span style="font-size:0.74rem; color:#475569; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(tip.detail_text)}</span>` : ''}
+                </div>
+                <button type="button" onclick="dismissStudioChatTip()" aria-label="팁 닫기" style="background:transparent; border:none; color:#64748b; cursor:pointer; font-weight:800; padding:2px 6px;">✕</button>
+            `;
+        }
+        banner.classList.toggle('is-urgent', tip.priority === 'URGENT');
+        banner.style.display = 'flex';
+    }
+
     async function syncHostStudioMonitor() {
         try {
-            const res = await fetch('/api/host/data?source=studio');
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await safeFetchJson('/api/host/data?source=studio');
+            if (!ok) return;
+
+            if (Object.prototype.hasOwnProperty.call(data, 'host_tip')) {
+                renderStudioChatTipBanner(data.host_tip);
+            }
 
             const cueRow = document.getElementById('activeCueRow');
             const cueText = document.getElementById('activeCueText');
@@ -2054,9 +2257,8 @@
         if (listEl) listEl.innerHTML = '<span style="color:#64748b; font-size:0.75rem;">댓글 목록을 검색하는 중...</span>';
 
         try {
-            const res = await fetch(`/api/lottery/candidates?keyword=${encodeURIComponent(kw)}`);
-            const data = await res.json();
-            if (data.status === 'ok') {
+            const { ok, data } = await safeFetchJson(`/api/lottery/candidates?keyword=${encodeURIComponent(kw)}`);
+            if (ok && data.status === 'ok') {
                 currentCandidates = data.candidates || [];
                 if (countEl) countEl.innerText = `${currentCandidates.length}명 참여 중`;
                 if (listEl) {
@@ -2107,7 +2309,7 @@
         }, 90);
 
         try {
-            const res = await fetch('/api/lottery/draw', {
+            const { ok, data } = await safeFetchJson('/api/lottery/draw', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -2116,7 +2318,6 @@
                     candidates: currentCandidates
                 })
             });
-            const data = await res.json();
 
             setTimeout(() => {
                 clearInterval(rollInterval);
@@ -2125,7 +2326,7 @@
                     drawBtn.innerText = '🎲 다시 추첨하기';
                 }
                 const winner = data.winner || (data.winners && data.winners[0]);
-                if (data.status === 'ok' && winner) {
+                if (ok && data.status === 'ok' && winner) {
                     if (winnerBox) winnerBox.style.display = 'block';
                     if (winnerNameEl) {
                         winnerNameEl.innerHTML = `
@@ -2141,7 +2342,7 @@
                         `;
                     }
                     soundEngine.playFanfare();
-                    fetch('/api/host/cue', {
+                    safeFetchJson('/api/host/cue', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -2150,7 +2351,7 @@
                         })
                     }).catch(() => {});
                 } else {
-                    toast('추첨 처리 중 오류가 발생했습니다.');
+                    toast(data.message || '추첨 처리 중 오류가 발생했습니다.');
                 }
             }, 1500);
         } catch (e) {
@@ -2311,7 +2512,9 @@
         refreshLotteryCandidates,
         executeLotteryDraw,
         resetBroadcastDashboardUI,
-        fetchDashboardData
+        fetchDashboardData,
+        renderStudioChatTipBanner,
+        dismissStudioChatTip
     });
 
     document.addEventListener('DOMContentLoaded', () => {

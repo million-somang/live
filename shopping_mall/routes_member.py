@@ -3,9 +3,9 @@
 쇼핑몰 회원 마이페이지 · 배송지 주소록 · 비밀번호 재설정 · 관리자 회원 관리 Blueprint (routes_member.py)
 """
 
-from typing import Optional
 from flask import Blueprint, current_app, jsonify, redirect, render_template, request, session, url_for
 
+import mall_common
 import mall_database
 import mall_member_service
 import mall_security
@@ -13,14 +13,7 @@ import mall_security
 member_bp = Blueprint("member_bp", __name__)
 
 
-def _resolve_current_user() -> Optional[dict]:
-    fn = current_app.config.get("MALL_GET_CURRENT_USER")
-    if callable(fn):
-        return fn()
-    uid = session.get("mall_user_id")
-    if uid:
-        return mall_database.get_mall_user_by_id(int(uid))
-    return None
+_resolve_current_user = mall_common.resolve_current_user
 
 
 def _resolve_public_url() -> str:
@@ -30,11 +23,7 @@ def _resolve_public_url() -> str:
     return ""
 
 
-def _read_request_payload() -> dict:
-    if request.is_json:
-        data = request.get_json(silent=True)
-        return data if isinstance(data, dict) else {}
-    return request.form.to_dict()
+_read_request_payload = mall_common.read_request_payload
 
 
 @member_bp.route("/mypage", methods=["GET"])

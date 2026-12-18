@@ -401,24 +401,11 @@
         }
 
         function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text || '';
-            return div.innerHTML;
+            return window.StudioCommon.escapeHtml(text);
         }
 
         function renderChatHtml(raw) {
-            if (!raw) return '';
-            const str = String(raw);
-            if (!/[<>]/.test(str)) {
-                return escapeHtml(str);
-            }
-            return str
-                .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-                .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-                .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-                .replace(/<embed\b[^>]*>/gi, '')
-                .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-                .replace(/javascript\s*:/gi, '');
+            return window.StudioCommon.renderChatHtml(raw);
         }
 
         function toggleCsReply(qId) {
@@ -465,7 +452,7 @@
             }
 
             try {
-                const res = await fetch('/api/chat/reply', {
+                const { ok, data } = await window.StudioCommon.studioFetchJson('/api/chat/reply', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -476,9 +463,7 @@
                         broadcast_obs: true
                     })
                 });
-
-                const data = await res.json();
-                if (data.status === 'ok') {
+                if (ok && data.status === 'ok') {
                     // 화면 즉시 반영
                     const dispEl = document.getElementById(`csReplyDisplay_${qId}`);
                     if (dispEl) {
@@ -519,20 +504,21 @@
             if (filtered.length === 0) {
                 listEl.innerHTML = `
                     <div style="text-align:center; padding:50px; color:var(--text-muted); background:var(--card-bg); border-radius:14px; border:1px solid var(--card-border);">
-                        선택된 [${currentFilter}] 카테고리의 문의가 아직 없습니다.
+                        선택된 [${escapeHtml(currentFilter)}] 카테고리의 문의가 아직 없습니다.
                     </div>
                 `;
                 return;
             }
 
             listEl.innerHTML = filtered.map(q => {
-                const qId = q.id || `${q.time}_${q.user}`;
+                const qId = String(q.id || `${q.time}_${q.user}`);
+                const safeQId = escapeHtml(qId);
                 const isAdmin = (q.reply_by === 'ADMIN' || (q.status && q.status.includes('관리자')));
                 const replyClass = isAdmin ? 'reply-box admin-reply' : 'reply-box';
                 const replyTitle = isAdmin ? '💬 관리자 직접 방송 송출 답변' : '🤖 AI 실시간 방송 송출 답변';
 
-                const safeUser = (q.user || '시청자').replace(/'/g, "\\'").replace(/"/g, '&quot;');
-                const safeMsg = (q.message || '').replace(/'/g, "\\'").replace(/"/g, '&quot;').replace(/\r?\n/g, ' ');
+                const safeUserAttr = escapeHtml(q.user || '시청자');
+                const safeMsgAttr = escapeHtml(String(q.message || '').replace(/\r?\n/g, ' '));
 
                 return `
                     <div class="question-card" data-type="${escapeHtml(q.type)}">
@@ -543,33 +529,33 @@
                                 <span style="font-size:0.75rem; color:var(--text-muted);">${escapeHtml(q.time)}</span>
                             </div>
                             <div style="display:flex; align-items:center; gap:8px;">
-                                <button type="button" class="btn-reply-trigger" onclick="toggleCsReply('${qId}')">
+                                <button type="button" class="btn-reply-trigger" data-qid="${safeQId}" onclick="toggleCsReply(this.dataset.qid)">
                                     💬 바로 답변
                                 </button>
                                 <span class="type-badge">${escapeHtml(q.type)}</span>
                             </div>
                         </div>
                         <div class="q-text">❓ "${renderChatHtml(q.message)}"</div>
-                        <div class="${replyClass}" id="csReplyDisplay_${qId}">
+                        <div class="${replyClass}" id="csReplyDisplay_${safeQId}">
                             <span class="reply-label" style="${isAdmin ? 'color:#34d399;' : ''}">${replyTitle}</span>
                             <div>${escapeHtml(q.reply || '답변 대기 중')}</div>
                         </div>
-                        <div id="csReplyBox_${qId}" class="inline-reply-box" style="display: none;">
+                        <div id="csReplyBox_${safeQId}" class="inline-reply-box" style="display: none;">
                             <div style="display:flex; justify-content:space-between; align-items:center;">
                                 <span style="font-size:0.75rem; color:#a5b4fc; font-weight:700;">
                                     💬 @${escapeHtml(q.user)}님에게 답변 (OBS 자막 실시간 자동 송출)
                                 </span>
-                                <span style="font-size:0.72rem; color:var(--text-muted); cursor:pointer;" onclick="toggleCsReply('${qId}')">✕ 닫기</span>
+                                <span style="font-size:0.72rem; color:var(--text-muted); cursor:pointer;" data-qid="${safeQId}" onclick="toggleCsReply(this.dataset.qid)">✕ 닫기</span>
                             </div>
                             <div class="quick-chips-row">
-                                <button type="button" class="quick-chip" onclick="applyCsChip('${qId}', '방송 특가 할인 혜택이 적용됩니다! 지금 주문하세요!')">⚡ 방송 특가</button>
-                                <button type="button" class="quick-chip" onclick="applyCsChip('${qId}', '주문 확인 완료되었습니다. 방송 후 즉시 출고됩니다!')">📦 주문 확인</button>
-                                <button type="button" class="quick-chip" onclick="applyCsChip('${qId}', '평소 착용하시는 정사이즈로 주문하시는 것을 추천드립니다!')">📏 정사이즈 추천</button>
-                                <button type="button" class="quick-chip" onclick="applyCsChip('${qId}', '실시간 잔여 재고가 얼마 남지 않았으니 서둘러 주세요!')">🚨 품절 임박</button>
+                                <button type="button" class="quick-chip" data-qid="${safeQId}" onclick="applyCsChip(this.dataset.qid, '방송 특가 할인 혜택이 적용됩니다! 지금 주문하세요!')">⚡ 방송 특가</button>
+                                <button type="button" class="quick-chip" data-qid="${safeQId}" onclick="applyCsChip(this.dataset.qid, '주문 확인 완료되었습니다. 방송 후 즉시 출고됩니다!')">📦 주문 확인</button>
+                                <button type="button" class="quick-chip" data-qid="${safeQId}" onclick="applyCsChip(this.dataset.qid, '평소 착용하시는 정사이즈로 주문하시는 것을 추천드립니다!')">📏 정사이즈 추천</button>
+                                <button type="button" class="quick-chip" data-qid="${safeQId}" onclick="applyCsChip(this.dataset.qid, '실시간 잔여 재고가 얼마 남지 않았으니 서둘러 주세요!')">🚨 품절 임박</button>
                             </div>
                             <div class="reply-input-group">
-                                <input type="text" id="csReplyInput_${qId}" class="reply-input" placeholder="답변을 입력하고 Enter를 누르세요..." onkeydown="handleCsReplyKey(event, '${qId}', '${safeUser}', '${safeMsg}')">
-                                <button type="button" class="btn-reply-submit" id="csReplySubmitBtn_${qId}" onclick="submitCsReply('${qId}', '${safeUser}', '${safeMsg}')">전송 ↵</button>
+                                <input type="text" id="csReplyInput_${safeQId}" class="reply-input" placeholder="답변을 입력하고 Enter를 누르세요..." data-qid="${safeQId}" data-user="${safeUserAttr}" data-msg="${safeMsgAttr}" onkeydown="handleCsReplyKey(event, this.dataset.qid, this.dataset.user, this.dataset.msg)">
+                                <button type="button" class="btn-reply-submit" id="csReplySubmitBtn_${safeQId}" data-qid="${safeQId}" data-user="${safeUserAttr}" data-msg="${safeMsgAttr}" onclick="submitCsReply(this.dataset.qid, this.dataset.user, this.dataset.msg)">전송 ↵</button>
                             </div>
                         </div>
                     </div>
@@ -628,19 +614,7 @@
         } catch (e) {}
 
         function openBroadcastWindow(e) {
-            if (e) {
-                e.preventDefault();
-                e.stopPropagation();
-            }
-            const width = window.screen.availWidth || 1920;
-            const height = window.screen.availHeight || 1080;
-            const features = `width=${width},height=${height},left=0,top=0,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes`;
-            const win = window.open('/broadcast?mode=window', '_blank', features);
-            if (win) {
-                win.focus();
-            } else {
-                window.open('/broadcast?mode=window', '_blank');
-            }
+            return window.StudioCommon.openBroadcastWindow(e, { path: '/broadcast?mode=window', target: '_blank' });
         }
     </script>
 </body>

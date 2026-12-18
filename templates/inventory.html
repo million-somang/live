@@ -1501,7 +1501,7 @@
             }
 
             document.getElementById('editProductId').value = product.id;
-            document.getElementById('modalTitle').innerHTML = `✏️ ${product.num}번 상품 정보 수정`;
+            document.getElementById('modalTitle').innerText = `✏️ ${Number(product.num || 0)}번 상품 정보 수정`;
             document.getElementById('btnSaveProduct').innerHTML = '💾 수정 내용 저장';
 
             document.getElementById('prodNum').value = product.num;
@@ -1779,13 +1779,13 @@
             const tr = document.createElement('tr');
             tr.innerHTML = `
                 <td>
-                    <input type="text" class="form-input opt-color" value="${color}" placeholder="예: 블랙" style="padding:6px 10px; width:100%;">
+                    <input type="text" class="form-input opt-color" value="${escapeHtml(color)}" placeholder="예: 블랙" style="padding:6px 10px; width:100%;">
                 </td>
                 <td>
-                    <input type="text" class="form-input opt-size" value="${size}" placeholder="예: M" style="padding:6px 10px; width:100%;">
+                    <input type="text" class="form-input opt-size" value="${escapeHtml(size)}" placeholder="예: M" style="padding:6px 10px; width:100%;">
                 </td>
                 <td>
-                    <input type="number" class="form-input opt-stock" value="${stock}" min="0" style="padding:6px 10px; width:100%;">
+                    <input type="number" class="form-input opt-stock" value="${Number(stock || 0)}" min="0" style="padding:6px 10px; width:100%;">
                 </td>
                 <td style="text-align:center;">
                     <button type="button" class="btn-card-action btn-card-delete" onclick="this.closest('tr').remove()" style="padding:4px 8px;">✕</button>
@@ -1972,27 +1972,18 @@
         }
 
         function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text || '';
-            return div.innerHTML;
+            return window.StudioCommon.escapeHtml(text);
         }
 
         // ==========================================
         // 📋 관리자 주문 승인 & 재고 차감 실시간 연동
         // ==========================================
         async function confirmOrder(orderId, btn) {
-            if (btn) {
-                btn.disabled = true;
-                btn.innerText = '차감 중...';
-            }
-            try {
-                const res = await fetch('/api/orders/confirm', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ order_id: orderId })
-                });
-                const data = await res.json();
-                if (data.status === 'ok') {
+            return window.StudioCommon.confirmOrder(orderId, btn, {
+                confirmPrompt: false,
+                loadingText: '차감 중...',
+                resetText: '✅ 확인 및 재고 차감',
+                onSuccess: (data) => {
                     const ord = data.order || {};
                     if (ord.just_sold_out) {
                         alert(`🚨 [전량 품절 발생!]\n${ord.item_name} (${ord.color}/${ord.size}) 옵션이 방금 전량 품절(SOLD OUT)되었습니다!`);
@@ -2000,46 +1991,20 @@
                         alert(`✅ [주문 확인 완료]\n${ord.buyer_name}님 주문이 확정되어 재고 ${ord.quantity}개가 차감되었습니다! (잔여 재고: ${ord.remaining_stock}개)`);
                     }
                     syncRealtimeInventory();
-                } else {
-                    alert('승인 실패: ' + (data.message || '알 수 없는 오류'));
-                    if (btn) {
-                        btn.disabled = false;
-                        btn.innerText = '✅ 확인 및 재고 차감';
-                    }
                 }
-            } catch (err) {
-                alert('서버 통신 오류: ' + err.message);
-                if (btn) {
-                    btn.disabled = false;
-                    btn.innerText = '✅ 확인 및 재고 차감';
-                }
-            }
+            });
         }
 
         async function rejectOrder(orderId, btn) {
-            if (!confirm('이 주문을 반려(취소)하시겠습니까?\n반려 시 재고는 차감되지 않습니다.')) return;
-            if (btn) {
-                btn.disabled = true;
-                btn.innerText = '취소 중...';
-            }
-            try {
-                const res = await fetch('/api/orders/reject', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ order_id: orderId })
-                });
-                const data = await res.json();
-                if (data.status === 'ok') {
+            return window.StudioCommon.rejectOrder(orderId, btn, {
+                confirmPrompt: '이 주문을 반려(취소)하시겠습니까?\n반려 시 재고는 차감되지 않습니다.',
+                loadingText: '취소 중...',
+                resetText: '❌ 반려',
+                onSuccess: () => {
                     alert('주문이 반려되었습니다. (재고 미차감)');
                     syncRealtimeInventory();
-                } else {
-                    alert('반려 실패: ' + data.message);
-                    if (btn) btn.disabled = false;
                 }
-            } catch (err) {
-                alert('오류: ' + err.message);
-                if (btn) btn.disabled = false;
-            }
+            });
         }
 
         // 실시간 2.5초 재고 및 대기 주문 동기화
@@ -2070,15 +2035,15 @@
                                 <div style="background: #fffbeb; border: 1px solid #fcd34d; border-radius: 12px; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap;">
                                     <div style="display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 260px;">
                                         <div style="display: flex; align-items: center; gap: 8px;">
-                                            <span style="background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; font-size: 0.75rem; font-weight: 800; padding: 2px 7px; border-radius: 4px;">#${ord.id}</span>
+                                            <span style="background: #eef2ff; color: #3730a3; border: 1px solid #c7d2fe; font-size: 0.75rem; font-weight: 800; padding: 2px 7px; border-radius: 4px;">#${Number(ord.id)}</span>
                                             <span style="background: #fef3c7; color: #b45309; border: 1px solid #fde68a; font-size: 0.75rem; font-weight: 700; padding: 2px 7px; border-radius: 4px;">⏳ 확인 대기 (재고 미차감)</span>
                                             <strong style="color: #0f172a; font-size: 0.95rem;">${escapeHtml(ord.buyer_name)}</strong>
-                                            <span style="font-size: 0.78rem; color: #64748b;">${ord.order_time}</span>
+                                            <span style="font-size: 0.78rem; color: #64748b;">${escapeHtml(ord.order_time)}</span>
                                         </div>
                                         <div style="font-size: 0.92rem; color: #0f172a; margin-top: 2px;">
                                             <strong>${escapeHtml(ord.item_name)}</strong>
                                             <span style="color: #0284c7; font-weight: 700; margin-left: 4px;">(${escapeHtml(ord.color)} / ${escapeHtml(ord.size)})</span>
-                                            <span style="color: #d97706; font-weight: 800; margin-left: 6px;">${ord.quantity}개</span>
+                                            <span style="color: #d97706; font-weight: 800; margin-left: 6px;">${Number(ord.quantity || 0)}개</span>
                                             <span style="color: #64748b; font-size: 0.82rem; margin-left: 8px;">(총 ${priceStr}원)</span>
                                         </div>
                                         <div style="font-size: 0.78rem; color: #334155; background: #ffffff; border: 1px solid #e2e8f0; padding: 4px 8px; border-radius: 4px; margin-top: 2px;">
@@ -2086,10 +2051,10 @@
                                         </div>
                                     </div>
                                     <div style="display: flex; gap: 8px; align-items: center;">
-                                        <button type="button" onclick="confirmOrder(${ord.id}, this)" style="background: linear-gradient(135deg, #10b981, #059669); color: #fff; border: none; padding: 8px 16px; border-radius: 8px; font-size: 0.85rem; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 5px; box-shadow: 0 4px 12px rgba(16,185,129,0.25); transition: all 0.15s;">
+                                        <button type="button" onclick="confirmOrder(${Number(ord.id)}, this)" style="background: linear-gradient(135deg, #10b981, #059669); color: #fff; border: none; padding: 8px 16px; border-radius: 8px; font-size: 0.85rem; font-weight: 700; cursor: pointer; display: flex; align-items: center; gap: 5px; box-shadow: 0 4px 12px rgba(16,185,129,0.25); transition: all 0.15s;">
                                             <span>✅ 확인 및 재고 차감</span>
                                         </button>
-                                        <button type="button" onclick="rejectOrder(${ord.id}, this)" style="background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; padding: 8px 12px; border-radius: 8px; font-size: 0.82rem; font-weight: 700; cursor: pointer; transition: all 0.15s;">
+                                        <button type="button" onclick="rejectOrder(${Number(ord.id)}, this)" style="background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; padding: 8px 12px; border-radius: 8px; font-size: 0.82rem; font-weight: 700; cursor: pointer; transition: all 0.15s;">
                                             <span>❌ 반려</span>
                                         </button>
                                     </div>
@@ -2237,16 +2202,16 @@
                     rowsHtml += `
                         <tr>
                             <td>
-                                <span class="product-num-badge" style="font-size: 0.76rem; padding: 3px 8px;">${item.num}번</span>
+                                <span class="product-num-badge" style="font-size: 0.76rem; padding: 3px 8px;">${Number(item.num || 0)}번</span>
                             </td>
                             <td>
-                                <a href="javascript:void(0)" onclick="scrollToProductCard('${item.id}')" style="color: #0f172a; font-weight: 700; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;" title="클릭 시 해당 상품 상세 카드로 이동">
+                                <a href="javascript:void(0)" data-item-id="${escapeHtml(item.id)}" onclick="scrollToProductCard(this.dataset.itemId)" style="color: #0f172a; font-weight: 700; text-decoration: none; display: inline-flex; align-items: center; gap: 6px;" title="클릭 시 해당 상품 상세 카드로 이동">
                                     <span>${escapeHtml(item.name)}</span>
                                 </a>
                             </td>
                             <td>
                                 <div style="color: #e11d48; font-weight: 900;">🔴 라이브: ${livePriceStr}원</div>
-                                <div style="font-size: 0.74rem; color: #0284c7; font-weight: 700;">판매가: ${priceStr}원 (마진 ${marginRateStr})</div>
+                                <div style="font-size: 0.74rem; color: #0284c7; font-weight: 700;">판매가: ${priceStr}원 (마진 ${escapeHtml(marginRateStr)})</div>
                             </td>
                             <td>
                                 <div style="display: flex; flex-wrap: wrap; align-items: center;">
@@ -2261,8 +2226,8 @@
                             </td>
                             <td style="text-align: center;">
                                 <div style="display: inline-flex; gap: 6px;">
-                                    <button type="button" class="btn-card-action" style="padding: 4px 9px; font-size: 0.76rem;" onclick="scrollToProductCard('${item.id}')">🔍 이동</button>
-                                    <button type="button" class="btn-card-action" style="padding: 4px 9px; font-size: 0.76rem;" onclick="openEditModal('${item.id}')">✏️ 수정</button>
+                                    <button type="button" class="btn-card-action" style="padding: 4px 9px; font-size: 0.76rem;" data-item-id="${escapeHtml(item.id)}" onclick="scrollToProductCard(this.dataset.itemId)">🔍 이동</button>
+                                    <button type="button" class="btn-card-action" style="padding: 4px 9px; font-size: 0.76rem;" data-item-id="${escapeHtml(item.id)}" onclick="openEditModal(this.dataset.itemId)">✏️ 수정</button>
                                 </div>
                             </td>
                         </tr>

@@ -509,7 +509,7 @@
                                         {% if u.status == 'PENDING' %}
                                             <div style="display:flex; gap:4px; align-items:center;">
                                                 <input type="text" id="slugInput_{{ u.id }}" class="input-sm" value="{{ u.tenant_slug or '' }}" placeholder="slug 입력" style="width:130px; padding:4px 8px; font-size:0.8rem;">
-                                                <button type="button" class="btn-act" onclick="savePendingSlug({{ u.id }})" style="padding:4px 8px; font-size:0.75rem;">수정</button>
+                                                <button type="button" class="btn-act" data-user-id="{{ u.id }}" onclick="savePendingSlug(Number(this.dataset.userId))" style="padding:4px 8px; font-size:0.75rem;">수정</button>
                                             </div>
                                         {% else %}
                                             <code>{{ u.tenant_slug or '-' }}</code>
@@ -916,18 +916,12 @@
     </div>
 
     <div id="adminDashboardBootstrap" hidden data-traffic-snapshot="{{ (traffic_snapshot or {}) | tojson | forceescape }}"></div>
+    <script src="/static/js/studio_common.js"></script>
     <script>
         let trafficPollTimer = null;
         let isTrafficAutoPoll = true;
-        let lastTrafficSnapshot = {};
-        try {
-            const bootEl = document.getElementById('adminDashboardBootstrap');
-            if (bootEl && bootEl.dataset.trafficSnapshot) {
-                lastTrafficSnapshot = JSON.parse(bootEl.dataset.trafficSnapshot);
-            }
-        } catch (_e) {
-            lastTrafficSnapshot = {};
-        }
+        const bootEl = document.getElementById('adminDashboardBootstrap');
+        let lastTrafficSnapshot = window.StudioCommon.parseDatasetJson(bootEl, 'trafficSnapshot', {});
 
         function switchAdminTab(tabName, btnEl) {
             document.querySelectorAll('.tab-section').forEach(el => el.classList.remove('active'));
@@ -943,13 +937,12 @@
 
         async function updateAdminMallOrderStatus(orderId, payload) {
             try {
-                const res = await fetch('/admin/api/mall-orders/status', {
+                const { ok, data } = await window.StudioCommon.studioFetchJson('/admin/api/mall-orders/status', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify(Object.assign({order_id: orderId}, payload || {}))
                 });
-                const data = await res.json();
-                if (!res.ok || data.status !== 'ok') {
+                if (!ok || data.status !== 'ok') {
                     alert(data.message || '주문 상태 변경에 실패했습니다.');
                 }
             } catch (e) {
@@ -972,31 +965,37 @@
         async function savePendingSlug(userId) {
             const el = document.getElementById('slugInput_' + userId);
             const slug = el ? el.value.trim().toLowerCase() : '';
-            const res = await fetch(`/admin/api/users/${userId}/slug`, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({tenant_slug: slug})
-            });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '식별자 수정 실패');
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson(`/admin/api/users/${userId}/slug`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({tenant_slug: slug})
+                });
+                if (ok && data.status === 'ok') {
+                    location.reload();
+                } else {
+                    alert(data.message || '식별자 수정 실패');
+                }
+            } catch (e) {
+                alert('식별자 수정 오류: ' + e.message);
             }
         }
 
         async function approveAndProvisionUser(userId) {
             if (!confirm('해당 회원을 승인하고 독립 OBS/쇼핑몰 분양 공간을 생성할까요?')) return;
-            const res = await fetch(`/admin/api/users/${userId}/approve`, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({})
-            });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '승인 및 분양 생성 실패');
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson(`/admin/api/users/${userId}/approve`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({})
+                });
+                if (ok && data.status === 'ok') {
+                    location.reload();
+                } else {
+                    alert(data.message || '승인 및 분양 생성 실패');
+                }
+            } catch (e) {
+                alert('승인 및 분양 생성 오류: ' + e.message);
             }
         }
 
@@ -1004,46 +1003,55 @@
             const reason = prompt('반려 사유를 입력하세요 (필수):');
             if (!reason || !reason.trim()) return;
             const block = confirm('부정 신청/스팸 등으로 재신청 및 동일 식별자 사용을 영구 차단할까요? (취소 = 일반 반려)');
-            const res = await fetch(`/admin/api/users/${userId}/reject`, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({reject_reason: reason.trim(), reapply_blocked: block})
-            });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '반려 처리 실패');
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson(`/admin/api/users/${userId}/reject`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({reject_reason: reason.trim(), reapply_blocked: block})
+                });
+                if (ok && data.status === 'ok') {
+                    location.reload();
+                } else {
+                    alert(data.message || '반려 처리 실패');
+                }
+            } catch (e) {
+                alert('반려 처리 오류: ' + e.message);
             }
         }
 
         async function suspendUserPrompt(userId) {
             const reason = prompt('일시정지 사유를 입력하세요:', '운영 정책 점검으로 인한 일시정지');
             if (reason === null) return;
-            const res = await fetch(`/admin/api/users/${userId}/suspend`, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({suspended_reason: reason.trim()})
-            });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '정지 처리 실패');
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson(`/admin/api/users/${userId}/suspend`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({suspended_reason: reason.trim()})
+                });
+                if (ok && data.status === 'ok') {
+                    location.reload();
+                } else {
+                    alert(data.message || '정지 처리 실패');
+                }
+            } catch (e) {
+                alert('정지 처리 오류: ' + e.message);
             }
         }
 
         async function unsuspendUser(userId) {
-            const res = await fetch(`/admin/api/users/${userId}/unsuspend`, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({})
-            });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '정지 해제 실패');
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson(`/admin/api/users/${userId}/unsuspend`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({})
+                });
+                if (ok && data.status === 'ok') {
+                    location.reload();
+                } else {
+                    alert(data.message || '정지 해제 실패');
+                }
+            } catch (e) {
+                alert('정지 해제 오류: ' + e.message);
             }
         }
 
@@ -1051,121 +1059,119 @@
             const reason = prompt('계약 해지 사유를 입력하세요 (해지 시 식별자가 영구 잠금되며 복구할 수 없습니다):');
             if (reason === null) return;
             if (!confirm('정말로 이 회원을 해지(TERMINATED) 처리할까요?')) return;
-            const res = await fetch(`/admin/api/users/${userId}/terminate`, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({reason: reason.trim()})
-            });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '해지 처리 실패');
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson(`/admin/api/users/${userId}/terminate`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({reason: reason.trim()})
+                });
+                if (ok && data.status === 'ok') {
+                    location.reload();
+                } else {
+                    alert(data.message || '해지 처리 실패');
+                }
+            } catch (e) {
+                alert('해지 처리 오류: ' + e.message);
             }
         }
 
         async function updateUserStatus(userId, status) {
-            const res = await fetch('/admin/api/users/status', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({user_id: userId, status: status})
-            });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '상태 변경 실패');
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson('/admin/api/users/status', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({user_id: userId, status: status})
+                });
+                if (ok && data.status === 'ok') {
+                    location.reload();
+                } else {
+                    alert(data.message || '상태 변경 실패');
+                }
+            } catch (e) {
+                alert('상태 변경 오류: ' + e.message);
             }
         }
 
         async function createUserDirectly(e) {
             e.preventDefault();
-            const res = await fetch('/admin/api/users/create', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    username: document.getElementById('newUsername').value.trim(),
-                    email: document.getElementById('newEmail').value.trim(),
-                    display_name: document.getElementById('newDisplayName').value.trim(),
-                    password: document.getElementById('newPassword').value,
-                    role: document.getElementById('newRole').value,
-                    status: 'APPROVED'
-                })
-            });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '계정 생성 실패');
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson('/admin/api/users/create', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        username: document.getElementById('newUsername').value.trim(),
+                        email: document.getElementById('newEmail').value.trim(),
+                        display_name: document.getElementById('newDisplayName').value.trim(),
+                        password: document.getElementById('newPassword').value,
+                        role: document.getElementById('newRole').value,
+                        status: 'APPROVED'
+                    })
+                });
+                if (ok && data.status === 'ok') {
+                    location.reload();
+                } else {
+                    alert(data.message || '계정 생성 실패');
+                }
+            } catch (e2) {
+                alert('계정 생성 오류: ' + e2.message);
             }
         }
 
         async function resetUserPasswordPrompt(userId, username) {
             const npw = prompt(`[${username}] 계정의 새 비밀번호를 입력하세요 (8자 이상, 문자+숫자 포함):`);
             if (!npw) return;
-            const res = await fetch('/admin/api/users/reset-password', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({user_id: userId, new_password: npw})
-            });
-            const data = await res.json();
-            alert(data.message || (res.ok ? '변경 완료' : '변경 실패'));
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson('/admin/api/users/reset-password', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({user_id: userId, new_password: npw})
+                });
+                alert(data.message || (ok ? '변경 완료' : '변경 실패'));
+            } catch (e) {
+                alert('비밀번호 초기화 오류: ' + e.message);
+            }
         }
 
         async function deleteUserAccount(userId, username) {
             if (!confirm(`정말 [${username}] 계정을 삭제하시겠습니까?`)) return;
-            const res = await fetch('/admin/api/users/delete', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({user_id: userId})
-            });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '삭제 실패');
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson('/admin/api/users/delete', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({user_id: userId})
+                });
+                if (ok && data.status === 'ok') {
+                    location.reload();
+                } else {
+                    alert(data.message || '삭제 실패');
+                }
+            } catch (e) {
+                alert('계정 삭제 오류: ' + e.message);
             }
         }
 
-        async function createInviteCode(e) {
-            e.preventDefault();
-            const res = await fetch('/admin/api/invite-codes', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                    code: document.getElementById('invCode').value.trim(),
-                    memo: document.getElementById('invMemo').value.trim(),
-                    max_uses: Number(document.getElementById('invMaxUses').value || 10)
-                })
-            });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
-                location.reload();
-            } else {
-                alert(data.message || '초대 코드 생성 실패');
-            }
+        function createInviteCode(e) {
+            return window.StudioCommon.createInviteCode(e, { endpoint: '/admin/api/invite-codes' });
         }
 
-        async function toggleInvite(codeId, active) {
-            const res = await fetch('/admin/api/invite-codes/toggle', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({code_id: codeId, is_active: active})
-            });
-            if (res.ok) location.reload();
+        function toggleInvite(codeId, active) {
+            return window.StudioCommon.toggleInvite(codeId, active, { endpoint: '/admin/api/invite-codes/toggle' });
         }
 
         async function changeOwnAdminPassword(e) {
             e.preventDefault();
             const npw = document.getElementById('ownNewPassword').value;
-            const res = await fetch('/admin/api/change-password', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({new_password: npw})
-            });
-            const data = await res.json();
-            alert(data.message || (res.ok ? '비밀번호 변경 완료' : '변경 실패'));
-            if (res.ok) document.getElementById('ownNewPassword').value = '';
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson('/admin/api/change-password', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({new_password: npw})
+                });
+                alert(data.message || (ok ? '비밀번호 변경 완료' : '변경 실패'));
+                if (ok) document.getElementById('ownNewPassword').value = '';
+            } catch (e2) {
+                alert('비밀번호 변경 오류: ' + e2.message);
+            }
         }
 
         function formatBytes(bytes) {
@@ -1194,11 +1200,7 @@
         }
 
         function escapeHtmlText(str) {
-            return String(str == null ? '' : str)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;');
+            return window.StudioCommon.escapeHtml(str);
         }
 
         function renderTrafficDashboard(snap) {
@@ -1421,9 +1423,8 @@
 
         async function fetchTrafficSnapshot() {
             try {
-                const res = await fetch('/admin/api/traffic', {cache: 'no-store'});
-                if (!res.ok) return;
-                const data = await res.json();
+                const { ok, data } = await window.StudioCommon.studioFetchJson('/admin/api/traffic', {cache: 'no-store'});
+                if (!ok) return;
                 if (data && data.status === 'ok') {
                     renderTrafficDashboard(data.traffic || data);
                 }
@@ -1446,16 +1447,19 @@
 
         async function resetTrafficStats() {
             if (!confirm('누적 트래픽 통계를 초기화하시겠습니까?')) return;
-            const res = await fetch('/admin/api/traffic/reset', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({})
-            });
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
-                renderTrafficDashboard(data.traffic || data);
-            } else {
-                alert(data.message || '트래픽 통계 초기화 실패');
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson('/admin/api/traffic/reset', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({})
+                });
+                if (ok && data.status === 'ok') {
+                    renderTrafficDashboard(data.traffic || data);
+                } else {
+                    alert(data.message || '트래픽 통계 초기화 실패');
+                }
+            } catch (e) {
+                alert('트래픽 통계 초기화 오류: ' + e.message);
             }
         }
 

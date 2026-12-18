@@ -267,6 +267,82 @@
             transform: scale(0.98);
         }
 
+        /* R5: 실시간 채팅 분위기 1줄 팁 배지 (#mobileHostChatTipBadge — #mobileHostVideoSection 내부 좌하단) */
+        #mobileHostChatTipBadge {
+            position: absolute;
+            bottom: 10px;
+            left: 10px;
+            max-width: calc(100% - 20px);
+            z-index: 12;
+            display: none;
+            align-items: center;
+            gap: 8px;
+            padding: 7px 11px;
+            border-radius: 12px;
+            background: rgba(15, 23, 42, 0.88);
+            border: 1.5px solid rgba(129, 140, 248, 0.85);
+            color: #ffffff;
+            box-shadow: 0 8px 20px rgba(2, 6, 23, 0.45);
+            backdrop-filter: blur(10px);
+            cursor: pointer;
+            pointer-events: auto;
+        }
+
+        #mobileHostChatTipBadge.priority-urgent {
+            border-color: rgba(251, 191, 36, 0.9);
+            background: rgba(30, 27, 75, 0.92);
+        }
+
+        #mobileHostChatTipText {
+            flex: 1;
+            min-width: 0;
+            font-size: 0.78rem;
+            font-weight: 800;
+            line-height: 1.3;
+            color: #f8fafc;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        #btnDismissMobileChatTip {
+            flex-shrink: 0;
+            border: 1px solid rgba(255, 255, 255, 0.28);
+            background: rgba(255, 255, 255, 0.14);
+            color: #f8fafc;
+            border-radius: 999px;
+            width: 22px;
+            height: 22px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.72rem;
+            font-weight: 900;
+            cursor: pointer;
+            line-height: 1;
+        }
+
+        #mobilePromptChatTipBox.is-active {
+            background: #eef2ff;
+            border-color: #818cf8;
+        }
+
+        #mobilePromptChatTipBadgeText {
+            font-size: 0.88rem;
+            font-weight: 900;
+            color: #312e81;
+            line-height: 1.35;
+            word-break: keep-all;
+        }
+
+        #mobilePromptChatTipDetailText {
+            font-size: 0.76rem;
+            font-weight: 600;
+            color: #475569;
+            line-height: 1.4;
+            word-break: keep-all;
+        }
+
         /* =========================================================
            2. 하단 1/3 채팅 <-> 제품 정보 영역 (#mobileHostBottomSection)
            ========================================================= */
@@ -963,6 +1039,12 @@
                     <button type="button" id="btnSwitchHttpsCamera" class="mh-cam-https-btn" style="display:none;">🔒 보안 연결(HTTPS :{{ https_port | default(5443) }})로 전환해 카메라 켜기</button>
                 </div>
             </div>
+
+            <!-- R5: 실시간 채팅 분위기 1줄 팁 배지 (#mobileHostChatTipBadge) -->
+            <div id="mobileHostChatTipBadge" data-no-panel-toggle="true" role="status" aria-live="polite" style="display:none;">
+                <span id="mobileHostChatTipText"></span>
+                <button type="button" id="btnDismissMobileChatTip" data-no-panel-toggle="true" aria-label="채팅 팁 닫기">✕</button>
+            </div>
         </section>
 
         <!-- 하단 1/3: 채팅 <-> 제품 정보 터치 전환 영역 -->
@@ -1038,6 +1120,15 @@
                 <div id="mobilePromptCueText">전달된 PD 지시가 없습니다.</div>
             </div>
 
+            <!-- R5: 실시간 AI 채팅 분위기 1줄 팁 (#mobilePromptChatTipBox) -->
+            <div id="mobilePromptChatTipBox" class="mh-prompt-box">
+                <div class="mh-prompt-box-head">
+                    <span class="mh-prompt-box-label">💡 실시간 채팅 분위기 요약</span>
+                </div>
+                <div id="mobilePromptChatTipBadgeText">현재 감지된 채팅 급증 키워드가 없습니다.</div>
+                <div id="mobilePromptChatTipDetailText">시청자 채팅 흐름을 실시간 분석 중입니다.</div>
+            </div>
+
             <div id="mobilePromptQuestionBox" class="mh-prompt-box">
                 <div class="mh-prompt-box-head">
                     <span class="mh-prompt-box-label">❓ 전달된 시청자 질문</span>
@@ -1077,8 +1168,13 @@
         </div>
     </div>
 
+    <div id="hostMobileBootstrap" hidden data-obs-base="{{ (obs_base_url or '') | forceescape }}"></div>
+    <script src="/static/js/studio_common.js"></script>
     <script>
-        window.__OBS_BASE_URL__ = window.__OBS_BASE_URL__ || {{ (obs_base_url or '') | tojson }};
+        (function () {
+            const boot = document.getElementById('hostMobileBootstrap');
+            window.__OBS_BASE_URL__ = window.__OBS_BASE_URL__ || (boot && boot.dataset.obsBase) || '';
+        })();
         const HTTPS_PORT = {{ https_port | default(5443) }};
         function isInsecureNonLocalHttp() {
             return window.location.protocol === 'http:' && !['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
@@ -1087,20 +1183,11 @@
             return `https://${window.location.hostname}:${HTTPS_PORT}${window.location.pathname}${window.location.search}`;
         }
         function obsUrl(path) {
-            const base = String(window.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
-            const cleanPath = String(path || '').startsWith('/') ? String(path || '') : ('/' + String(path || ''));
-            if (!base) return cleanPath;
-            if (cleanPath === base || cleanPath.startsWith(base + '/')) return cleanPath;
-            if (cleanPath.startsWith('/overlay/obs')) {
-                return base + '/overlay' + cleanPath.slice('/overlay/obs'.length);
-            }
-            return base + cleanPath;
+            return window.StudioCommon.obsUrl(path);
         }
 
         function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text == null ? '' : String(text);
-            return div.innerHTML;
+            return window.StudioCommon.escapeHtml(text);
         }
 
         /* =========================================================
@@ -1122,6 +1209,8 @@
         let latestQuestionData = null;
         let latestTimerData = null;
         let latestPinnedProduct = null;
+        let latestHostTipData = null;
+        let dismissedHostTipId = '';
         let lastAutoOpenedCueKey = null;
         let lastAutoOpenedQuestionKey = null;
 
@@ -1448,6 +1537,61 @@
             const mins = Math.floor(rem / 60);
             const secs = Math.floor(rem % 60);
             valEl.textContent = `${label} · ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+        }
+
+        function renderHostChatTip(tip) {
+            const hasTip = Boolean(tip && tip.has_tip && tip.badge_text);
+            latestHostTipData = hasTip ? tip : null;
+            const badgeEl = document.getElementById('mobileHostChatTipBadge');
+            const tipTextEl = document.getElementById('mobileHostChatTipText');
+            const boxEl = document.getElementById('mobilePromptChatTipBox');
+            const boxBadgeEl = document.getElementById('mobilePromptChatTipBadgeText');
+            const boxDetailEl = document.getElementById('mobilePromptChatTipDetailText');
+
+            if (boxEl && boxBadgeEl && boxDetailEl) {
+                if (hasTip) {
+                    boxEl.classList.add('is-active');
+                    boxBadgeEl.textContent = String(tip.badge_text || '');
+                    boxDetailEl.textContent = String(tip.detail_text || '최근 시청자 채팅 흐름 요약입니다.');
+                } else {
+                    boxEl.classList.remove('is-active');
+                    boxBadgeEl.textContent = '현재 감지된 채팅 급증 키워드가 없습니다.';
+                    boxDetailEl.textContent = '시청자 채팅 흐름을 실시간 분석 중입니다.';
+                }
+            }
+
+            if (!badgeEl || !tipTextEl) return;
+            const tipId = hasTip ? String(tip.tip_id || tip.badge_text || '') : '';
+            if (!hasTip || (dismissedHostTipId && dismissedHostTipId === tipId)) {
+                badgeEl.style.display = 'none';
+                badgeEl.classList.remove('priority-urgent');
+                badgeEl.removeAttribute('data-tip-id');
+                return;
+            }
+            tipTextEl.textContent = String(tip.badge_text || '');
+            badgeEl.setAttribute('data-tip-id', tipId);
+            badgeEl.classList.toggle('priority-urgent', String(tip.priority || '').toUpperCase() === 'URGENT');
+            badgeEl.style.display = 'flex';
+        }
+
+        const mobileHostChatTipBadgeEl = document.getElementById('mobileHostChatTipBadge');
+        const btnDismissMobileChatTipEl = document.getElementById('btnDismissMobileChatTip');
+        if (mobileHostChatTipBadgeEl) {
+            mobileHostChatTipBadgeEl.addEventListener('click', (event) => {
+                if (event.target && event.target.closest && event.target.closest('#btnDismissMobileChatTip')) {
+                    return;
+                }
+                setHostPromptModalOpen(true);
+            });
+        }
+        if (btnDismissMobileChatTipEl) {
+            btnDismissMobileChatTipEl.addEventListener('click', (event) => {
+                event.stopPropagation();
+                dismissedHostTipId = latestHostTipData ? String(latestHostTipData.tip_id || latestHostTipData.badge_text || '') : '';
+                if (mobileHostChatTipBadgeEl) {
+                    mobileHostChatTipBadgeEl.style.display = 'none';
+                }
+            });
         }
 
         function renderPromptSpecsAndViewers(pinnedProduct, ytData, ttData, igData) {
@@ -2323,6 +2467,8 @@
             renderPromptCue(null);
             renderPromptQuestion(null);
             renderPromptTimer(null);
+            dismissedHostTipId = '';
+            renderHostChatTip(null);
             updatePromptAlertBadge();
             renderPinnedProduct(null);
             renderAllProductsList([], null);
@@ -2398,6 +2544,7 @@
                 renderPromptCue(data.latest_cue);
                 renderPromptQuestion(data.pinned_question);
                 renderPromptTimer(data.timer);
+                renderHostChatTip(data.host_tip || null);
                 updatePromptAlertBadge();
 
                 const cueKey = getPromptCueKey(data.latest_cue);

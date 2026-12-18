@@ -5,12 +5,15 @@
   3사 채팅 폴러, 활성 SSE/MJPEG 스트림, 로컬 에이전트 브릿지, 활성 토큰/세션을 즉시 종료·무효화합니다.
 """
 
+import logging
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
 import database
 import tenant_core
+
+_logger = logging.getLogger(__name__)
 
 _runtime_lock = threading.RLock()
 
@@ -73,6 +76,17 @@ def _new_camera_switcher_state() -> Dict[str, Any]:
     }
 
 
+def _new_remote_bridged_local_host_info() -> Dict[str, Any]:
+    return {
+        "local_ip": "",
+        "pc_ip": "",
+        "https_port": 5443,
+        "http_port": 5000,
+        "updated_at": 0.0,
+        "cameras": {},
+    }
+
+
 def _runtime_key(tenant_slug: Optional[str]) -> str:
     norm = tenant_core.normalize_tenant_slug(tenant_slug)
     return norm or "__hq__"
@@ -97,6 +111,7 @@ def get_tenant_runtime_state(tenant_slug: Optional[str] = None) -> Dict[str, Any
                 "recent_chat_fingerprints": {},
                 "cached_cam_token": {"tok": "", "ts": 0.0, "epoch": 1},
                 "cached_ov_token": {"tok": "", "ts": 0.0, "epoch": 1},
+                "remote_bridged_local_host_info": _new_remote_bridged_local_host_info(),
                 "services": {},
             }
             _tenant_runtime_states[key] = state
@@ -125,6 +140,16 @@ def get_or_create_tenant_service(
 def list_tenant_runtime_keys() -> List[str]:
     with _runtime_lock:
         return list(_tenant_runtime_states.keys())
+
+
+def snapshot_tenant_services(tenant_slug: Optional[str] = None) -> Dict[str, Any]:
+    """테넌트별 서비스 맵 스냅샷을 _runtime_lock 하에서 안전하게 반환합니다."""
+    key = _runtime_key(tenant_slug)
+    with _runtime_lock:
+        state = _tenant_runtime_states.get(key)
+        if not state:
+            return {}
+        return dict(state.get("services") or {})
 
 
 def register_tenant_teardown_hook(hook_fn: Callable[[str, str], Optional[Dict[str, Any]]]) -> None:
@@ -233,8 +258,8 @@ def _stop_resource_obj(obj: Any) -> bool:
                 else:
                     fn()
                 return True
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning("Failed to stop resource %r via %s: %s", obj, method_name, exc)
     return False
 
 
@@ -248,6 +273,16 @@ def teardown_tenant_runtime(tenant_slug: str, reason: str = "") -> Dict[str, Any
         return {"ok": False, "tenant_slug": "", "stopped": [], "message": "tenant_slug가 비어 있습니다."}
 
     stopped_items: List[str] = []
+    obs_db_path: Optional[str] = None
+    try:
+        t_rec = database.get_tenant_by_slug(slug)
+        if isinstance(t_rec, dict) and t_rec.get("obs_db_path"):
+            obs_db_path = str(t_rec["obs_db_path"])
+    except Exception as exc:
+        _logger.warning("Failed to lookup tenant obs_db_path for %s: %s", slug, exc)
+
+    resource_items: List[tuple] = []
+    service_items: List[tuple] = []
 
     with _runtime_lock:
         _tenant_stream_stopped[slug] = True
@@ -258,8 +293,7 @@ def teardown_tenant_runtime(tenant_slug: str, reason: str = "") -> Dict[str, Any
         bucket = _tenant_resources.pop(slug, {})
         for kind, objs in bucket.items():
             for idx, obj in enumerate(objs):
-                if _stop_resource_obj(obj):
-                    stopped_items.append(f"{kind}[{idx}]")
+                resource_items.append((kind, idx, obj))
 
         rt_state = _tenant_runtime_states.get(slug)
         if rt_state:
@@ -268,19 +302,31 @@ def teardown_tenant_runtime(tenant_slug: str, reason: str = "") -> Dict[str, Any
             rt_state["webrtc_sessions"].clear()
             rt_state["remote_cam_signals"].clear()
             rt_state["camera_channels"] = _new_camera_channels()
-            for svc_name, svc_obj in list(rt_state.get("services", {}).items()):
-                if _stop_resource_obj(svc_obj):
-                    stopped_items.append(f"service:{svc_name}")
+            bridge_info = rt_state.get("remote_bridged_local_host_info")
+            if isinstance(bridge_info, dict):
+                bridge_info.update(_new_remote_bridged_local_host_info())
+            else:
+                rt_state["remote_bridged_local_host_info"] = _new_remote_bridged_local_host_info()
+            service_items = list(rt_state.get("services", {}).items())
 
         hooks = list(_teardown_hooks)
 
-    for hook_fn in hooks:
-        try:
-            res = hook_fn(slug, reason)
-            if isinstance(res, dict) and res.get("stopped"):
-                stopped_items.extend([str(x) for x in res["stopped"]])
-        except Exception as exc:
-            stopped_items.append(f"hook_error:{exc}")
+    with database.tenant_obs_db_context(obs_db_path, tenant_slug=slug):
+        for kind, idx, obj in resource_items:
+            if _stop_resource_obj(obj):
+                stopped_items.append(f"{kind}[{idx}]")
+        for svc_name, svc_obj in service_items:
+            if _stop_resource_obj(svc_obj):
+                stopped_items.append(f"service:{svc_name}")
+
+        for hook_fn in hooks:
+            try:
+                res = hook_fn(slug, reason)
+                if isinstance(res, dict) and res.get("stopped"):
+                    stopped_items.extend([str(x) for x in res["stopped"]])
+            except Exception as exc:
+                _logger.warning("Tenant teardown hook error for %s: %s", slug, exc)
+                stopped_items.append(f"hook_error:{exc}")
 
     try:
         database.log_security_audit(
@@ -288,8 +334,8 @@ def teardown_tenant_runtime(tenant_slug: str, reason: str = "") -> Dict[str, Any
             actor_id="SYSTEM",
             detail=f"slug={slug}, reason={reason or 'status_change'}, stopped={','.join(stopped_items)}",
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        _logger.warning("Failed to log TENANT_RUNTIME_TEARDOWN audit for %s: %s", slug, exc)
 
     return {
         "ok": True,

@@ -407,12 +407,20 @@
         </div>
     </div>
 
+    <div id="mobileCamBootstrap" hidden
+         data-https-port="{{ https_port | default(5443) }}"
+         data-local-ip="{{ (local_ip or '') | forceescape }}"
+         data-public-tunnel-url="{{ (public_tunnel_url or '') | forceescape }}"
+         data-cam-id="{{ cam_id | default(1) }}"
+         data-cam-token="{{ (cam_token or '') | forceescape }}"></div>
+    <script src="/static/js/cam_audio_worker.js"></script>
     <script>
-        const HTTPS_PORT = {{ https_port | default(5443) }};
-        const LOCAL_WIFI_IP = {{ (local_ip or '') | tojson }};
-        const PUBLIC_TUNNEL_URL = {{ (public_tunnel_url or '') | tojson }};
-        const INITIAL_CAM_ID = {{ cam_id | default(1) }};
-        const CAM_TOKEN = (new URLSearchParams(window.location.search).get('cam_token') || {{ (cam_token or '') | tojson }} || '').trim();
+        const _camBoot = document.getElementById('mobileCamBootstrap');
+        const HTTPS_PORT = Number((_camBoot && _camBoot.dataset.httpsPort) || 5443);
+        const LOCAL_WIFI_IP = (_camBoot && _camBoot.dataset.localIp) || '';
+        const PUBLIC_TUNNEL_URL = (_camBoot && _camBoot.dataset.publicTunnelUrl) || '';
+        const INITIAL_CAM_ID = Number((_camBoot && _camBoot.dataset.camId) || 1);
+        const CAM_TOKEN = (new URLSearchParams(window.location.search).get('cam_token') || ((_camBoot && _camBoot.dataset.camToken) || '') || '').trim();
         const IS_TUNNEL_HOST = window.location.hostname.endsWith('.lhr.life') || window.location.hostname.endsWith('.localhost.run') || window.location.hostname.endsWith('.trycloudflare.com');
         let currentCamId = (new URLSearchParams(window.location.search).get('cam') === '2' || INITIAL_CAM_ID === 2) ? 2 : 1;
         let currentFacing = 'environment'; // 'environment'(후면) or 'user'(전면)
@@ -929,103 +937,15 @@
 
         function ensureAudioUploadWorker() {
             if (audioUploadWorker) return audioUploadWorker;
-            if (typeof Worker === 'undefined') return null;
-            const workerCode = `
-                let uploadUrlBase = '';
-                let isActive = false;
-                let audioInFlightCount = 0;
-                const MAX_AUDIO_IN_FLIGHT = 2;
-                const AUDIO_PACKET_SAMPLES = 3840;
-                const MAX_BUFFER_SAMPLES = 48000;
-                let audioSeq = 0;
-                let pendingPcmChunks = [];
-                let pendingPcmSamples = 0;
-
-                function onPcmChunk(pcm16) {
-                    if (!isActive || !pcm16 || !pcm16.length) return;
-                    pendingPcmChunks.push(pcm16);
-                    pendingPcmSamples += pcm16.length;
-                    if (pendingPcmSamples >= AUDIO_PACKET_SAMPLES && audioInFlightCount < MAX_AUDIO_IN_FLIGHT) {
-                        flushAudioChunks();
-                    }
-                }
-
-                async function flushAudioChunks() {
-                    if (!isActive || !uploadUrlBase || audioInFlightCount >= MAX_AUDIO_IN_FLIGHT || pendingPcmSamples < AUDIO_PACKET_SAMPLES) return;
-                    audioInFlightCount++;
-                    const mySeq = ++audioSeq;
-                    try {
-                        const chunks = pendingPcmChunks;
-                        const totalSamples = pendingPcmSamples;
-                        pendingPcmChunks = [];
-                        pendingPcmSamples = 0;
-
-                        const merged = new Int16Array(totalSamples);
-                        let offset = 0;
-                        for (let i = 0; i < chunks.length; i++) {
-                            merged.set(chunks[i], offset);
-                            offset += chunks[i].length;
-                        }
-                        const payload = totalSamples > MAX_BUFFER_SAMPLES
-                            ? merged.subarray(totalSamples - MAX_BUFFER_SAMPLES)
-                            : merged;
-
-                        const sep = uploadUrlBase.includes('?') ? '&' : '?';
-                        const url = uploadUrlBase + sep + 'seq=' + mySeq;
-                        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                        const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 1500) : null;
-                        try {
-                            await fetch(url, {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/octet-stream' },
-                                body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength),
-                                signal: ctrl ? ctrl.signal : undefined
-                            });
-                        } finally {
-                            if (timer) clearTimeout(timer);
-                        }
-                    } catch (e) {
-                    } finally {
-                        audioInFlightCount = Math.max(0, audioInFlightCount - 1);
-                        if (pendingPcmSamples >= AUDIO_PACKET_SAMPLES && audioInFlightCount < MAX_AUDIO_IN_FLIGHT) {
-                            flushAudioChunks();
-                        }
-                    }
-                }
-
-                self.onmessage = (ev) => {
-                    const msg = ev.data || {};
-                    if (msg.type === 'config') {
-                        if (typeof msg.uploadUrlBase === 'string') uploadUrlBase = msg.uploadUrlBase;
-                        if (typeof msg.active === 'boolean') {
-                            isActive = msg.active;
-                            if (!isActive) {
-                                pendingPcmChunks = [];
-                                pendingPcmSamples = 0;
-                            }
-                        }
-                    } else if (msg.type === 'bindPort' && msg.port) {
-                        msg.port.onmessage = (pEv) => {
-                            onPcmChunk(pEv.data);
-                        };
-                    } else if (msg.type === 'pcm' && msg.pcm) {
-                        onPcmChunk(msg.pcm);
-                    }
-                };
-            `;
-            try {
-                const blob = new Blob([workerCode], { type: 'application/javascript' });
-                audioUploadWorker = new Worker(URL.createObjectURL(blob));
-            } catch (e) {
-                try {
-                    const wUrl = CAM_TOKEN
-                        ? `/api/camera/audio-worker.js?cam_token=${encodeURIComponent(CAM_TOKEN)}`
-                        : '/api/camera/audio-worker.js';
-                    audioUploadWorker = new Worker(wUrl);
-                } catch (e2) {
-                    audioUploadWorker = null;
-                }
-            }
+            const fallbackUrl = CAM_TOKEN
+                ? `/api/camera/audio-worker.js?cam_token=${encodeURIComponent(CAM_TOKEN)}`
+                : '/api/camera/audio-worker.js';
+            audioUploadWorker = window.CamAudioWorker.createUploadWorker({
+                maxInFlight: 2,
+                maxBufferSamples: 48000,
+                packetSamples: 3840,
+                fallbackUrl: fallbackUrl
+            });
             return audioUploadWorker;
         }
 
@@ -1034,8 +954,7 @@
             if (!w) return;
             const tokPart = CAM_TOKEN ? `&cam_token=${encodeURIComponent(CAM_TOKEN)}` : '';
             const fullBase = new URL(`/api/camera/audio?sr=48000&src=mobile&cam=${currentCamId}${tokPart}`, window.location.origin).toString();
-            w.postMessage({
-                type: 'config',
+            window.CamAudioWorker.syncWorkerConfig(w, {
                 uploadUrlBase: fullBase,
                 active: Boolean(isStreaming && !isMicMuted && hasAudioTrack)
             });

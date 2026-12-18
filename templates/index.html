@@ -796,6 +796,7 @@
         </div>
     </div>
 
+    <script src="/static/js/studio_common.js"></script>
     <script>
         let currentPlatform = 'youtube';
 
@@ -869,22 +870,23 @@
                 }
 
                 let html = '';
+                const esc = window.StudioCommon.escapeHtml;
                 chats.forEach(chat => {
-                    const tagClass = `tag-${chat.platform.toLowerCase()}`;
-                    const catClass = `cat-${chat.category}`;
-                    const replyHtml = chat.reply ? `<div class="feed-reply">🤖 AI 답변: ${chat.reply}</div>` : '';
+                    const tagClass = `tag-${esc(String(chat.platform || '').toLowerCase())}`;
+                    const catClass = `cat-${esc(chat.category)}`;
+                    const replyHtml = chat.reply ? `<div class="feed-reply">🤖 AI 답변: ${esc(chat.reply)}</div>` : '';
 
                     html += `
                         <div class="feed-item">
                             <div class="feed-item-header">
                                 <div class="feed-user-meta">
-                                    <span class="feed-platform-tag ${tagClass}">${chat.platform_name}</span>
-                                    <strong style="font-size:0.9rem;">${chat.user}</strong>
-                                    <span style="font-size:0.75rem; color:var(--text-muted);">${chat.time}</span>
+                                    <span class="feed-platform-tag ${tagClass}">${esc(chat.platform_name)}</span>
+                                    <strong style="font-size:0.9rem;">${esc(chat.user)}</strong>
+                                    <span style="font-size:0.75rem; color:var(--text-muted);">${esc(chat.time)}</span>
                                 </div>
-                                <span class="feed-category-badge ${catClass}">[${chat.category}]</span>
+                                <span class="feed-category-badge ${catClass}">[${esc(chat.category)}]</span>
                             </div>
-                            <div class="feed-message">💬 ${chat.message}</div>
+                            <div class="feed-message">💬 ${esc(chat.message)}</div>
                             ${replyHtml}
                         </div>
                     `;

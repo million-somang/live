@@ -12,10 +12,10 @@ import json
 import os
 import smtplib
 import urllib.request
-from datetime import datetime
 from email.message import EmailMessage
 from typing import Any, Optional
 
+import mall_common
 import mall_database
 
 _SENSITIVE_META_KEYS = {
@@ -30,8 +30,7 @@ _SENSITIVE_META_KEYS = {
 }
 
 
-def _now_str() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+_now_str = mall_common.now_str
 
 
 def _sanitize_meta(meta: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -113,7 +112,7 @@ def _send_email_channel(recipient: str, subject: str, body: str) -> tuple[str, s
     raw_port = (os.getenv("MALL_SMTP_PORT") or os.getenv("SMTP_PORT") or "587").strip()
     try:
         smtp_port = int(raw_port)
-    except Exception:
+    except (ValueError, TypeError):
         smtp_port = 587
     smtp_user = (os.getenv("MALL_SMTP_USER") or os.getenv("SMTP_USER") or "").strip()
     smtp_pass = (os.getenv("MALL_SMTP_PASSWORD") or os.getenv("SMTP_PASSWORD") or "").strip()
@@ -135,7 +134,7 @@ def _send_email_channel(recipient: str, subject: str, body: str) -> tuple[str, s
         with smtplib.SMTP(smtp_host, smtp_port, timeout=2.0) as server:
             try:
                 server.starttls()
-            except Exception:
+            except (smtplib.SMTPException, OSError):
                 pass
             if smtp_user and smtp_pass:
                 server.login(smtp_user, smtp_pass)
@@ -269,7 +268,8 @@ def dispatch_notification(
             ref_code=ref_code,
             meta=meta,
         )
-    except Exception:
+    except Exception as log_err:
+        print(f"[ShoppingMall] 알림 로그 기록 경고: {log_err}")
         log_id = 0
 
     return {
@@ -288,14 +288,14 @@ def _resolve_order_customer_email(order: dict, explicit_email: str = "") -> str:
     mail = str(explicit_email or "").strip()
     if mail and "@" in mail:
         return mail
-    uid = mall_database.parse_strict_int64(order.get("user_id"), min_val=1)
+    uid = mall_common.parse_strict_int64(order.get("user_id"), min_val=1)
     if uid is not None:
         try:
             u = mall_database.get_mall_user_by_id(uid)
             if u and u.get("email"):
                 return str(u["email"]).strip()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[ShoppingMall] 주문 고객 이메일 조회 경고: {exc}")
     return ""
 
 
@@ -308,9 +308,19 @@ def _resolve_admin_email() -> str:
         c_mail = str(info.get("contact_email") or "").strip()
         if c_mail:
             return c_mail
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[ShoppingMall] 관리자 이메일 조회 경고: {exc}")
     return "admin@golabang.local"
+
+
+def _resolve_admin_channel_target() -> tuple[str, str]:
+    tg_token = (os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("MALL_TELEGRAM_BOT_TOKEN") or "").strip()
+    tg_chat = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("MALL_TELEGRAM_CHAT_ID") or "").strip()
+    admin_channel = "TELEGRAM" if (tg_token and tg_chat) else (
+        "EMAIL" if (os.getenv("MALL_SMTP_HOST") or os.getenv("SMTP_HOST")) else "TELEGRAM"
+    )
+    admin_recipient = tg_chat if admin_channel == "TELEGRAM" else _resolve_admin_email()
+    return admin_channel, (admin_recipient or "admin")
 
 
 def notify_order_created(order: dict, customer_email: str = "") -> list[dict[str, Any]]:
@@ -319,7 +329,7 @@ def notify_order_created(order: dict, customer_email: str = "") -> list[dict[str
     ocode = str(order.get("order_code") or "").strip()
     buyer_name = str(order.get("buyer_name") or "").strip() or "고객"
     buyer_phone = str(order.get("buyer_phone") or "").strip()
-    total_amt = int(order.get("total_amount") or 0)
+    total_amt = mall_common.parse_strict_int(order.get("total_amount"), allow_integral_float=True) or 0
     pm = str(order.get("payment_method") or "BANK")
 
     cust_mail = _resolve_order_customer_email(order, customer_email)
@@ -341,17 +351,14 @@ def notify_order_created(order: dict, customer_email: str = "") -> list[dict[str
         )
     ]
 
-    tg_token = (os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("MALL_TELEGRAM_BOT_TOKEN") or "").strip()
-    tg_chat = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("MALL_TELEGRAM_CHAT_ID") or "").strip()
-    admin_channel = "TELEGRAM" if (tg_token and tg_chat) else ("EMAIL" if (os.getenv("MALL_SMTP_HOST") or os.getenv("SMTP_HOST")) else "TELEGRAM")
-    admin_recipient = tg_chat if admin_channel == "TELEGRAM" else _resolve_admin_email()
+    admin_channel, admin_recipient = _resolve_admin_channel_target()
     admin_subject = f"[관리자 알림] 신규 주문 접수 ({ocode})"
     admin_body = f"신규 주문 {ocode} / 수령인: {buyer_name} / 금액: {total_amt:,}원"
     results.append(
         dispatch_notification(
             event_type="ORDER_CREATED",
             channel=admin_channel,
-            recipient=admin_recipient or "admin",
+            recipient=admin_recipient,
             subject=admin_subject,
             body=admin_body,
             ref_code=ocode,
@@ -367,7 +374,7 @@ def notify_payment_confirmed(order: dict, customer_email: str = "") -> list[dict
     ocode = str(order.get("order_code") or "").strip()
     buyer_name = str(order.get("buyer_name") or "").strip() or "고객"
     buyer_phone = str(order.get("buyer_phone") or "").strip()
-    total_amt = int(order.get("total_amount") or 0)
+    total_amt = mall_common.parse_strict_int(order.get("total_amount"), allow_integral_float=True) or 0
     cust_mail = _resolve_order_customer_email(order, customer_email)
     cust_channel = "EMAIL" if cust_mail else "KAKAO_ALIMTALK"
     cust_recipient = cust_mail or buyer_phone or buyer_name
@@ -419,17 +426,14 @@ def notify_claim_requested(order: dict, claim_type: str = "", claim_reason: str 
     buyer_name = str(order.get("buyer_name") or "").strip() or "고객"
     ctype = str(claim_type or order.get("order_status") or "교환/반품 요청").strip()
     reason = str(claim_reason or order.get("claim_reason") or "").strip()
-    tg_token = (os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("MALL_TELEGRAM_BOT_TOKEN") or "").strip()
-    tg_chat = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("MALL_TELEGRAM_CHAT_ID") or "").strip()
-    admin_channel = "TELEGRAM" if (tg_token and tg_chat) else ("EMAIL" if (os.getenv("MALL_SMTP_HOST") or os.getenv("SMTP_HOST")) else "TELEGRAM")
-    admin_recipient = tg_chat if admin_channel == "TELEGRAM" else _resolve_admin_email()
+    admin_channel, admin_recipient = _resolve_admin_channel_target()
     subject = f"[관리자 알림] {ctype} 접수 ({ocode})"
     body = f"주문번호 {ocode} ({buyer_name}) - {ctype}: {reason}"
     return [
         dispatch_notification(
             event_type="CLAIM_REQUESTED",
             channel=admin_channel,
-            recipient=admin_recipient or "admin",
+            recipient=admin_recipient,
             subject=subject,
             body=body,
             ref_code=ocode,
@@ -444,8 +448,9 @@ def notify_order_auto_cancelled(order: dict, expire_hours: int = 72) -> list[dic
     ocode = str(order.get("order_code") or "").strip()
     buyer_name = str(order.get("buyer_name") or "").strip() or "고객"
     buyer_phone = str(order.get("buyer_phone") or "").strip()
-    total_amt = int(order.get("total_amount") or 0)
-    hours = max(1, int(expire_hours or 72))
+    total_amt = mall_common.parse_strict_int(order.get("total_amount"), allow_integral_float=True) or 0
+    parsed_hours = mall_common.parse_strict_int(expire_hours, min_val=1, allow_integral_float=True)
+    hours = parsed_hours if parsed_hours is not None else 72
 
     cust_mail = _resolve_order_customer_email(order)
     cust_channel = "EMAIL" if cust_mail else "KAKAO_ALIMTALK"
@@ -472,19 +477,14 @@ def notify_order_auto_cancelled(order: dict, expire_hours: int = 72) -> list[dic
         )
     ]
 
-    tg_token = (os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("MALL_TELEGRAM_BOT_TOKEN") or "").strip()
-    tg_chat = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("MALL_TELEGRAM_CHAT_ID") or "").strip()
-    admin_channel = "TELEGRAM" if (tg_token and tg_chat) else (
-        "EMAIL" if (os.getenv("MALL_SMTP_HOST") or os.getenv("SMTP_HOST")) else "TELEGRAM"
-    )
-    admin_recipient = tg_chat if admin_channel == "TELEGRAM" else _resolve_admin_email()
+    admin_channel, admin_recipient = _resolve_admin_channel_target()
     admin_subject = f"[관리자 알림] 미입금 주문 자동 취소 ({ocode})"
     admin_body = f"주문번호 {ocode} ({buyer_name}, {total_amt:,}원) - 미입금 {hours}시간 경과 자동 취소 처리"
     results.append(
         dispatch_notification(
             event_type="ORDER_AUTO_CANCELLED",
             channel=admin_channel,
-            recipient=admin_recipient or "admin",
+            recipient=admin_recipient,
             subject=admin_subject,
             body=admin_body,
             ref_code=ocode,
@@ -506,7 +506,7 @@ def notify_restock_alert(
 ) -> list[dict[str, Any]]:
     if not isinstance(alert, dict):
         return []
-    p_num = int(alert.get("product_num") or 0)
+    p_num = mall_common.parse_strict_int(alert.get("product_num"), min_val=0, allow_integral_float=True) or 0
     color = str(alert.get("color") or "-").strip() or "-"
     size = str(alert.get("size") or "-").strip() or "-"
     ctype = str(alert.get("contact_type") or "EMAIL").strip().upper()

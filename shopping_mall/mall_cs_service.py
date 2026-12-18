@@ -7,32 +7,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any, Optional
 
+import mall_common
 import mall_database
 
 INQUIRY_STATUSES = ("접수대기", "처리중", "답변완료")
 INQUIRY_CATEGORIES = ("주문/결제", "배송", "취소/교환/반품", "상품문의", "회원/기타", "일반문의", "배송문의")
 
 
-def _now_str() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-
-def _parse_bool_flag(val: Any, default: bool = False) -> bool:
-    if isinstance(val, bool):
-        return val
-    if val is None:
-        return default
-    if isinstance(val, (int, float)):
-        return int(val) != 0
-    s = str(val).strip().lower()
-    if s in ("1", "true", "yes", "y", "on"):
-        return True
-    if s in ("0", "false", "no", "n", "off", ""):
-        return False
-    return default
+_now_str = mall_common.now_str
+_parse_bool_flag = mall_common.parse_bool_flag
 
 
 def _format_qna_row(row: Any, viewer: Optional[dict] = None, product_name: str = "") -> dict[str, Any]:
@@ -83,7 +68,7 @@ def list_product_qna(product_num: int, viewer: Optional[dict] = None, limit: int
     p_num = mall_database.parse_strict_int64(product_num, min_val=1)
     if p_num is None:
         return []
-    eff_limit = mall_database._parse_clamped_query_int(limit, 100, 1, 500)
+    eff_limit = mall_common.parse_clamped_query_int(limit, 100, 1, 500)
     with mall_database.mall_db_lock:
         conn = mall_database.get_connection()
         try:
@@ -103,7 +88,7 @@ def list_admin_qna(
     limit: int = 200,
 ) -> list[dict[str, Any]]:
     st = str(status_filter or "ALL").strip().upper()
-    eff_limit = mall_database._parse_clamped_query_int(limit, 200, 1, 500)
+    eff_limit = mall_common.parse_clamped_query_int(limit, 200, 1, 500)
     where = []
     params: list[Any] = []
     if product_num is not None and str(product_num).strip() != "":

@@ -471,9 +471,9 @@
     data-initial-reviews="{{ (live_state.selected_product_reviews or []) | tojson | forceescape }}"></div>
 <script>
     const __liveBootEl = document.getElementById('mallLiveBootstrap');
-    let currentLiveState = __liveBootEl ? JSON.parse(__liveBootEl.dataset.liveState || '{}') : {};
-    let currentDisplayedProduct = __liveBootEl ? JSON.parse(__liveBootEl.dataset.selectedProduct || 'null') : null;
-    const liveCategoryLabels = __liveBootEl ? JSON.parse(__liveBootEl.dataset.categoryLabels || '{}') : {};
+    let currentLiveState = mallParseDataset(__liveBootEl, 'liveState', {}) || {};
+    let currentDisplayedProduct = mallParseDataset(__liveBootEl, 'selectedProduct', null);
+    const liveCategoryLabels = mallParseDataset(__liveBootEl, 'categoryLabels', {}) || {};
     let selectedOptionIdx = 0;
     let autoFollowObsPin = true;
     let lastObsPinnedNum = currentLiveState ? currentLiveState.pinned_product_num : null;
@@ -526,7 +526,8 @@
         if (imgFrame) {
             let imgEl = document.getElementById('detailMainImg');
             const phEl = document.getElementById('detailMainImgPlaceholder');
-            if (product.image_url) {
+            const safeMainImg = window.mallSafeImageUrl(product.image_url);
+            if (safeMainImg) {
                 if (phEl) phEl.style.display = 'none';
                 if (!imgEl) {
                     imgEl = document.createElement('img');
@@ -534,8 +535,8 @@
                     imgEl.alt = product.name || '';
                     imgFrame.appendChild(imgEl);
                 }
-                if (imgEl.getAttribute('src') !== product.image_url) {
-                    imgEl.src = product.image_url;
+                if (imgEl.getAttribute('src') !== safeMainImg) {
+                    imgEl.src = safeMainImg;
                 }
                 imgEl.style.display = 'block';
             } else {
@@ -620,7 +621,9 @@
     function renderLiveDetailImagesAndPolicies(product) {
         const stack = document.getElementById('detailImagesStack');
         if (stack) {
-            const imgs = Array.isArray(product && product.detail_images) ? product.detail_images.filter(Boolean) : [];
+            const imgs = (Array.isArray(product && product.detail_images) ? product.detail_images : [])
+                .map(u => window.mallSafeImageUrl(u))
+                .filter(Boolean);
             const imgsSig = JSON.stringify(imgs);
             if (stack.dataset.renderedImgs !== imgsSig) {
                 stack.dataset.renderedImgs = imgsSig;
@@ -681,6 +684,7 @@
             if (availIdx >= 0) selectedOptionIdx = availIdx;
         }
 
+        const esc = window.mallEscapeHtml;
         if (grid) {
             grid.innerHTML = opts.map((opt, idx) => {
                 const stk = Number(opt.stock || 0);
@@ -689,8 +693,8 @@
                 return `
                     <button type="button"
                             class="ax-option-chip ${isSel ? 'selected' : ''} ${isSoldOut ? 'sold-out' : ''}"
-                            onclick="${isSoldOut ? '' : `selectLiveOption(${idx})`}">
-                        ${opt.color} / ${opt.size}
+                            onclick="${isSoldOut ? '' : `selectLiveOption(${Number(idx)})`}">
+                        ${esc(opt.color)} / ${esc(opt.size)}
                         <span class="ax-num" style="font-size:0.75rem; opacity:0.8;">(${isSoldOut ? '품절' : stk + '개'})</span>
                     </button>
                 `;
@@ -702,8 +706,8 @@
                 const stk = Number(opt.stock || 0);
                 return `
                     <tr>
-                        <td style="font-weight:700;">${opt.color}</td>
-                        <td style="font-weight:600;">${opt.size}</td>
+                        <td style="font-weight:700;">${esc(opt.color)}</td>
+                        <td style="font-weight:600;">${esc(opt.size)}</td>
                         <td class="ax-num" style="font-weight:800; color:${stk > 0 ? 'var(--ax-text-primary)' : 'var(--ax-text-muted)'};">${stk}개</td>
                         <td>
                             ${stk > 0
@@ -802,9 +806,8 @@
 
     async function manualPreviewProductOnLivePage(num) {
         try {
-            const res = await fetch(`/api/products/${num}`);
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await mallFetchJson(`/api/products/${num}`);
+            if (!ok) return;
             if (data.status === 'ok' && data.product) {
                 renderSelectedProductDetailInPlace(data.product, false, data.reviews || []);
             }
@@ -870,7 +873,7 @@
         }
         if (submitBtn) submitBtn.disabled = true;
         try {
-            const res = await fetch('/api/reviews/add', {
+            const { ok, status, data } = await mallFetchJson('/api/reviews/add', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -879,14 +882,13 @@
                     content
                 })
             });
-            const data = await res.json();
-            if (res.status === 401) {
-                alert(data.message || '로그인한 회원만 리뷰를 작성할 수 있습니다.');
+            if (status === 401) {
+                alert((data && data.message) || '로그인한 회원만 리뷰를 작성할 수 있습니다.');
                 window.location.href = window.__mallUrl('/auth/login?next=' + encodeURIComponent(window.__mallUrl('/live')));
                 return;
             }
-            if (!res.ok || data.status !== 'ok') {
-                alert(data.message || '리뷰 등록에 실패했습니다.');
+            if (!ok || data.status !== 'ok') {
+                alert((data && data.message) || '리뷰 등록에 실패했습니다.');
                 return;
             }
             if (contentEl) contentEl.value = '';
@@ -907,18 +909,19 @@
     }
 
     // CSR 실시간 상태 동기화 (SSE 우선 + ETag 304 경량 폴백 + 카탈로그 캐시)
-    let csrCatalogCache = __liveBootEl ? JSON.parse(__liveBootEl.dataset.allProducts || '[]') : [];
+    let csrCatalogCache = mallParseDataset(__liveBootEl, 'allProducts', []);
     let liveProductsMap = {};
     (csrCatalogCache || []).forEach(p => { liveProductsMap[p.num] = p; });
-    let lastCatalogVersion = Number(__liveBootEl ? JSON.parse(__liveBootEl.dataset.catalogVersion || '1') : 1);
+    let lastCatalogVersion = Number(mallParseDataset(__liveBootEl, 'catalogVersion', 1)) || 1;
     let lastStateEtag = '';
-    let currentMountedEmbedUrl = __liveBootEl ? JSON.parse(__liveBootEl.dataset.embedUrl || '""') : '';
+    let currentMountedEmbedUrl = String(mallParseDataset(__liveBootEl, 'embedUrl', '') || '');
     let liveSseSource = null;
     let fallbackPollTimer = null;
 
     function updateCsrVideoStage(state) {
         const isLive = Boolean(state.is_live);
-        const embedUrl = isLive ? String(state.youtube_embed_url || '').trim() : '';
+        const rawEmbedUrl = isLive ? String(state.youtube_embed_url || '').trim() : '';
+        const embedUrl = /^https?:\/\//i.test(rawEmbedUrl) ? rawEmbedUrl : '';
         const iframeEl = document.getElementById('liveYoutubeEmbedFrame');
         const fallbackEl = document.getElementById('liveFallbackStage');
         const headlineEl = document.getElementById('liveFallbackHeadline');
@@ -949,9 +952,10 @@
         const dispProd = state.selected_product || currentDisplayedProduct;
         const fbImg = document.getElementById('liveFallbackProductImg');
         const fbEmoji = document.getElementById('liveFallbackEmoji');
+        const safeFbImg = dispProd ? window.mallSafeImageUrl(dispProd.image_url) : '';
         if (fbImg && fbEmoji) {
-            if (dispProd && dispProd.image_url) {
-                fbImg.src = dispProd.image_url;
+            if (safeFbImg) {
+                fbImg.src = safeFbImg;
                 fbImg.classList.remove('ax-is-hidden');
                 fbEmoji.classList.add('ax-is-hidden');
             } else {
@@ -961,13 +965,14 @@
         }
 
         if (ctasEl) {
+            const esc = window.mallEscapeHtml;
             if (!isLive) {
                 ctasEl.innerHTML = '';
             } else {
-                const entries = Object.entries(state.live_urls || {}).filter(([, info]) => info && info.active && info.live_url);
+                const entries = Object.entries(state.live_urls || {}).filter(([, info]) => info && info.active && info.live_url && window.mallSafeHref(info.live_url));
                 ctasEl.innerHTML = entries.map(([platKey, info]) => {
-                    const safeUrl = String(info.live_url).replace(/"/g, '&quot;');
-                    return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="ax-btn ax-btn-primary ax-btn-sm">${platKey} 라이브 시청 ↗</a>`;
+                    const safeUrl = esc(window.mallSafeHref(info.live_url));
+                    return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="ax-btn ax-btn-primary ax-btn-sm">${esc(platKey)} 라이브 시청 ↗</a>`;
                 }).join('');
             }
         }
@@ -976,9 +981,8 @@
     async function refreshCatalogCacheIfNeeded(newCatalogVersion) {
         if (!newCatalogVersion || Number(newCatalogVersion) === Number(lastCatalogVersion)) return;
         try {
-            const res = await fetch('/api/catalog', { headers: { 'Accept': 'application/json' } });
-            if (!res.ok) return;
-            const data = await res.json();
+            const { ok, data } = await mallFetchJson('/api/catalog', { headers: { 'Accept': 'application/json' } });
+            if (!ok) return;
             if (data.status === 'ok' && Array.isArray(data.products)) {
                 csrCatalogCache = data.products;
                 lastCatalogVersion = Number(data.catalog_version || newCatalogVersion);
@@ -1057,12 +1061,11 @@
         try {
             const headers = { 'Accept': 'application/json' };
             if (lastStateEtag) headers['If-None-Match'] = lastStateEtag;
-            const res = await fetch('/api/live/state-lite?reviews=1', { headers });
-            if (res.status === 304) return;
-            if (!res.ok) return;
-            const et = res.headers.get('ETag');
+            const { ok, status, headers: resHeaders, data: state } = await mallFetchJson('/api/live/state-lite?reviews=1', { headers });
+            if (status === 304) return;
+            if (!ok) return;
+            const et = resHeaders.get('ETag');
             if (et) lastStateEtag = et;
-            const state = await res.json();
             await applyLiveCommerceState(state);
         } catch (e) { }
     }
@@ -1105,10 +1108,11 @@
         if (urlEl && !urlEl.innerText) urlEl.innerText = window.location.href;
         const listEl = document.getElementById('platformLiveUrlList');
         if (!listEl || !isLive) return;
-        const entries = Object.entries(liveUrls || {}).filter(([, info]) => info && info.active && info.live_url);
+        const esc = window.mallEscapeHtml;
+        const entries = Object.entries(liveUrls || {}).filter(([, info]) => info && info.active && info.live_url && window.mallSafeHref(info.live_url));
         listEl.innerHTML = entries.map(([platKey, info]) => {
-            const safeUrl = String(info.live_url).replace(/"/g, '&quot;');
-            return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="ax-badge ax-badge-indigo" style="padding:5px 11px;"><span class="ax-live-dot" style="width:6px;height:6px;box-shadow:none;"></span><span>${platKey} 바로가기</span></a>`;
+            const safeUrl = esc(window.mallSafeHref(info.live_url));
+            return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" class="ax-badge ax-badge-indigo" style="padding:5px 11px;"><span class="ax-live-dot" style="width:6px;height:6px;box-shadow:none;"></span><span>${esc(platKey)} 바로가기</span></a>`;
         }).join('');
     }
 
@@ -1116,7 +1120,7 @@
         if (document.getElementById('liveMobileStickyBar')) {
             document.body.classList.add('has-mobile-sticky-bar');
         }
-        const initialReviews = __liveBootEl ? JSON.parse(__liveBootEl.dataset.initialReviews || '[]') : [];
+        const initialReviews = mallParseDataset(__liveBootEl, 'initialReviews', []);
         if (currentDisplayedProduct) {
             renderSelectedProductDetailInPlace(
                 currentDisplayedProduct,

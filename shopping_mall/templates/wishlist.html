@@ -29,8 +29,8 @@
      data-category-labels="{{ (category_labels or {}) | tojson | forceescape }}"></div>
 <script>
     const __wishBootEl = document.getElementById('mallWishlistBootstrap');
-    let wishlistProducts = __wishBootEl ? JSON.parse(__wishBootEl.dataset.products || '[]') : [];
-    const __WISH_CAT_LABELS__ = __wishBootEl ? JSON.parse(__wishBootEl.dataset.categoryLabels || '{}') : {};
+    let wishlistProducts = mallParseDataset(__wishBootEl, 'products', []);
+    const __WISH_CAT_LABELS__ = mallParseDataset(__wishBootEl, 'categoryLabels', {});
     const __WISH_MAP__ = {};
 
     function _rebuildWishlistMap() {
@@ -115,9 +115,7 @@
     function wishlistAddCart(num) {
         const prod = __WISH_MAP__[Number(num)];
         if (!prod) return;
-        const firstOpt = (Array.isArray(prod.options) && prod.options.length > 0)
-            ? prod.options.find(o => Number(o.stock) > 0) || prod.options[0]
-            : { color: '기본', size: 'FREE', stock: 1 };
+        const firstOpt = mallPickFirstAvailableOption(prod.options, 1);
         addItemToMallCart({
             num: prod.num,
             name: prod.name,
@@ -136,7 +134,7 @@
         const opts = (Array.isArray(prod.options) && prod.options.length > 0)
             ? prod.options
             : [{ color: '기본', size: 'FREE', stock: 10 }];
-        const firstOpt = opts.find(o => Number(o.stock) > 0) || opts[0];
+        const firstOpt = mallPickFirstAvailableOption(opts, 10);
         openInstantBuyModal({
             num: prod.num,
             name: prod.name,
@@ -162,9 +160,8 @@
             const url = window.__MALL_USER_LOGGED_IN__
                 ? '/api/wishlist'
                 : `/api/wishlist?nums=${encodeURIComponent(nums.join(','))}`;
-            const res = await fetch(url);
-            const data = await res.json();
-            if (res.ok && data.status === 'ok') {
+            const { ok, data } = await mallFetchJson(url);
+            if (ok && data.status === 'ok') {
                 wishlistProducts = Array.isArray(data.products) ? data.products : [];
                 renderWishlistPage();
             }

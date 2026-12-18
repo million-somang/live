@@ -1414,17 +1414,15 @@
         </div>
     </div>
 
+    <div id="hostPrompterBootstrap" hidden data-obs-base="{{ (obs_base_url or '') | forceescape }}"></div>
+    <script src="/static/js/studio_common.js"></script>
     <script>
-        window.__OBS_BASE_URL__ = window.__OBS_BASE_URL__ || {{ (obs_base_url or '') | tojson }};
+        (function () {
+            const boot = document.getElementById('hostPrompterBootstrap');
+            window.__OBS_BASE_URL__ = window.__OBS_BASE_URL__ || (boot && boot.dataset.obsBase) || '';
+        })();
         function obsUrl(path) {
-            const base = String(window.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
-            const cleanPath = String(path || '').startsWith('/') ? String(path || '') : ('/' + String(path || ''));
-            if (!base) return cleanPath;
-            if (cleanPath === base || cleanPath.startsWith(base + '/')) return cleanPath;
-            if (cleanPath.startsWith('/overlay/obs')) {
-                return base + '/overlay' + cleanPath.slice('/overlay/obs'.length);
-            }
-            return base + cleanPath;
+            return window.StudioCommon.obsUrl(path);
         }
         let broadcastStartMs = null;
         let isBroadcastLive = false;
@@ -2833,7 +2831,7 @@
                     <div class="lineup-item ${isPinned ? 'active-pin' : ''}" onclick="pinProductFromHost(${Number(item.num)})">
                         <div style="width:56px; height:56px; border-radius:9px; overflow:hidden; background:#1e293b; border:1px solid rgba(148,163,184,0.3); flex-shrink:0; display:flex; align-items:center; justify-content:center;">
                             ${imgUrl
-                                ? `<img src="${imgUrl}" alt="" style="width:100%; height:100%; object-fit:cover; display:block;" onerror="this.style.display='none'; this.parentElement.innerHTML='<span style=\\'font-size:1.4rem; opacity:0.6;\\'>🛍️</span>';" />`
+                                ? `<img src="${escapeHtml(imgUrl)}" alt="" style="width:100%; height:100%; object-fit:cover; display:block;" onerror="this.style.display='none'; this.parentElement.innerHTML='<span style=\\'font-size:1.4rem; opacity:0.6;\\'>🛍️</span>';" />`
                                 : `<span style="font-size:1.4rem; opacity:0.6;">🛍️</span>`
                             }
                         </div>
@@ -2939,7 +2937,7 @@
                         const orderBadge = m.order_count > 0 ? `<span style="color:#fbbf24; font-size:0.72rem;">🛒${m.order_count}</span>` : '';
                         const chatBadge = m.chat_count > 1 ? `<span style="color:#94a3b8; font-size:0.7rem;">(${m.chat_count})</span>` : '';
                         return `
-                            <button type="button" class="yt-member-chip ${isSelected ? 'active-user-filter' : ''}" onclick="filterHostChatByUser('${escapeHtml(cleanId)}')" title="${platIcon} ${escapeHtml(handleStr)} (${escapeHtml(m.time_str || '')}) 최근: ${escapeHtml(m.last_message || '')}">
+                            <button type="button" class="yt-member-chip ${isSelected ? 'active-user-filter' : ''}" data-user-id="${escapeHtml(cleanId)}" onclick="filterHostChatByUser(this.dataset.userId)" title="${platIcon} ${escapeHtml(handleStr)} (${escapeHtml(m.time_str || '')}) 최근: ${escapeHtml(m.last_message || '')}">
                                 <span class="${dotCls}"></span>
                                 <span>${platIcon} ${escapeHtml(handleStr)}</span>
                                 ${orderBadge}
@@ -3040,7 +3038,7 @@
                     ? `<span style="background:rgba(34,197,94,0.2); color:#4ade80; border:1px solid rgba(34,197,94,0.4); font-size:0.72rem; font-weight:800; padding:2px 8px; border-radius:999px;">🟢 실시간 접속</span>`
                     : `<span style="background:rgba(245,158,11,0.18); color:#fbbf24; border:1px solid rgba(245,158,11,0.35); font-size:0.72rem; font-weight:800; padding:2px 8px; border-radius:999px;">🟡 방송 참여</span>`;
                 return `
-                    <div onclick="filterHostChatByUser('${escapeHtml(cleanId)}'); toggleHostYoutubeMembersModal(false);" style="background:#1e293b; border:1px solid rgba(255,255,255,0.12); border-radius:12px; padding:10px 14px; display:flex; justify-content:space-between; align-items:center; gap:12px; cursor:pointer;">
+                    <div data-user-id="${escapeHtml(cleanId)}" onclick="filterHostChatByUser(this.dataset.userId); toggleHostYoutubeMembersModal(false);" style="background:#1e293b; border:1px solid rgba(255,255,255,0.12); border-radius:12px; padding:10px 14px; display:flex; justify-content:space-between; align-items:center; gap:12px; cursor:pointer;">
                         <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
                             <span style="background:rgba(255,255,255,0.1); color:#cbd5e1; font-size:0.76rem; font-weight:900; padding:2px 7px; border-radius:6px;">#${idx + 1}</span>
                             ${platBadge}
@@ -3184,24 +3182,11 @@
         }
 
         function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
+            return window.StudioCommon.escapeHtml(text);
         }
 
         function renderChatHtml(raw) {
-            if (!raw) return '';
-            const str = String(raw);
-            if (!/[<>]/.test(str)) {
-                return escapeHtml(str);
-            }
-            return str
-                .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-                .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-                .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-                .replace(/<embed\b[^>]*>/gi, '')
-                .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-                .replace(/javascript\s*:/gi, '');
+            return window.StudioCommon.renderChatHtml(raw);
         }
 
         // 초기 실시간 방송 모니터 즉시 가동 및 1.0초마다 실시간 동기화

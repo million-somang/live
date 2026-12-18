@@ -247,6 +247,8 @@ def provision_tenant_for_user(
         upload_reviews_dir = os.path.join(upload_root, "reviews")
         archive_dir = os.path.join(data_root, "archives")
         backup_dir = os.path.join(data_root, "backups")
+        audio_dir = os.path.join(data_root, "audio")
+        clips_dir = os.path.join(data_root, "clips")
 
         for d in (
             upload_products_dir,
@@ -254,6 +256,8 @@ def provision_tenant_for_user(
             upload_reviews_dir,
             archive_dir,
             backup_dir,
+            audio_dir,
+            clips_dir,
         ):
             os.makedirs(d, exist_ok=True)
 

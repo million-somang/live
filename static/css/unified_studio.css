@@ -2768,3 +2768,498 @@ details.advanced-accordion > .advanced-accordion-body {
         grid-template-columns: 1fr;
     }
 }
+
+/* ==========================================================================
+   10. R1~R5 호스트 방송 보조 기능 (Astryx Neutral & Indigo · 본문 내부 스크롤 금지)
+   ========================================================================== */
+
+.ax-assist-card {
+    background: var(--ax-surface-primary);
+    border: 1px solid var(--ax-border-subtle);
+    border-radius: var(--ax-radius-card);
+}
+
+.ax-pill-muted {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.69rem;
+    font-weight: 700;
+    background: var(--ax-surface-tertiary);
+    border: 1px solid var(--ax-border-subtle);
+    color: var(--ax-text-secondary);
+    white-space: nowrap;
+}
+
+.ax-pill-indigo {
+    background: var(--ax-accent-soft);
+    border: 1px solid var(--ax-accent-border);
+    color: var(--ax-accent-primary);
+}
+
+.ax-num {
+    font-variant-numeric: tabular-nums;
+}
+
+.ax-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 0.67rem;
+    font-weight: 800;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+.ax-badge-indigo {
+    background: var(--ax-accent-soft);
+    border: 1px solid var(--ax-accent-border);
+    color: var(--ax-accent-primary);
+}
+
+.ax-badge-neutral {
+    background: var(--ax-surface-tertiary);
+    border: 1px solid var(--ax-border-subtle);
+    color: var(--ax-text-secondary);
+}
+
+.ax-badge-success {
+    background: var(--ax-success-soft);
+    border: 1px solid var(--ax-success-border);
+    color: var(--ax-success);
+}
+
+.ax-sfx-btn {
+    font-size: 0.74rem;
+    font-weight: 800;
+}
+
+.ax-sfx-btn.is-playing {
+    background: var(--ax-accent-soft) !important;
+    border-color: var(--ax-accent-primary) !important;
+    color: var(--ax-accent-primary) !important;
+}
+
+/* R1: 방송 전 1분 자동 점검 (#preflightCheckCard) */
+.ax-pf-badge-ok,
+#pfOverallBadge.is-ready,
+#preflightSummaryBadge.is-ready {
+    background: var(--ax-success-soft);
+    border: 1px solid var(--ax-success-border);
+    color: var(--ax-success);
+}
+
+.ax-pf-badge-warn,
+#pfOverallBadge.is-warn,
+#preflightSummaryBadge.is-warn {
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    color: #b45309;
+}
+
+.pf-checklist-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.pf-check-row {
+    background: var(--ax-surface-secondary);
+    border: 1px solid var(--ax-border-subtle);
+    border-radius: var(--ax-radius-control);
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.pf-check-row.is-ok {
+    background: var(--ax-success-soft);
+    border-color: var(--ax-success-border);
+}
+
+.pf-check-row.is-fail {
+    background: #fffbeb;
+    border-color: #fcd34d;
+}
+
+.pf-row-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.pf-row-status {
+    flex-shrink: 0;
+    font-size: 0.82rem;
+}
+
+.pf-row-label {
+    flex: 1;
+    min-width: 0;
+    font-size: 0.76rem;
+    font-weight: 800;
+    color: var(--ax-text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.pf-row-action {
+    flex-shrink: 0;
+}
+
+.pf-row-detail {
+    font-size: 0.7rem;
+    line-height: 1.38;
+    color: #92400e;
+    word-break: keep-all;
+}
+
+.pf-warning-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 45vh;
+    overflow-y: auto;
+}
+
+.pf-warning-item {
+    background: #fffbeb;
+    border: 1px solid #fcd34d;
+    border-radius: 10px;
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+/* R2: 장면(Scene) 원클릭 프리셋 바 (#scenePresetBar) */
+.scene-preset-bar {
+    width: 100%;
+    background: var(--ax-surface-secondary);
+    border: 1px solid var(--ax-border-subtle);
+    border-radius: var(--ax-radius-control);
+    padding: 5px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.scene-preset-title {
+    font-size: 0.73rem;
+    font-weight: 900;
+    color: var(--ax-text-primary);
+    white-space: nowrap;
+}
+
+.scene-preset-btn-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    flex: 1;
+    min-width: 0;
+}
+
+.scene-preset-btn {
+    background: var(--ax-surface-primary);
+    border: 1.5px solid var(--ax-border-strong);
+    color: var(--ax-text-primary);
+    font-size: 0.72rem;
+    font-weight: 800;
+    padding: 4px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.scene-preset-btn:hover {
+    background: var(--ax-accent-soft);
+    border-color: var(--ax-accent-border);
+    color: var(--ax-accent-primary);
+}
+
+.scene-preset-btn.active {
+    background: var(--ax-accent-primary);
+    border-color: var(--ax-accent-primary);
+    color: #ffffff;
+    box-shadow: 0 1px 3px rgba(79, 70, 229, 0.25);
+}
+
+/* R3: 관제탑 빠른 오디오 바 (#studioAudioQuickBar) & 효과음/BGM 카드 */
+.studio-audio-quick-bar {
+    background: var(--ax-surface-primary);
+    border: 1px solid var(--ax-border-subtle);
+    border-radius: 10px;
+    padding: 5px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+}
+
+.audio-quick-left,
+.audio-quick-right {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.audio-quick-label {
+    font-size: 0.71rem;
+    font-weight: 900;
+    color: var(--ax-text-secondary);
+    white-space: nowrap;
+}
+
+.sfx-quick-pad-grid {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+
+.sfx-quick-btn {
+    background: var(--ax-surface-secondary);
+    border: 1px solid var(--ax-border-strong);
+    color: var(--ax-text-primary);
+    border-radius: 7px;
+    padding: 3px 8px;
+    font-size: 0.71rem;
+    font-weight: 800;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s, border-color 0.12s;
+}
+
+.sfx-quick-btn:hover,
+.sfx-quick-btn.is-playing {
+    background: var(--ax-accent-soft);
+    border-color: var(--ax-accent-primary);
+    color: var(--ax-accent-primary);
+}
+
+.sfx-pad-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 6px;
+}
+
+.sfx-pad-btn {
+    font-size: 0.75rem;
+    padding: 7px 8px;
+}
+
+.sfx-pad-btn.is-playing {
+    background: var(--ax-accent-soft);
+    border-color: var(--ax-accent-primary);
+    color: var(--ax-accent-primary);
+}
+
+.bgm-control-box {
+    background: var(--ax-surface-secondary);
+    border: 1px solid var(--ax-border-subtle);
+    border-radius: var(--ax-radius-control);
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.bgm-track-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.bgm-track-row .form-control {
+    flex: 1;
+    min-width: 0;
+}
+
+.bgm-slider-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ax-ducking-badge {
+    background: var(--ax-surface-tertiary);
+    border: 1px solid var(--ax-border-subtle);
+    color: var(--ax-text-secondary);
+}
+
+.ax-ducking-badge.is-ducked {
+    background: var(--ax-accent-soft);
+    border-color: var(--ax-accent-border);
+    color: var(--ax-accent-primary);
+}
+
+.ax-ducking-badge.is-off {
+    background: var(--ax-live-soft);
+    border-color: var(--ax-live-border);
+    color: #be123c;
+}
+
+.audio-upload-form-box {
+    background: var(--ax-surface-secondary);
+    border: 1px solid var(--ax-border-subtle);
+    border-radius: 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.audio-library-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 36vh;
+    overflow-y: auto;
+}
+
+.audio-lib-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--ax-surface-primary);
+    border: 1px solid var(--ax-border-subtle);
+    border-radius: 9px;
+    flex-wrap: wrap;
+}
+
+/* R4: 리허설 & 9:16 클립 카드/모달 */
+.yt-tel-pill-accent {
+    background: var(--ax-accent-soft) !important;
+    border-color: var(--ax-accent-border) !important;
+    color: var(--ax-accent-primary) !important;
+}
+
+.clip-control-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.clip-btn-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    flex-wrap: wrap;
+}
+
+.clip-btn-group .btn-action {
+    flex: 1;
+    min-width: 112px;
+    font-size: 0.76rem;
+}
+
+.rehearsal-video-stage {
+    background: #020617;
+    border-radius: 10px;
+    padding: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.clip-archive-grid {
+    display: grid;
+    grid-template-columns: 1.2fr 1fr;
+    gap: 12px;
+    min-height: 260px;
+}
+
+.clip-archive-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    max-height: 55vh;
+    overflow-y: auto;
+}
+
+.clip-archive-item {
+    background: var(--ax-surface-secondary);
+    border: 1px solid var(--ax-border-subtle);
+    border-radius: 10px;
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.clip-preview-pane {
+    background: #020617;
+    border-radius: 10px;
+    padding: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+/* R5: 스튜디오 관제탑 1줄 채팅 분위기 배너 (#studioChatTipBanner) */
+.studio-chat-tip-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    background: var(--ax-accent-soft);
+    border-bottom: 1px solid var(--ax-accent-border);
+    color: #312e81;
+    font-size: 0.77rem;
+    font-weight: 800;
+    flex-shrink: 0;
+}
+
+.studio-chat-tip-banner.is-urgent {
+    background: #fffbeb;
+    border-bottom-color: #fcd34d;
+    color: #92400e;
+}
+
+.studio-chat-tip-text {
+    font-weight: 900;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.studio-chat-tip-detail {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--ax-text-secondary);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+    .pf-checklist-grid,
+    .clip-archive-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .scene-preset-bar,
+    .studio-audio-quick-bar {
+        padding: 6px 8px;
+    }
+}

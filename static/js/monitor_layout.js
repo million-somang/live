@@ -6,6 +6,9 @@
     'use strict';
 
     function getObsBaseUrl() {
+        if (global.StudioCommon && typeof global.StudioCommon.getObsBaseUrl === 'function') {
+            return global.StudioCommon.getObsBaseUrl();
+        }
         if (typeof global.__OBS_BASE_URL__ === 'string' && global.__OBS_BASE_URL__) {
             return global.__OBS_BASE_URL__.replace(/\/+$/, '');
         }
@@ -85,6 +88,9 @@
     }
 
     function getCsrfToken() {
+        if (global.StudioCommon && typeof global.StudioCommon.getCsrfToken === 'function') {
+            return global.StudioCommon.getCsrfToken();
+        }
         if (typeof global.__LIVE_OS_CSRF_TOKEN__ === 'string' && global.__LIVE_OS_CSRF_TOKEN__) {
             return global.__LIVE_OS_CSRF_TOKEN__;
         }
@@ -549,7 +555,10 @@
     }
 
     function escapeHtml(str) {
-        return String(str || '')
+        if (global.StudioCommon && typeof global.StudioCommon.escapeHtml === 'function') {
+            return global.StudioCommon.escapeHtml(str);
+        }
+        return String(str == null ? '' : str)
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')

@@ -63,7 +63,7 @@
      data-next-url="{{ (next_url or '/') | tojson | forceescape }}"></div>
 <script>
     const __loginBootEl = document.getElementById('mallLoginBootstrap');
-    const __LOGIN_NEXT_URL__ = __loginBootEl ? JSON.parse(__loginBootEl.dataset.nextUrl || '"/"') : '/';
+    const __LOGIN_NEXT_URL__ = String(mallParseDataset(__loginBootEl, 'nextUrl', '/') || '/');
     function goGuestPurchaseNow() {
         const mallBase = window.__MALL_BASE_URL__ || '';
         const normNext = (mallBase && __LOGIN_NEXT_URL__.startsWith(mallBase + '/'))

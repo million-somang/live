@@ -19,6 +19,7 @@ import hashlib
 import shutil
 import sqlite3
 import threading
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 from typing import Optional
@@ -29,6 +30,7 @@ from flask.sessions import SecureCookieSessionInterface, session_json_serializer
 from itsdangerous import URLSafeTimedSerializer, BadSignature, SignatureExpired
 from flask_cors import CORS
 
+import mall_common
 import mall_cs_service
 import mall_database
 import mall_member_service
@@ -62,6 +64,7 @@ UPLOAD_PRODUCTS_DIR = os.path.abspath(
 )
 os.makedirs(UPLOAD_PRODUCTS_DIR, exist_ok=True)
 _MAX_PRODUCT_IMAGE_BYTES = 10 * 1024 * 1024
+_MAX_TRACKING_CSV_BYTES = 5 * 1024 * 1024
 
 
 def _get_upload_products_dir() -> str:
@@ -268,8 +271,8 @@ def _get_studio_secret_key() -> str:
                 saved = f.read().strip()
                 if len(saved) >= 24:
                     return saved
-    except Exception:
-        pass
+    except OSError as exc:
+        print(f"[ShoppingMall] 스튜디오 시크릿 키 파일 읽기 경고: {exc}")
     return ""
 
 
@@ -288,28 +291,6 @@ def _get_sso_signing_secret() -> str:
 def _query_approved_studio_admin(studio_uid: int) -> Optional[dict]:
     """Phase 1: 교차 DB(live_commerce.db) 직접 조회 차단."""
     return None
-
-
-def _resolve_studio_admin_from_cookie() -> Optional[dict]:
-    """Phase 1: studio_sid 쿠키 복호화 기반 자동 SSO 차단."""
-    return None
-
-
-def _establish_mall_sso_session(studio_admin: dict, auth_source: str, preserve_csrf: bool = False) -> Optional[dict]:
-    admin_user = mall_database.get_primary_mall_admin_user()
-    if not admin_user:
-        return None
-    display_name = str(studio_admin.get("display_name") or studio_admin.get("username") or "최고 관리자")
-    mall_security.rotate_session(session, preserve_keys=["_csrf_token"] if preserve_csrf else None)
-    session.permanent = True
-    session["mall_user_id"] = int(admin_user["id"])
-    session["mall_role"] = "ADMIN"
-    session["mall_auth_source"] = auth_source
-    session["studio_sso_user_id"] = int(studio_admin["id"])
-    session["studio_sso_display_name"] = display_name
-    user_view = dict(admin_user)
-    user_view["name"] = display_name
-    return user_view
 
 
 def _current_mall_session_scope() -> str:
@@ -332,7 +313,8 @@ def get_current_mall_user():
 
     uid = session.get("mall_user_id")
     if uid:
-        u = mall_database.get_mall_user_by_id(int(uid))
+        parsed_uid = mall_common.parse_strict_int(uid, min_val=1)
+        u = mall_database.get_mall_user_by_id(parsed_uid) if parsed_uid is not None else None
         if not u:
             mall_security.rotate_session(
                 session,
@@ -438,8 +420,8 @@ def _record_suspended_pg_refund_queue(slug: str, tenant_status: str, order: dict
             target=str(order.get("order_code") or ""),
             detail=f"tenant={slug} ({tenant_status}), pg_tid={ver.get('pg_tid', '')}",
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[ShoppingMall] 환불 대기열 몰 감사로그 기록 경고: {exc}")
 
 
 @app.before_request
@@ -566,6 +548,7 @@ def _mall_handle_404(err):
 
 _last_obs_poll_ts = 0.0
 _last_obs_catalog_poll_ts = 0.0
+_obs_poll_lock = threading.Lock()
 
 
 def _copy_or_download_product_image(image_url, image_b64=None):
@@ -592,8 +575,8 @@ def _copy_or_download_product_image(image_url, image_b64=None):
             with open(dest_path, "wb") as f:
                 f.write(raw)
             return f"/static/uploads/products/{filename}"
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[ShoppingMall] base64 상품 이미지 저장 경고({filename}): {exc}")
 
     if os.path.exists(dest_path) and os.path.getsize(dest_path) > 0:
         return f"/static/uploads/products/{filename}"
@@ -604,8 +587,8 @@ def _copy_or_download_product_image(image_url, image_b64=None):
         try:
             shutil.copy2(parent_upload_candidate, dest_path)
             return f"/static/uploads/products/{filename}"
-        except Exception:
-            pass
+        except OSError as exc:
+            print(f"[ShoppingMall] 상품 이미지 복사 경고({filename}): {exc}")
 
     if not _is_obs_pull_enabled():
         return f"/static/uploads/products/{filename}"
@@ -623,8 +606,10 @@ def _copy_or_download_product_image(image_url, image_b64=None):
                     with open(dest_path, "wb") as f:
                         f.write(data)
                     return f"/static/uploads/products/{filename}"
-        except Exception:
+        except (urllib.error.URLError, TimeoutError):
             pass
+        except Exception as exc:
+            print(f"[ShoppingMall] 상품 이미지 다운로드 경고({filename}): {exc}")
 
     return f"/static/uploads/products/{filename}"
 
@@ -659,20 +644,25 @@ def pull_sync_from_obs_server(force=False, force_catalog=False):
 
     global _last_obs_poll_ts, _last_obs_catalog_poll_ts
     now = time.time()
-    need_overlay_poll = force or (now - _last_obs_poll_ts) >= 0.8
-    need_catalog_poll = (
-        force
-        or len(mall_database.get_all_mall_products()) == 0
-        or (force_catalog and (now - _last_obs_catalog_poll_ts) >= 5.0)
-    )
-    if not need_overlay_poll and not need_catalog_poll:
-        return False
+    has_products = len(mall_database.get_all_mall_products()) > 0
+    with _obs_poll_lock:
+        need_overlay_poll = force or (now - _last_obs_poll_ts) >= 0.8
+        need_catalog_poll = (
+            force
+            or not has_products
+            or (force_catalog and (now - _last_obs_catalog_poll_ts) >= 5.0)
+        )
+        if not need_overlay_poll and not need_catalog_poll:
+            return False
+        if need_overlay_poll:
+            _last_obs_poll_ts = now
+        if need_catalog_poll:
+            _last_obs_catalog_poll_ts = now
 
     synced_any = False
 
     # 1. OBS 서버 HTTP API 조회 시도 (라이브 상태 / 핀 고정 상품)
     if need_overlay_poll:
-        _last_obs_poll_ts = now
         try:
             req_ov = urllib.request.Request(
                 f"{OBS_SERVER_URL}/api/overlay/data",
@@ -707,12 +697,13 @@ def pull_sync_from_obs_server(force=False, force_catalog=False):
                         "obs_server_url": OBS_SERVER_URL
                     })
                     synced_any = True
-        except Exception:
+        except (urllib.error.URLError, TimeoutError):
             pass
+        except Exception as exc:
+            print(f"[ShoppingMall] OBS 라이브 상태 폴링 경고: {exc}")
 
     # 2. 상품 전체 목록 동기화 (강제 요청, DB 공백, 또는 홈/상세 페이지 진입 시 5초 throttle 갱신)
     if need_catalog_poll:
-        _last_obs_catalog_poll_ts = now
         try:
             req_pr = urllib.request.Request(
                 f"{OBS_SERVER_URL}/api/products",
@@ -720,6 +711,8 @@ def pull_sync_from_obs_server(force=False, force_catalog=False):
             )
             with urllib.request.urlopen(req_pr, timeout=1.8) as resp:
                 pr_data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                if not isinstance(pr_data, dict):
+                    pr_data = {}
                 prods = pr_data.get("products") or pr_data.get("items") or []
                 for p in prods:
                     if isinstance(p, dict):
@@ -727,8 +720,10 @@ def pull_sync_from_obs_server(force=False, force_catalog=False):
                         _sync_product_detail_images(p)
                 mall_database.bulk_sync_products_from_obs(prods, delete_missing=True)
                 synced_any = True
-        except Exception:
+        except (urllib.error.URLError, TimeoutError):
             pass
+        except Exception as exc:
+            print(f"[ShoppingMall] OBS 카탈로그 폴링 경고: {exc}")
 
     return synced_any
 
@@ -762,11 +757,10 @@ _PUBLIC_INTERNAL_PRODUCT_KEYS = ("cost_price", "supplier_id", "supplier_name", "
 _STORE_SENSITIVE_PRODUCT_KEYS = ("live_price", "live_discount_rate", *_PUBLIC_INTERNAL_PRODUCT_KEYS)
 
 
-def _sanitize_store_product_for_view(product: Optional[dict]) -> Optional[dict]:
-    """일반 스토어 뷰/템플릿 전달용 상품 dict에서 라이브 특가·매입원가·매입업체·OBS 내부 ID를 제거합니다."""
+def _sanitize_product_dict(product: Optional[dict], strip_keys: tuple[str, ...]) -> Optional[dict]:
     if not isinstance(product, dict):
         return product
-    sanitized = {k: v for k, v in product.items() if k not in _STORE_SENSITIVE_PRODUCT_KEYS}
+    sanitized = {k: v for k, v in product.items() if k not in strip_keys}
     if isinstance(sanitized.get("options"), list):
         sanitized["options"] = [
             dict(opt) if isinstance(opt, dict) else opt
@@ -774,42 +768,19 @@ def _sanitize_store_product_for_view(product: Optional[dict]) -> Optional[dict]:
         ]
     sanitized["detail_content_html"] = mall_security.sanitize_detail_html(sanitized.get("detail_content") or "")
     return sanitized
+
+
+def _sanitize_store_product_for_view(product: Optional[dict]) -> Optional[dict]:
+    """일반 스토어 뷰/템플릿 전달용 상품 dict에서 라이브 특가·매입원가·매입업체·OBS 내부 ID를 제거합니다."""
+    return _sanitize_product_dict(product, _STORE_SENSITIVE_PRODUCT_KEYS)
 
 
 def _sanitize_public_product_detail(product: Optional[dict]) -> Optional[dict]:
     """공개 상품 상세 API 전달용 dict에서 매입원가·매입업체·OBS 내부 ID를 제거합니다 (/live 프리뷰용 live_price 유지)."""
-    if not isinstance(product, dict):
-        return product
-    sanitized = {k: v for k, v in product.items() if k not in _PUBLIC_INTERNAL_PRODUCT_KEYS}
-    if isinstance(sanitized.get("options"), list):
-        sanitized["options"] = [
-            dict(opt) if isinstance(opt, dict) else opt
-            for opt in sanitized["options"]
-        ]
-    sanitized["detail_content_html"] = mall_security.sanitize_detail_html(sanitized.get("detail_content") or "")
-    return sanitized
+    return _sanitize_product_dict(product, _PUBLIC_INTERNAL_PRODUCT_KEYS)
 
 
-def _read_json_dict(allow_form: bool = False) -> tuple[Optional[dict], Optional[tuple]]:
-    """요청 JSON 본문이 dict인지 엄격히 검증하고 비-객체 JSON(['bad'] 등)은 HTTP 400으로 거부합니다."""
-    if request.is_json:
-        raw = request.get_json(silent=True)
-        if raw is None:
-            raw_bytes = request.get_data() or b""
-            if raw_bytes.strip():
-                return None, (jsonify({"status": "error", "ok": False, "message": "유효한 JSON 객체 형식이 아닙니다."}), 400)
-            return {}, None
-        if not isinstance(raw, dict):
-            return None, (jsonify({"status": "error", "ok": False, "message": "요청 본문은 JSON 객체(dict)여야 합니다."}), 400)
-        return raw, None
-    if allow_form:
-        return request.form.to_dict(), None
-    raw = request.get_json(silent=True)
-    if raw is None:
-        return {}, None
-    if not isinstance(raw, dict):
-        return None, (jsonify({"status": "error", "ok": False, "message": "요청 본문은 JSON 객체(dict)여야 합니다."}), 400)
-    return raw, None
+_read_json_dict = mall_common.read_json_dict
 
 
 @app.route("/", methods=["GET"])
@@ -1393,7 +1364,7 @@ def api_mall_catalog():
 def api_mall_search_suggest():
     """헤더 검색창 실시간 추천 드롭다운용 경량 상품 검색 API"""
     q = (request.args.get("q") or "").strip()
-    limit = mall_database._parse_clamped_query_int(request.args.get("limit"), 6, 1, 8)
+    limit = mall_common.parse_clamped_query_int(request.args.get("limit"), 6, 1, 8)
     if not q:
         return jsonify({"status": "ok", "query": "", "items": [], "total": 0}), 200
 
@@ -1690,7 +1661,7 @@ def api_sync_pending_orders():
     after_id = mall_database.parse_strict_int64(request.args.get("after_id", 0), min_val=0)
     if after_id is None:
         after_id = 0
-    limit = mall_database._parse_clamped_query_int(request.args.get("limit"), 100, 1, 200)
+    limit = mall_common.parse_clamped_query_int(request.args.get("limit"), 100, 1, 200)
     orders = mall_database.get_mall_orders_after(after_id=after_id, limit=limit)
     latest_id = orders[-1]["id"] if orders else after_id
     return jsonify({
@@ -2135,7 +2106,7 @@ def _restore_obs_stock_for_items(restored_items: list) -> int:
 
 @app.route("/api/admin/orders", methods=["GET"])
 def api_mall_admin_orders_list():
-    limit = mall_database._parse_clamped_query_int(request.args.get("limit"), 100, 1, 500)
+    limit = mall_common.parse_clamped_query_int(request.args.get("limit"), 100, 1, 500)
     return jsonify({"status": "ok", "orders": mall_database.get_mall_orders(limit=limit)}), 200
 
 
@@ -2262,7 +2233,9 @@ def api_mall_admin_orders_import_tracking():
 
     if "file" in request.files or "csv" in request.files:
         file_obj = request.files.get("file") or request.files.get("csv")
-        raw_bytes = file_obj.read() if file_obj else b""
+        raw_bytes = file_obj.read(_MAX_TRACKING_CSV_BYTES + 1) if file_obj else b""
+        if len(raw_bytes) > _MAX_TRACKING_CSV_BYTES:
+            return jsonify({"status": "error", "message": "송장 CSV 파일은 5MB 이하만 업로드할 수 있습니다."}), 413
         raw_mark = (request.form.get("mark_shipped") or "").strip().lower()
         if raw_mark in ("0", "false", "no"):
             default_mark_shipped = False
@@ -2275,10 +2248,12 @@ def api_mall_admin_orders_import_tracking():
         if not isinstance(data, dict):
             return jsonify({"status": "error", "message": "CSV 파일 또는 JSON 데이터를 전달해 주세요."}), 400
         if "mark_shipped" in data:
-            default_mark_shipped = bool(data.get("mark_shipped"))
+            default_mark_shipped = mall_common.parse_bool_flag(data.get("mark_shipped"), default=True)
         if isinstance(data.get("rows"), list):
             rows = data["rows"]
         elif isinstance(data.get("csv_text"), str):
+            if len(data["csv_text"].encode("utf-8", errors="ignore")) > _MAX_TRACKING_CSV_BYTES:
+                return jsonify({"status": "error", "message": "송장 CSV 데이터는 5MB 이하만 업로드할 수 있습니다."}), 413
             parsed = mall_shipping.parse_tracking_import_csv(data["csv_text"])
             if not parsed.get("ok"):
                 return jsonify({"status": "error", "message": parsed.get("message") or "CSV 파싱 실패"}), 400
@@ -2430,7 +2405,7 @@ def api_mall_admin_notifications_logs():
     channel = str(request.args.get("channel") or "")
     status = str(request.args.get("status") or "")
     query = str(request.args.get("q") or "")
-    limit = mall_database._parse_clamped_query_int(request.args.get("limit"), 200, 1, 500)
+    limit = mall_common.parse_clamped_query_int(request.args.get("limit"), 200, 1, 500)
     logs = mall_notifications.list_notification_logs(
         event_type=event_type,
         channel=channel,
@@ -2595,39 +2570,12 @@ def api_mall_admin_categories_delete():
 
 
 def _validate_product_image_bytes(raw_bytes: bytes, ext: str) -> tuple[bool, str]:
-    if not raw_bytes:
-        return False, "빈 이미지 파일은 업로드할 수 없습니다."
-    if len(raw_bytes) > _MAX_PRODUCT_IMAGE_BYTES:
-        return False, "상품 이미지는 10MB 이하만 업로드할 수 있습니다."
-
-    e = ext.lower()
-    magic_ok = False
-    if e == "png":
-        magic_ok = raw_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-    elif e in ("jpg", "jpeg", "jfif"):
-        magic_ok = raw_bytes.startswith(b"\xff\xd8\xff")
-    elif e == "gif":
-        magic_ok = raw_bytes.startswith(b"GIF87a") or raw_bytes.startswith(b"GIF89a")
-    elif e == "webp":
-        magic_ok = len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP"
-
-    if not magic_ok:
-        return False, "이미지 파일의 실제 헤더가 확장자와 일치하지 않습니다."
-
-    try:
-        from PIL import Image
-        expected_fmt = "JPEG" if e in ("jpg", "jpeg", "jfif") else e.upper()
-        with Image.open(io.BytesIO(raw_bytes)) as im:
-            detected_fmt = str(im.format or "").upper()
-            im.verify()
-        if detected_fmt != expected_fmt:
-            return False, "이미지 포맷 검증에 실패했습니다."
-    except ImportError:
-        pass
-    except Exception:
-        return False, "손상되었거나 유효하지 않은 이미지 파일입니다."
-
-    return True, ""
+    return mall_common.validate_uploaded_image_bytes(
+        raw_bytes,
+        ext,
+        _MAX_PRODUCT_IMAGE_BYTES,
+        label="상품 이미지",
+    )
 
 
 @app.route("/api/admin/upload/image", methods=["POST"])
@@ -2778,23 +2726,13 @@ def api_mall_admin_policy_defaults():
 
 
 def _parse_store_non_negative_int(raw_val, max_val: int) -> Optional[int]:
-    if isinstance(raw_val, bool):
-        return None
-    if isinstance(raw_val, int):
-        return raw_val if 0 <= raw_val <= max_val else None
-    if isinstance(raw_val, float):
-        if raw_val != raw_val or raw_val < 0 or raw_val > max_val or not raw_val.is_integer():
-            return None
-        return int(raw_val)
-    if not isinstance(raw_val, str):
-        return None
-    cleaned = raw_val.replace(",", "").strip()
-    if not cleaned or not re.fullmatch(r"[0-9]+", cleaned):
-        return None
-    if len(cleaned.lstrip("0") or "0") > 19:
-        return None
-    parsed = int(cleaned)
-    return parsed if 0 <= parsed <= max_val else None
+    return mall_common.parse_strict_int(
+        raw_val,
+        min_val=0,
+        max_val=max_val,
+        allow_commas=True,
+        allow_integral_float=True,
+    )
 
 
 @app.route("/api/admin/store-info", methods=["GET", "POST"])

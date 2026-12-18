@@ -172,16 +172,11 @@
     let __coPromoState = { coupon_code: '', coupon_discount: 0, points_used: 0 };
 
     function _getCheckoutTargetItems() {
-        try {
-            const rawSel = sessionStorage.getItem(MALL_CHECKOUT_ITEMS_KEY);
-            if (rawSel) {
-                const parsed = JSON.parse(rawSel);
-                if (Array.isArray(parsed) && parsed.length > 0) {
-                    __coUsingSelection = true;
-                    return parsed;
-                }
-            }
-        } catch (e) {}
+        const parsed = mallReadStorageJson('session', MALL_CHECKOUT_ITEMS_KEY, null);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+            __coUsingSelection = true;
+            return parsed;
+        }
         __coUsingSelection = false;
         return getMallCart();
     }
@@ -257,7 +252,7 @@
             const curPts = window.__MALL_USER_LOGGED_IN__
                 ? Math.max(0, Math.floor(Number(ptsInp ? ptsInp.value : __coPromoState.points_used) || 0))
                 : 0;
-            const res = await fetch('/api/cart/revalidate', {
+            const { ok, data } = await mallFetchJson('/api/cart/revalidate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -267,8 +262,7 @@
                     points_used: curPts
                 })
             });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'ok' || !Array.isArray(data.items)) {
+            if (!ok || data.status !== 'ok' || !Array.isArray(data.items)) {
                 return null;
             }
             const fullCart = getMallCart();
@@ -301,9 +295,7 @@
                 saveMallCart(fullCart, { preserveCheckoutSelection: true });
             }
             if (__coUsingSelection) {
-                try {
-                    sessionStorage.setItem(MALL_CHECKOUT_ITEMS_KEY, JSON.stringify(__coTargetItems));
-                } catch (e) {}
+                mallWriteStorageJson('session', MALL_CHECKOUT_ITEMS_KEY, __coTargetItems);
             }
             if (sentCouponCode) {
                 const couponInp = document.getElementById('coCouponCode');
@@ -424,9 +416,8 @@
         const sel = document.getElementById('coCouponSelect');
         if (!bar || !sel) return;
         try {
-            const res = await fetch('/api/mypage/coupons');
-            const data = await res.json();
-            if (!res.ok || data.status !== 'ok' || !Array.isArray(data.coupons)) {
+            const { ok, data } = await mallFetchJson('/api/mypage/coupons');
+            if (!ok || data.status !== 'ok' || !Array.isArray(data.coupons)) {
                 bar.classList.add('ax-is-hidden');
                 return;
             }
@@ -465,13 +456,12 @@
             return;
         }
         try {
-            const res = await fetch('/api/coupons/validate', {
+            const { ok, data } = await mallFetchJson('/api/coupons/validate', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ code, subtotal: __coSubtotal, source_page: 'STORE' })
             });
-            const data = await res.json();
-            if (!res.ok || !data.valid) {
+            if (!ok || !data.valid) {
                 __coPromoState.coupon_code = '';
                 __coPromoState.coupon_discount = 0;
                 if (clearBtn) clearBtn.classList.add('ax-is-hidden');
@@ -507,12 +497,13 @@
         }
         _renderCheckoutItemsSummary(__coTargetItems);
 
-        try {
-            if (window.__MALL_USER_LOGGED_IN__) {
-                loadCheckoutAddressBook();
-                loadCheckoutCoupons();
-            } else {
-                const savedBuyer = JSON.parse(localStorage.getItem(window.tenantStorageKey ? window.tenantStorageKey('mall_last_buyer_v1') : 'mall_last_buyer_v1') || '{}');
+        if (window.__MALL_USER_LOGGED_IN__) {
+            loadCheckoutAddressBook();
+            loadCheckoutCoupons();
+        } else {
+            const buyerKey = window.tenantStorageKey ? window.tenantStorageKey('mall_last_buyer_v1') : 'mall_last_buyer_v1';
+            const savedBuyer = mallReadStorageJson('local', buyerKey, {});
+            if (savedBuyer && typeof savedBuyer === 'object') {
                 if (savedBuyer.name && !document.getElementById('coBuyerName').value) document.getElementById('coBuyerName').value = savedBuyer.name;
                 if (savedBuyer.phone && !document.getElementById('coBuyerPhone').value) document.getElementById('coBuyerPhone').value = savedBuyer.phone;
                 const zipEl = document.getElementById('coZipcode');
@@ -520,7 +511,7 @@
                 if (savedBuyer.address && !document.getElementById('coAddress').value) document.getElementById('coAddress').value = savedBuyer.address;
                 if (savedBuyer.address_detail && !document.getElementById('coAddressDetail').value) document.getElementById('coAddressDetail').value = savedBuyer.address_detail;
             }
-        } catch (e) {}
+        }
 
         revalidateCheckoutItems();
     }
@@ -530,9 +521,8 @@
         const sel = document.getElementById('coAddressBookSelect');
         if (!bar || !sel) return;
         try {
-            const res = await fetch('/api/mypage/addresses');
-            const data = await res.json();
-            if (!res.ok || data.status !== 'ok' || !Array.isArray(data.addresses) || data.addresses.length === 0) {
+            const { ok, data } = await mallFetchJson('/api/mypage/addresses');
+            if (!ok || data.status !== 'ok' || !Array.isArray(data.addresses) || data.addresses.length === 0) {
                 bar.classList.add('ax-is-hidden');
                 return;
             }
@@ -593,11 +583,9 @@
             return;
         }
 
-        try {
-            localStorage.setItem(window.tenantStorageKey ? window.tenantStorageKey('mall_last_buyer_v1') : 'mall_last_buyer_v1', JSON.stringify({
-                name: buyer_name, phone: buyer_phone, zipcode: zipcode, address: address, address_detail: address_detail
-            }));
-        } catch (err) {}
+        mallWriteStorageJson('local', window.tenantStorageKey ? window.tenantStorageKey('mall_last_buyer_v1') : 'mall_last_buyer_v1', {
+            name: buyer_name, phone: buyer_phone, zipcode: zipcode, address: address, address_detail: address_detail
+        });
 
         const expected_items = __coTargetItems.map(it => ({
             num: Number(it.num),
@@ -611,7 +599,7 @@
         try {
             btn.disabled = true;
             btn.innerText = '주문 처리 중...';
-            const res = await fetch('/api/orders/create', {
+            const { ok, status, data } = await mallFetchJson('/api/orders/create', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -634,25 +622,22 @@
                     expected_total
                 })
             });
-            const data = await res.json();
-            if (!res.ok || data.status !== 'ok') {
-                if (res.status === 409 || data.code === 'PRICE_CHANGED' || data.code === 'OUT_OF_STOCK' || data.code === 'INSUFFICIENT_STOCK') {
+            if (!ok || data.status !== 'ok') {
+                if (status === 409 || data.code === 'PRICE_CHANGED' || data.code === 'OUT_OF_STOCK' || data.code === 'INSUFFICIENT_STOCK') {
                     await revalidateCheckoutItems();
                 }
-                alert(data.message || '주문 처리에 실패했습니다.');
+                alert((data && data.message) || '주문 처리에 실패했습니다.');
                 return;
             }
             _removeOrderedItemsFromCart(__coTargetItems);
-            try { sessionStorage.removeItem(MALL_CHECKOUT_ITEMS_KEY); } catch (e) {}
-            try {
-                if (!window.__MALL_USER_LOGGED_IN__) {
-                    sessionStorage.setItem(window.tenantStorageKey ? window.tenantStorageKey('mall_last_guest_lookup_v1') : 'mall_last_guest_lookup_v1', JSON.stringify({
-                        order_code: data.order.order_code,
-                        buyer_phone: buyer_phone,
-                        guest_password: guest_password
-                    }));
-                }
-            } catch (e) {}
+            mallRemoveStorageItem('session', MALL_CHECKOUT_ITEMS_KEY);
+            if (!window.__MALL_USER_LOGGED_IN__) {
+                mallWriteStorageJson('session', window.tenantStorageKey ? window.tenantStorageKey('mall_last_guest_lookup_v1') : 'mall_last_guest_lookup_v1', {
+                    order_code: data.order.order_code,
+                    buyer_phone: buyer_phone,
+                    guest_password: guest_password
+                });
+            }
             window.location.href = window.__mallUrl(data.redirect_url || ('/order-complete/' + encodeURIComponent(data.order.order_code)));
         } catch (err) {
             alert('오류: ' + err.message);

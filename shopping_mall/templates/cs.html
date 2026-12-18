@@ -185,7 +185,7 @@
 <script>
     document.addEventListener('DOMContentLoaded', () => {
         const bootEl = document.getElementById('mallCsBootstrap');
-        let csInquiries = bootEl ? JSON.parse(bootEl.dataset.inquiries || '[]') : [];
+        let csInquiries = mallParseDataset(bootEl, 'inquiries', []);
 
         document.querySelectorAll('.js-cs-nav-btn').forEach((btn) => {
             btn.addEventListener('click', () => {
@@ -258,13 +258,12 @@
                 }
                 if (btn) btn.disabled = true;
                 try {
-                    const res = await fetch('/api/inquiries/create', {
+                    const { ok, data } = await mallFetchJson('/api/inquiries/create', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ category, order_code, title, content })
                     });
-                    const data = await res.json();
-                    if (!res.ok || data.status !== 'ok') {
+                    if (!ok || data.status !== 'ok') {
                         alert((data && data.message) || '1:1 문의 등록에 실패했습니다.');
                         return;
                     }

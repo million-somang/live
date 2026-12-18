@@ -20,14 +20,15 @@ from datetime import datetime
 from threading import RLock, Condition
 from typing import Any, Optional
 
+import mall_common
 import mall_security
 import mall_shipping
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MALL_DB_PATH = os.getenv("MALL_DB_PATH", os.path.join(BASE_DIR, "shopping_mall.db"))
 HEARTBEAT_TIMEOUT_SEC = float(os.getenv("MALL_HEARTBEAT_TIMEOUT_SEC", "35"))
-SQLITE_INT64_MIN = -9223372036854775808
-SQLITE_INT64_MAX = 9223372036854775807
+SQLITE_INT64_MIN = mall_common.SQLITE_INT64_MIN
+SQLITE_INT64_MAX = mall_common.SQLITE_INT64_MAX
 mall_db_lock = RLock()
 _mall_db_path_ctx: ContextVar[Optional[str]] = ContextVar("mall_db_path", default=None)
 _mall_tenant_slug_ctx: ContextVar[Optional[str]] = ContextVar("mall_tenant_slug", default=None)
@@ -82,32 +83,7 @@ def tenant_mall_db_context(db_path: Optional[str], tenant_slug: Optional[str] = 
         reset_mall_db_path_context(tok)
 
 
-def parse_strict_int64(
-    val: Any,
-    min_val: Optional[int] = None,
-    max_val: Optional[int] = None,
-) -> Optional[int]:
-    """bool/float/문자열 쓰레기값 및 SQLite int64 범위 초과 정수를 거부합니다."""
-    if val is None or isinstance(val, bool) or isinstance(val, float):
-        return None
-    if isinstance(val, int):
-        num = val
-    else:
-        s = str(val).strip()
-        if not s or not re.fullmatch(r"-?[0-9]+", s):
-            return None
-        is_neg = s.startswith("-")
-        digits = (s[1:] if is_neg else s).lstrip("0") or "0"
-        if len(digits) > 19:
-            return None
-        num = -int(digits) if is_neg else int(digits)
-    if num < SQLITE_INT64_MIN or num > SQLITE_INT64_MAX:
-        return None
-    if min_val is not None and num < min_val:
-        return None
-    if max_val is not None and num > max_val:
-        return None
-    return num
+parse_strict_int64 = mall_common.parse_strict_int64
 
 def _safe_live_float(val: Any, default: float = 0.0, min_val: float = 0.0) -> float:
     """mall_live_state 실수 필드 파싱 시 예외나 비유한값(NaN/Inf)으로 인한 500을 방지합니다."""
@@ -273,7 +249,7 @@ def bump_state_version(bump_catalog=False):
             if row and row["value"] is not None:
                 try:
                     cur_v = _safe_live_int(json.loads(row["value"]), default=0, min_val=0)
-                except Exception:
+                except (ValueError, TypeError):
                     cur_v = 0
             next_v = cur_v + 1
             cur.execute("""
@@ -289,7 +265,7 @@ def bump_state_version(bump_catalog=False):
                 if crow and crow["value"] is not None:
                     try:
                         cur_cv = _safe_live_int(json.loads(crow["value"]), default=0, min_val=0)
-                    except Exception:
+                    except (ValueError, TypeError):
                         cur_cv = 0
                 next_cv = cur_cv + 1
                 cur.execute("""
@@ -550,8 +526,9 @@ def init_mall_db(db_path: Optional[str] = None, create_default_admin: bool = Tru
             ]:
                 try:
                     cur.execute(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_def}")
-                except Exception:
-                    pass
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column name" not in str(exc).lower():
+                        print(f"[ShoppingMall] DB 마이그레이션 경고({tbl}.{col_name}): {exc}")
 
             cur.execute("CREATE INDEX IF NOT EXISTS idx_mall_products_num ON mall_products (num)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_mall_orders_code ON mall_orders (order_code)")
@@ -840,8 +817,8 @@ def init_mall_db(db_path: Optional[str] = None, create_default_admin: bool = Tru
     if db_path is None and create_default_admin:
         try:
             ensure_default_mall_admin()
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[ShoppingMall] 기본 관리자 초기화 경고: {exc}")
 
 
 def _snapshot_product_option_stocks(cur, product_id: int) -> tuple[dict[tuple[str, str], int], int]:
@@ -919,12 +896,67 @@ def _collect_restock_notifications_tx(
     return to_dispatch
 
 
+def restore_order_items_stock_tx(
+    cur,
+    order_id: int,
+    now_str: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """주문 품목 재고를 원자적으로 복구하고 재입고 알림 대기열 이벤트를 수집합니다."""
+    restored_items: list[dict[str, Any]] = []
+    restock_events: list[dict[str, Any]] = []
+    affected_products: dict[int, tuple[int, str, dict[tuple[str, str], int], int]] = {}
+    cur.execute(
+        "SELECT product_num, color, size, quantity FROM mall_order_items WHERE order_id = ? ORDER BY id ASC",
+        (int(order_id),),
+    )
+    for it in cur.fetchall():
+        p_num = int(it["product_num"])
+        color = str(it["color"] or "-")
+        size = str(it["size"] or "-")
+        qty = max(0, int(it["quantity"] or 0))
+        if qty <= 0:
+            continue
+        cur.execute("SELECT id, name FROM mall_products WHERE num = ? LIMIT 1", (p_num,))
+        p_row = cur.fetchone()
+        if p_row:
+            mall_pid = int(p_row["id"])
+            if mall_pid not in affected_products:
+                ps, pt = _snapshot_product_option_stocks(cur, mall_pid)
+                affected_products[mall_pid] = (p_num, str(p_row["name"] or ""), ps, pt)
+            cur.execute(
+                "UPDATE mall_product_options SET stock = stock + ? WHERE product_id = ? AND color = ? AND size = ?",
+                (qty, mall_pid, color, size),
+            )
+            if cur.rowcount == 0:
+                cur.execute(
+                    "SELECT id FROM mall_product_options WHERE product_id = ? ORDER BY id ASC LIMIT 1",
+                    (mall_pid,),
+                )
+                fallback_opt = cur.fetchone()
+                if fallback_opt:
+                    cur.execute(
+                        "UPDATE mall_product_options SET stock = stock + ? WHERE id = ?",
+                        (qty, int(fallback_opt["id"])),
+                    )
+        restored_items.append({
+            "product_num": p_num,
+            "color": color,
+            "size": size,
+            "quantity": qty,
+        })
+    for mall_pid, (p_num, p_name, ps, pt) in affected_products.items():
+        restock_events.extend(
+            _collect_restock_notifications_tx(cur, mall_pid, p_num, p_name, ps, pt, now_str)
+        )
+    return restored_items, restock_events
+
+
 def _dispatch_restock_notifications(events: list[dict[str, Any]]) -> None:
     if not events:
         return
     try:
         import mall_notifications
-    except Exception:
+    except ImportError:
         return
     for ev in events:
         try:
@@ -970,7 +1002,7 @@ def _parse_detail_images(raw):
                 parsed = json.loads(s)
                 if isinstance(parsed, list):
                     items = parsed
-            except Exception:
+            except (ValueError, TypeError):
                 items = [line.strip() for line in s.splitlines() if line.strip()]
     cleaned = []
     for u in items:
@@ -991,7 +1023,7 @@ def _get_supplier_name_map(conn) -> dict[int, str]:
     try:
         rows = conn.execute("SELECT id, name FROM mall_suppliers").fetchall()
         return {int(r["id"]): str(r["name"] or "") for r in rows if r["id"] is not None}
-    except Exception:
+    except sqlite3.Error:
         return {}
 
 
@@ -1027,7 +1059,7 @@ def _format_product_row(prow, opt_rows, supplier_map: dict[int, str] | None = No
     raw_sup_id = prow["supplier_id"] if "supplier_id" in keys else None
     try:
         sup_id = int(raw_sup_id) if raw_sup_id is not None and int(raw_sup_id) > 0 else None
-    except Exception:
+    except (ValueError, TypeError):
         sup_id = None
     sup_name = (supplier_map or {}).get(sup_id, "") if sup_id else ""
     discount_rate = round((cons_p - sell_p) / cons_p * 100) if cons_p > sell_p and cons_p > 0 else 0
@@ -2407,44 +2439,16 @@ def _parse_optional_price_bound(raw_val: Any) -> Optional[int]:
 
 def _parse_int64_safe(raw_val: Any, allow_commas: bool = False) -> Optional[int]:
     """선행 0이 4300자 이상인 문자열을 안전하게 파싱하면서 유효 자릿수 19자리 초과 및 int64 범위 초과는 차단합니다."""
-    if raw_val is None or isinstance(raw_val, bool):
-        return None
-    if isinstance(raw_val, int):
-        return raw_val if SQLITE_INT64_MIN <= raw_val <= SQLITE_INT64_MAX else None
-    if isinstance(raw_val, float):
-        if not math.isfinite(raw_val) or not raw_val.is_integer():
-            return None
-        iv = int(raw_val)
-        return iv if SQLITE_INT64_MIN <= iv <= SQLITE_INT64_MAX else None
-    s = str(raw_val).strip()
-    if allow_commas:
-        s = s.replace(",", "")
-    if not s or not re.fullmatch(r"-?[0-9]+", s):
-        return None
-    is_neg = s.startswith("-")
-    digits = (s[1:] if is_neg else s).lstrip("0") or "0"
-    if len(digits) > 19:
-        return None
-    val = -int(digits) if is_neg else int(digits)
-    if val < SQLITE_INT64_MIN or val > SQLITE_INT64_MAX:
-        return None
-    return val
+    return mall_common.parse_strict_int(
+        raw_val,
+        min_val=SQLITE_INT64_MIN,
+        max_val=SQLITE_INT64_MAX,
+        allow_commas=allow_commas,
+        allow_integral_float=True,
+    )
 
 
-def _parse_clamped_query_int(raw_val: Any, default_val: int, min_val: int, max_val: int) -> int:
-    if raw_val is None or isinstance(raw_val, bool):
-        return default_val
-    s = str(raw_val).strip()
-    if not s or not re.fullmatch(r"-?[0-9]+", s):
-        return default_val
-    is_neg = s.startswith("-")
-    digits = (s[1:] if is_neg else s).lstrip("0") or "0"
-    if len(digits) > 19:
-        return min_val if is_neg else max_val
-    val = -int(digits) if is_neg else int(digits)
-    if val <= 0:
-        return default_val
-    return max(min_val, min(val, max_val))
+_parse_clamped_query_int = mall_common.parse_clamped_query_int
 
 
 def query_mall_products_paginated(
@@ -2625,12 +2629,12 @@ def get_related_mall_products(product: Optional[dict], limit: int = 4) -> list[d
     """
     if not isinstance(product, dict):
         return []
-    try:
-        cur_num = int(product.get("num"))
-    except Exception:
+    cur_num = mall_common.parse_strict_int(product.get("num"), allow_integral_float=True)
+    if cur_num is None:
         return []
     cur_cat = str(product.get("category") or "").strip().upper()
-    max_items = max(0, int(limit or 0))
+    parsed_limit = mall_common.parse_strict_int(limit, min_val=0, allow_integral_float=True)
+    max_items = parsed_limit if parsed_limit is not None else 0
     if max_items <= 0:
         return []
 
@@ -2714,7 +2718,7 @@ def get_live_state_key(key, default=None):
                 return default
             try:
                 return json.loads(row["value"])
-            except Exception:
+            except (ValueError, TypeError):
                 return row["value"]
         finally:
             conn.close()
@@ -2795,7 +2799,7 @@ def _read_raw_live_state_and_check_heartbeat():
             for r in rows:
                 try:
                     raw[r["key"]] = json.loads(r["value"])
-                except Exception:
+                except (ValueError, TypeError):
                     raw[r["key"]] = r["value"]
                 if r["updated_at"] > latest_upd:
                     latest_upd = r["updated_at"]
@@ -2913,7 +2917,8 @@ def get_lite_live_state():
     if pinned_num is not None and str(pinned_num).strip() != "":
         try:
             selected_product = get_mall_product_by_id(pinned_num)
-        except Exception:
+        except Exception as exc:
+            print(f"[ShoppingMall] 핀 상품 조회 경고: {exc}")
             selected_product = None
         if selected_product is not None:
             pinned_num = selected_product["num"]
@@ -3057,12 +3062,12 @@ def _format_order_row(row, items: list[dict]) -> dict:
             tot = int(d.get("total_amount") or 0)
             sub = int(d.get("subtotal_amount") or 0)
             d["shipping_fee"] = max(0, tot - sub) if tot >= sub else 0
-        except Exception:
+        except (ValueError, TypeError):
             d["shipping_fee"] = 0
     else:
         try:
             d["shipping_fee"] = max(0, int(d.get("shipping_fee") or 0))
-        except Exception:
+        except (ValueError, TypeError):
             d["shipping_fee"] = 0
     d["coupon_code"] = str(d.get("coupon_code") or "").strip().upper()
     d["coupon_discount"] = max(0, int(d.get("coupon_discount") or 0))
@@ -3245,7 +3250,7 @@ def create_mall_order(order_data):
                 raw_sup = p_row["supplier_id"] if "supplier_id" in p_keys else None
                 try:
                     sup_id = int(raw_sup) if raw_sup is not None and int(raw_sup) > 0 else None
-                except Exception:
+                except (ValueError, TypeError):
                     sup_id = None
                 sup_name = supplier_map.get(sup_id, "") if sup_id else ""
                 subtotal += line_total
@@ -3712,54 +3717,11 @@ def update_mall_order_workflow(
             already_restored = int(row["stock_restored"] or 0) if "stock_restored" in row.keys() else 0
             next_restored = already_restored
             restored_items = []
-            affected_products: dict[int, tuple[int, str, dict[tuple[str, str], int], int]] = {}
 
             if next_ord in STOCK_RESTORE_ORDER_STATUSES and already_restored == 0:
-                cur.execute(
-                    "SELECT product_num, color, size, quantity FROM mall_order_items WHERE order_id = ? ORDER BY id ASC",
-                    (oid,),
-                )
-                ord_items = cur.fetchall()
-                for it in ord_items:
-                    p_num = int(it["product_num"])
-                    color = str(it["color"] or "-")
-                    size = str(it["size"] or "-")
-                    qty = max(0, int(it["quantity"] or 0))
-                    if qty <= 0:
-                        continue
-                    cur.execute("SELECT id, name FROM mall_products WHERE num = ? LIMIT 1", (p_num,))
-                    p_row = cur.fetchone()
-                    if p_row:
-                        mall_pid = int(p_row["id"])
-                        if mall_pid not in affected_products:
-                            ps, pt = _snapshot_product_option_stocks(cur, mall_pid)
-                            affected_products[mall_pid] = (p_num, str(p_row["name"] or ""), ps, pt)
-                        cur.execute(
-                            "UPDATE mall_product_options SET stock = stock + ? WHERE product_id = ? AND color = ? AND size = ?",
-                            (qty, mall_pid, color, size),
-                        )
-                        if cur.rowcount == 0:
-                            cur.execute(
-                                "SELECT id FROM mall_product_options WHERE product_id = ? ORDER BY id ASC LIMIT 1",
-                                (mall_pid,),
-                            )
-                            fallback_opt = cur.fetchone()
-                            if fallback_opt:
-                                cur.execute(
-                                    "UPDATE mall_product_options SET stock = stock + ? WHERE id = ?",
-                                    (qty, int(fallback_opt["id"])),
-                                )
-                    restored_items.append({
-                        "product_num": p_num,
-                        "color": color,
-                        "size": size,
-                        "quantity": qty,
-                    })
+                restored_items, new_restock_events = restore_order_items_stock_tx(cur, oid, now_str)
+                restock_events.extend(new_restock_events)
                 next_restored = 1
-                for mall_pid, (p_num, p_name, ps, pt) in affected_products.items():
-                    restock_events.extend(
-                        _collect_restock_notifications_tx(cur, mall_pid, p_num, p_name, ps, pt, now_str)
-                    )
 
             cur_shipped_at = str(row["shipped_at"] or "").strip() if "shipped_at" in row.keys() else ""
             next_shipped_at = cur_shipped_at or now_str if next_ord == "배송중" else cur_shipped_at
@@ -4108,52 +4070,10 @@ def cancel_mall_order_by_customer(order_id=None, order_code=None, claim_reason: 
             already_restored = int(row["stock_restored"] or 0) if "stock_restored" in row.keys() else 0
             next_restored = already_restored
             restored_items: list[dict] = []
-            affected_products: dict[int, tuple[int, str, dict[tuple[str, str], int], int]] = {}
             if already_restored == 0:
-                cur.execute(
-                    "SELECT product_num, color, size, quantity FROM mall_order_items WHERE order_id = ? ORDER BY id ASC",
-                    (oid,),
-                )
-                for it in cur.fetchall():
-                    p_num = int(it["product_num"])
-                    color = str(it["color"] or "-")
-                    size = str(it["size"] or "-")
-                    qty = max(0, int(it["quantity"] or 0))
-                    if qty <= 0:
-                        continue
-                    cur.execute("SELECT id, name FROM mall_products WHERE num = ? LIMIT 1", (p_num,))
-                    p_row = cur.fetchone()
-                    if p_row:
-                        mall_pid = int(p_row["id"])
-                        if mall_pid not in affected_products:
-                            ps, pt = _snapshot_product_option_stocks(cur, mall_pid)
-                            affected_products[mall_pid] = (p_num, str(p_row["name"] or ""), ps, pt)
-                        cur.execute(
-                            "UPDATE mall_product_options SET stock = stock + ? WHERE product_id = ? AND color = ? AND size = ?",
-                            (qty, mall_pid, color, size),
-                        )
-                        if cur.rowcount == 0:
-                            cur.execute(
-                                "SELECT id FROM mall_product_options WHERE product_id = ? ORDER BY id ASC LIMIT 1",
-                                (mall_pid,),
-                            )
-                            fallback_opt = cur.fetchone()
-                            if fallback_opt:
-                                cur.execute(
-                                    "UPDATE mall_product_options SET stock = stock + ? WHERE id = ?",
-                                    (qty, int(fallback_opt["id"])),
-                                )
-                    restored_items.append({
-                        "product_num": p_num,
-                        "color": color,
-                        "size": size,
-                        "quantity": qty,
-                    })
+                restored_items, new_restock_events = restore_order_items_stock_tx(cur, oid, now_str)
+                restock_events.extend(new_restock_events)
                 next_restored = 1
-                for mall_pid, (p_num, p_name, ps, pt) in affected_products.items():
-                    restock_events.extend(
-                        _collect_restock_notifications_tx(cur, mall_pid, p_num, p_name, ps, pt, now_str)
-                    )
 
             cur.execute(
                 """
@@ -4308,7 +4228,7 @@ def _format_review_row(row, viewer: Optional[dict] = None, verified_override: Op
             loaded = json.loads(raw_imgs)
             if isinstance(loaded, list):
                 parsed_imgs = [str(x).strip() for x in loaded if str(x).strip()]
-        except Exception:
+        except (ValueError, TypeError):
             parsed_imgs = []
 
     single_url = str(d.get("image_url") or "").strip()
@@ -4663,12 +4583,7 @@ def moderate_mall_review(
             elif act == "unhide":
                 next_hidden = 0
             elif is_hidden is not None:
-                if isinstance(is_hidden, bool):
-                    next_hidden = 1 if is_hidden else 0
-                elif isinstance(is_hidden, (int, float)):
-                    next_hidden = 1 if int(is_hidden) != 0 else 0
-                else:
-                    next_hidden = 1 if str(is_hidden).strip().lower() in ("1", "true", "yes", "y", "on") else 0
+                next_hidden = 1 if mall_common.parse_bool_flag(is_hidden, default=bool(next_hidden)) else 0
 
             next_reply = str(row["admin_reply"] or "")
             next_replied_at = str(row["admin_replied_at"] or "")
@@ -4729,16 +4644,16 @@ def ensure_default_mall_admin():
                         if line.startswith("PASSWORD="):
                             admin_pw = line.split("=", 1)[1].strip()
                             break
-            except Exception:
-                pass
+            except OSError as exc:
+                print(f"[ShoppingMall] 관리자 자격증명 파일 읽기 경고: {exc}")
         if not admin_pw:
             admin_pw = "MallAdmin!" + _secrets.token_urlsafe(9)
             try:
                 with open(cred_file, "w", encoding="utf-8") as f:
                     f.write(f"EMAIL={admin_email}\nPASSWORD={admin_pw}\n")
                 print(f"🔐 [쇼핑몰 초기 관리자 생성] 이메일: {admin_email} | 초기 비밀번호는 shopping_mall/.mall_admin_credentials.txt 에 저장되었습니다.")
-            except Exception:
-                pass
+            except OSError as exc:
+                print(f"[ShoppingMall] 관리자 자격증명 파일 저장 경고: {exc}")
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     with mall_db_lock:
@@ -5114,11 +5029,11 @@ def clear_user_wishlist(user_id: int) -> int:
 ALLOWED_BANNER_THEMES = ("indigo", "charcoal", "slate", "emerald")
 
 
-def _sanitize_banner_link(url: Any) -> str:
-    raw = str(url or "").strip()
+def _sanitize_safe_url(raw_val: Any, allow_relative: bool = True) -> str:
+    raw = str(raw_val or "").strip()
     if not raw:
         return ""
-    if raw.startswith("/") and not raw.startswith("//") and not raw.startswith("/\\"):
+    if allow_relative and raw.startswith("/") and not raw.startswith("//") and not raw.startswith("/\\"):
         return raw[:300]
     lower = raw.lower()
     if lower.startswith("https://") or lower.startswith("http://"):
@@ -5126,16 +5041,8 @@ def _sanitize_banner_link(url: Any) -> str:
     return ""
 
 
-def _sanitize_banner_image_url(url: Any) -> str:
-    raw = str(url or "").strip()
-    if not raw:
-        return ""
-    if raw.startswith("/") and not raw.startswith("//") and not raw.startswith("/\\"):
-        return raw[:300]
-    lower = raw.lower()
-    if lower.startswith("https://") or lower.startswith("http://"):
-        return raw[:300]
-    return ""
+_sanitize_banner_link = _sanitize_safe_url
+_sanitize_banner_image_url = _sanitize_safe_url
 
 
 def _normalize_banner_date(val: Any) -> str:
@@ -5322,7 +5229,7 @@ def _normalize_iso_date(raw_val: Any) -> str:
         try:
             datetime.strptime(candidate, "%Y-%m-%d")
             return candidate
-        except Exception:
+        except (ValueError, TypeError):
             return ""
     return ""
 
@@ -5864,5 +5771,5 @@ def get_mall_sales_summary(
 
 try:
     init_mall_db()
-except Exception:
-    pass
+except Exception as exc:
+    print(f"[ShoppingMall] DB 초기화 경고: {exc}")

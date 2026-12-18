@@ -12,6 +12,8 @@ import re
 from typing import Any, Optional
 from urllib.parse import quote
 
+import mall_common
+
 DEFAULT_SHIPPING_FEE = 4000
 DEFAULT_FREE_SHIPPING_THRESHOLD = 0
 
@@ -101,41 +103,60 @@ SHIPPING_EXPORT_COLUMNS: tuple[str, ...] = (
 
 def _coerce_non_negative_int(value: Any, default: int = 0, max_val: int = 10_000_000) -> int:
     """음수가 아닌 정수로 안전하게 변환합니다. bool/None/유효하지 않은 문자열은 default를 반환합니다."""
+    strict_val = mall_common.parse_strict_int(
+        value,
+        min_val=None,
+        max_val=None,
+        allow_commas=True,
+        allow_integral_float=True,
+        allow_plus=True,
+    )
+    if strict_val is not None:
+        return max(0, min(max_val, strict_val))
+    return _parse_clamped_float_like_int(value, default=default, min_val=0, max_val=max_val)
+
+
+def _parse_clamped_float_like_int(
+    value: Any,
+    default: int = 0,
+    min_val: Optional[int] = None,
+    max_val: Optional[int] = None,
+) -> int:
     if value is None or isinstance(value, bool):
         return default
-    if isinstance(value, int):
-        return max(0, min(max_val, value))
     if isinstance(value, float):
         if not math.isfinite(value):
             return default
-        return max(0, min(max_val, int(value)))
-    cleaned = str(value).replace(",", "").strip()
-    if not cleaned:
-        return default
-    try:
-        parsed = int(float(cleaned))
-    except (ValueError, TypeError, OverflowError):
-        return default
-    return max(0, min(max_val, parsed))
+        parsed = int(value)
+    else:
+        cleaned = str(value).replace(",", "").strip()
+        if not cleaned:
+            return default
+        try:
+            fval = float(cleaned)
+        except (ValueError, TypeError, OverflowError):
+            return default
+        if not math.isfinite(fval):
+            return default
+        parsed = int(fval)
+    if min_val is not None:
+        parsed = max(min_val, parsed)
+    if max_val is not None:
+        parsed = min(max_val, parsed)
+    return parsed
 
 
 def _parse_signed_int(value: Any, default: int = 0) -> int:
     """부호를 유지한 채 정수로 파싱합니다 (subtotal <= 0 경계 판별용)."""
-    if value is None or isinstance(value, bool):
-        return default
-    if isinstance(value, int):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            return default
-        return int(value)
-    cleaned = str(value).replace(",", "").strip()
-    if not cleaned:
-        return default
-    try:
-        return int(float(cleaned))
-    except (ValueError, TypeError, OverflowError):
-        return default
+    strict_val = mall_common.parse_strict_int(
+        value,
+        allow_commas=True,
+        allow_integral_float=True,
+        allow_plus=True,
+    )
+    if strict_val is not None:
+        return strict_val
+    return _parse_clamped_float_like_int(value, default=default)
 
 
 def calculate_shipping_fee(subtotal: Any, store_info: Optional[dict] = None) -> int:

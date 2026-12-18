@@ -243,10 +243,16 @@
         </div>
     </div>
 
+    <div id="remoteCamBootstrap" hidden
+         data-cam-token="{{ (cam_token or '') | forceescape }}"
+         data-https-remote-url="{{ (https_remote_url or '') | forceescape }}"
+         data-cam-id="{{ cam_id or 1 }}"></div>
+    <script src="/static/js/cam_audio_worker.js"></script>
     <script>
-        const CAM_TOKEN = {{ (cam_token or '') | tojson }};
-        const HTTPS_REMOTE_URL = {{ (https_remote_url or '') | tojson }};
-        let currentCamSlot = Number({{ cam_id or 1 }});
+        const _rcBoot = document.getElementById('remoteCamBootstrap');
+        const CAM_TOKEN = (_rcBoot && _rcBoot.dataset.camToken) || '';
+        const HTTPS_REMOTE_URL = (_rcBoot && _rcBoot.dataset.httpsRemoteUrl) || '';
+        let currentCamSlot = Number((_rcBoot && _rcBoot.dataset.camId) || 1);
         let currentFacingMode = 'environment';
         let isMirrored = false;
         let isHighQuality = true; // true: 720p, false: 480p
@@ -295,100 +301,12 @@
 
         function ensureAudioUploadWorker() {
             if (audioUploadWorker) return audioUploadWorker;
-            if (typeof Worker === 'undefined') return null;
-            const workerCode = `
-                let uploadUrlBase = '';
-                let isActive = false;
-                let audioInFlightCount = 0;
-                const MAX_AUDIO_IN_FLIGHT = 1;
-                const AUDIO_PACKET_SAMPLES = 3840;
-                const MAX_BUFFER_SAMPLES = 36000;
-                let audioSeq = 0;
-                let pendingPcmChunks = [];
-                let pendingPcmSamples = 0;
-
-                function onPcmChunk(pcm16) {
-                    if (!isActive || !pcm16 || !pcm16.length) return;
-                    pendingPcmChunks.push(pcm16);
-                    pendingPcmSamples += pcm16.length;
-                    if (pendingPcmSamples >= AUDIO_PACKET_SAMPLES && audioInFlightCount < MAX_AUDIO_IN_FLIGHT) {
-                        flushAudioChunks();
-                    }
-                }
-
-                async function flushAudioChunks() {
-                    if (!isActive || !uploadUrlBase || audioInFlightCount >= MAX_AUDIO_IN_FLIGHT || pendingPcmSamples < AUDIO_PACKET_SAMPLES) return;
-                    audioInFlightCount++;
-                    const mySeq = ++audioSeq;
-                    try {
-                        const chunks = pendingPcmChunks;
-                        const totalSamples = pendingPcmSamples;
-                        pendingPcmChunks = [];
-                        pendingPcmSamples = 0;
-
-                        const merged = new Int16Array(totalSamples);
-                        let offset = 0;
-                        for (let i = 0; i < chunks.length; i++) {
-                            merged.set(chunks[i], offset);
-                            offset += chunks[i].length;
-                        }
-                        const payload = totalSamples > MAX_BUFFER_SAMPLES
-                            ? merged.subarray(totalSamples - MAX_BUFFER_SAMPLES)
-                            : merged;
-
-                        const sep = uploadUrlBase.includes('?') ? '&' : '?';
-                        const url = uploadUrlBase + sep + 'seq=' + mySeq;
-                        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                        const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 1500) : null;
-                        try {
-                            await fetch(url, {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/octet-stream' },
-                                body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength),
-                                signal: ctrl ? ctrl.signal : undefined
-                            });
-                        } finally {
-                            if (timer) clearTimeout(timer);
-                        }
-                    } catch (e) {
-                    } finally {
-                        audioInFlightCount = Math.max(0, audioInFlightCount - 1);
-                        if (pendingPcmSamples >= AUDIO_PACKET_SAMPLES && audioInFlightCount < MAX_AUDIO_IN_FLIGHT) {
-                            flushAudioChunks();
-                        }
-                    }
-                }
-
-                self.onmessage = (ev) => {
-                    const msg = ev.data || {};
-                    if (msg.type === 'config') {
-                        if (typeof msg.uploadUrlBase === 'string') uploadUrlBase = msg.uploadUrlBase;
-                        if (typeof msg.active === 'boolean') {
-                            isActive = msg.active;
-                            if (!isActive) {
-                                pendingPcmChunks = [];
-                                pendingPcmSamples = 0;
-                            }
-                        }
-                    } else if (msg.type === 'bindPort' && msg.port) {
-                        msg.port.onmessage = (pEv) => {
-                            onPcmChunk(pEv.data);
-                        };
-                    } else if (msg.type === 'pcm' && msg.pcm) {
-                        onPcmChunk(msg.pcm);
-                    }
-                };
-            `;
-            try {
-                const blob = new Blob([workerCode], { type: 'application/javascript' });
-                audioUploadWorker = new Worker(URL.createObjectURL(blob));
-            } catch (e) {
-                try {
-                    audioUploadWorker = new Worker(buildApiUrl('/api/camera/audio-worker.js'));
-                } catch (e2) {
-                    audioUploadWorker = null;
-                }
-            }
+            audioUploadWorker = window.CamAudioWorker.createUploadWorker({
+                maxInFlight: 1,
+                maxBufferSamples: 36000,
+                packetSamples: 3840,
+                fallbackUrl: buildApiUrl('/api/camera/audio-worker.js')
+            });
             return audioUploadWorker;
         }
 
@@ -396,8 +314,7 @@
             const w = ensureAudioUploadWorker();
             if (!w) return;
             const fullBase = new URL(buildApiUrl('/api/camera/audio?sr=48000&src=mobile'), window.location.origin).toString();
-            w.postMessage({
-                type: 'config',
+            window.CamAudioWorker.syncWorkerConfig(w, {
                 uploadUrlBase: fullBase,
                 active: Boolean(isStreaming && !isMicMuted && hasAudioTrack)
             });

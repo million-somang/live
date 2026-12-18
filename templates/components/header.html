@@ -1,11 +1,17 @@
 <!-- 🌟 Live Commerce OS 공통 상단 GNB 내비게이션 바 (Clean Light Theme) -->
 <meta name="obs-base-url" content="{{ obs_base_url }}">
 <meta name="mall-base-url" content="{{ mall_base_url }}">
+<div id="obsHeaderBootstrap" hidden data-obs-base="{{ (obs_base_url or '') | forceescape }}" data-mall-base="{{ (mall_base_url or '') | forceescape }}" data-tenant-slug="{{ (tenant_slug or '') | forceescape }}"></div>
 <script>
     (function () {
-        var obsBase = {{ obs_base_url|tojson }};
-        var mallBase = {{ mall_base_url|tojson }};
-        var tenantSlug = {{ (tenant_slug or '')|tojson }};
+        var bootEl = document.getElementById('obsHeaderBootstrap');
+        var metaObs = document.querySelector('meta[name="obs-base-url"]');
+        var metaMall = document.querySelector('meta[name="mall-base-url"]');
+        var obsBase = (bootEl && bootEl.dataset.obsBase) || (metaObs && metaObs.getAttribute('content')) || '';
+        var mallBase = (bootEl && bootEl.dataset.mallBase) || (metaMall && metaMall.getAttribute('content')) || '';
+        var tenantSlug = (bootEl && bootEl.dataset.tenantSlug) || '';
+        if (obsBase === 'None') obsBase = '';
+        if (mallBase === 'None') mallBase = '';
         window.__OBS_BASE_URL__ = obsBase || '';
         window.__MALL_BASE_URL__ = mallBase || '';
         window.__OBS_TENANT_SLUG__ = tenantSlug || '';
@@ -138,19 +144,4 @@
     </div>
 </nav>
 
-<script>
-    if (typeof openBroadcastWindow === 'undefined') {
-        function openBroadcastWindow(e) {
-            if (e) e.preventDefault();
-            const w = 1600;
-            const h = 960;
-            const left = Math.max(0, (window.screen.width - w) / 2);
-            const top = Math.max(0, (window.screen.height - h) / 2);
-            window.open(
-                (window.__OBS_BASE_URL__ || '') + '/live-studio',
-                'LiveBroadcastControlWindow',
-                `width=${w},height=${h},left=${left},top=${top},menubar=no,status=no,toolbar=no,location=no,resizable=yes,scrollbars=yes`
-            );
-        }
-    }
-</script>
+<script src="/static/js/studio_common.js"></script>

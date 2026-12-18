@@ -21,36 +21,34 @@ import urllib.request
 from abc import ABC, abstractmethod
 from typing import Any, Optional
 
+import mall_common
 import mall_database
 
 
 def _parse_strict_int_amount(val: Any) -> int:
     if val is None or isinstance(val, bool):
         raise ValueError("유효하지 않은 결제 금액입니다.")
-    if isinstance(val, int):
-        if val < mall_database.SQLITE_INT64_MIN or val > mall_database.SQLITE_INT64_MAX:
+    parsed = mall_common.parse_strict_int(
+        val,
+        min_val=mall_common.SQLITE_INT64_MIN,
+        max_val=mall_common.SQLITE_INT64_MAX,
+        allow_integral_float=True,
+        allow_plus=True,
+    )
+    if parsed is None:
+        if isinstance(val, float):
+            if not math.isfinite(val) or not val.is_integer():
+                raise ValueError("결제 금액은 정수여야 합니다.")
             raise ValueError("결제 금액이 허용 범위를 초과했습니다.")
-        return val
-    if isinstance(val, float):
-        if not math.isfinite(val) or not val.is_integer():
-            raise ValueError("결제 금액은 정수여야 합니다.")
-        iv = int(val)
-        if iv < mall_database.SQLITE_INT64_MIN or iv > mall_database.SQLITE_INT64_MAX:
+        if isinstance(val, int):
             raise ValueError("결제 금액이 허용 범위를 초과했습니다.")
-        return iv
-    if isinstance(val, str):
-        s = val.strip()
-        if not s or "." in s or not re.fullmatch(r"[+-]?[0-9]+", s):
-            raise ValueError("결제 금액은 정수여야 합니다.")
-        is_neg = s.startswith("-")
-        digits = (s[1:] if s[0] in "+-" else s).lstrip("0") or "0"
-        if len(digits) > 19:
+        if isinstance(val, str):
+            s = val.strip()
+            if not s or "." in s or not re.fullmatch(r"[+-]?[0-9]+", s):
+                raise ValueError("결제 금액은 정수여야 합니다.")
             raise ValueError("결제 금액이 허용 범위를 초과했습니다.")
-        iv = -int(digits) if is_neg else int(digits)
-        if iv < mall_database.SQLITE_INT64_MIN or iv > mall_database.SQLITE_INT64_MAX:
-            raise ValueError("결제 금액이 허용 범위를 초과했습니다.")
-        return iv
-    raise ValueError("유효하지 않은 결제 금액입니다.")
+        raise ValueError("유효하지 않은 결제 금액입니다.")
+    return parsed
 
 
 def normalize_payment_method(method: Any) -> str:

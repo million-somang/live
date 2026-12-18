@@ -15,7 +15,12 @@ import threading
 from threading import Lock
 import subprocess
 import asyncio
+import math
 import re
+import logging
+from typing import Optional
+
+_logger = logging.getLogger(__name__)
 
 # 윈도우 콘솔 UTF-8 출력 설정 및 1.0ms 고정밀 멀티미디어 타이머 활성화 (time.sleep 15.6ms 지터 원천 제거)
 if sys.platform.startswith("win"):
@@ -50,6 +55,10 @@ import database
 import security_core
 import tenant_core
 import tenant_runtime
+import studio_assist_core
+import chat_mood_analyzer
+import studio_common
+from stream_pollers import BaseDirectChatPoller
 from admin import admin_bp
 
 # DB 테이블 및 인덱스 초기화 확인
@@ -69,9 +78,44 @@ app.config["SESSION_COOKIE_NAME"] = "studio_sid"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=12)
-app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
 CORS(app)  # 브라우저 확장 프로그램(Social Stream Ninja) 및 외부 CSR 대시보드에서의 로컬 에이전트 전송 허용
 app.register_blueprint(admin_bp)
+
+MAX_IMAGE_UPLOAD_BYTES = 16 * 1024 * 1024
+
+
+def _is_upload_exceeding_limit(file_storage, max_bytes: int) -> bool:
+    if request.content_length is not None and request.content_length > max_bytes:
+        return True
+    try:
+        stream = getattr(file_storage, "stream", None)
+        if stream is not None and stream.seekable():
+            cur_pos = stream.tell()
+            stream.seek(0, os.SEEK_END)
+            end_pos = stream.tell()
+            stream.seek(cur_pos)
+            if end_pos > max_bytes:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+@app.errorhandler(413)
+def _handle_payload_too_large(e):
+    path = request.path or ""
+    if path.startswith("/api/") or "/obs/api/" in path or path.startswith("/admin/api/"):
+        return jsonify({
+            "status": "error",
+            "code": "PAYLOAD_TOO_LARGE",
+            "message": "업로드 파일 용량이 허용 한도(100MB)를 초과했습니다.",
+        }), 413
+    return Response(
+        "업로드 파일 용량이 허용 한도(100MB)를 초과했습니다.",
+        status=413,
+        mimetype="text/plain; charset=utf-8",
+    )
 
 MALL_PORT = int(os.getenv("MALL_PORT", 6001))
 STUDIO_PUBLIC_URL = os.getenv("STUDIO_PUBLIC_URL", "").rstrip("/")
@@ -80,17 +124,7 @@ MALL_PUBLIC_URL = os.getenv("MALL_PUBLIC_URL", "").rstrip("/")
 
 def _extract_request_hostname_and_scheme():
     """현재 브라우저가 접속한 서버의 프로토콜(http/https)과 호스트명(공인 IP 또는 도메인)을 동적으로 추출합니다."""
-    try:
-        fwd_host = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
-        raw_host = fwd_host or (request.host or "localhost")
-        if raw_host.startswith("[") and "]" in raw_host:
-            hostname = raw_host[:raw_host.index("]") + 1]
-        else:
-            hostname = raw_host.split(":")[0].strip() or "localhost"
-        scheme = (request.headers.get("X-Forwarded-Proto") or request.scheme or "http").split(",")[0].strip()
-        return scheme, hostname
-    except Exception:
-        return "http", "localhost"
+    return studio_common.extract_request_hostname_and_scheme()
 
 
 def resolve_mall_public_url() -> str:
@@ -100,29 +134,30 @@ def resolve_mall_public_url() -> str:
     - 미설정 또는 localhost/127.0.0.1인 경우 현재 접속한 서버 호스트(:6001)로 자동 매핑
     """
     mall_port = int(os.getenv("MALL_PORT", MALL_PORT))
-    raw_env_pub = os.getenv("MALL_PUBLIC_URL", MALL_PUBLIC_URL).strip().rstrip("/")
-    if raw_env_pub and not any(h in raw_env_pub for h in ("localhost", "127.0.0.1")):
-        return database._normalize_mall_port_url(raw_env_pub, mall_port)
-    try:
-        cfg = database.get_cloud_mall_config()
-        if cfg.get("is_remote") and cfg.get("mall_url"):
-            return database._normalize_mall_port_url(cfg["mall_url"], mall_port)
-    except Exception:
-        pass
-    scheme, hostname = _extract_request_hostname_and_scheme()
-    return f"{scheme}://{hostname}:{mall_port}"
+    return studio_common.resolve_public_url(
+        port=mall_port,
+        env_var_name="MALL_PUBLIC_URL",
+        fallback_env_url=MALL_PUBLIC_URL,
+        remote_url_getter=lambda: (
+            (lambda cfg: cfg["mall_url"] if (cfg.get("is_remote") and cfg.get("mall_url")) else None)(
+                database.get_cloud_mall_config()
+            )
+        ),
+        normalize_legacy_mall_port=True,
+    )
 
 
 def resolve_studio_public_url() -> str:
     """현재 접속한 서버 기준의 OBS 스튜디오/홍보홈 공개 URL(:5000)을 반환합니다."""
     studio_port = int(os.getenv("SERVER_PORT", 5000))
-    raw_env_pub = os.getenv("STUDIO_PUBLIC_URL", STUDIO_PUBLIC_URL).strip().rstrip("/")
-    if raw_env_pub and not any(h in raw_env_pub for h in ("localhost", "127.0.0.1")):
-        return raw_env_pub
-    scheme, hostname = _extract_request_hostname_and_scheme()
-    return f"{scheme}://{hostname}:{studio_port}"
+    return studio_common.resolve_public_url(
+        port=studio_port,
+        env_var_name="STUDIO_PUBLIC_URL",
+        fallback_env_url=STUDIO_PUBLIC_URL,
+    )
 
 
+_token_cache_lock = threading.RLock()
 _cached_cam_token = {"tok": "", "ts": 0.0}
 _cached_ov_token = {"tok": "", "ts": 0.0}
 _cached_tenant_cam_tokens = {}
@@ -214,32 +249,34 @@ def get_studio_cam_token(force_new: bool = False, tenant_slug: str = "") -> str:
     slug = tenant_core.normalize_tenant_slug(tenant_slug) or _current_tenant_slug()
     epoch = tenant_runtime.get_tenant_token_epoch(slug) if slug else 1
     if slug:
-        entry = _cached_tenant_cam_tokens.get(slug)
-        if (
-            force_new
-            or not entry
-            or entry.get("epoch") != epoch
-            or (now - float(entry.get("ts") or 0.0)) > 86400
-        ):
-            t_row = getattr(g, "tenant", None) if _current_tenant_slug() == slug else None
-            if not t_row:
-                t_row = database.get_tenant_by_slug(slug)
-            cam_sec = str((t_row or {}).get("cam_secret") or "").strip() or app.secret_key
-            tok = security_core.create_signed_token(
-                cam_sec,
-                "cam_pair",
-                {"scope": "cam", "tenant_slug": slug, "epoch": epoch},
-                ttl_sec=86400 * 7,
-            )
-            _cached_tenant_cam_tokens[slug] = {"tok": tok, "ts": now, "epoch": epoch}
-        return _cached_tenant_cam_tokens[slug]["tok"]
+        with _token_cache_lock:
+            entry = _cached_tenant_cam_tokens.get(slug)
+            if (
+                force_new
+                or not entry
+                or entry.get("epoch") != epoch
+                or (now - float(entry.get("ts") or 0.0)) > 86400
+            ):
+                t_row = getattr(g, "tenant", None) if (has_request_context() and _current_tenant_slug() == slug) else None
+                if not t_row:
+                    t_row = database.get_tenant_by_slug(slug)
+                cam_sec = str((t_row or {}).get("cam_secret") or "").strip() or app.secret_key
+                tok = security_core.create_signed_token(
+                    cam_sec,
+                    "cam_pair",
+                    {"scope": "cam", "tenant_slug": slug, "epoch": epoch},
+                    ttl_sec=86400 * 7,
+                )
+                _cached_tenant_cam_tokens[slug] = {"tok": tok, "ts": now, "epoch": epoch}
+            return _cached_tenant_cam_tokens[slug]["tok"]
 
-    if force_new or not _cached_cam_token["tok"] or (now - _cached_cam_token["ts"]) > 86400:
-        _cached_cam_token["tok"] = security_core.create_signed_token(
-            app.secret_key, "cam_pair", {"scope": "cam"}, ttl_sec=86400 * 7
-        )
-        _cached_cam_token["ts"] = now
-    return _cached_cam_token["tok"]
+    with _token_cache_lock:
+        if force_new or not _cached_cam_token["tok"] or (now - _cached_cam_token["ts"]) > 86400:
+            _cached_cam_token["tok"] = security_core.create_signed_token(
+                app.secret_key, "cam_pair", {"scope": "cam"}, ttl_sec=86400 * 7
+            )
+            _cached_cam_token["ts"] = now
+        return _cached_cam_token["tok"]
 
 
 def get_studio_overlay_token(force_new: bool = False, tenant_slug: str = "") -> str:
@@ -247,32 +284,34 @@ def get_studio_overlay_token(force_new: bool = False, tenant_slug: str = "") -> 
     slug = tenant_core.normalize_tenant_slug(tenant_slug) or _current_tenant_slug()
     epoch = tenant_runtime.get_tenant_token_epoch(slug) if slug else 1
     if slug:
-        entry = _cached_tenant_ov_tokens.get(slug)
-        if (
-            force_new
-            or not entry
-            or entry.get("epoch") != epoch
-            or (now - float(entry.get("ts") or 0.0)) > 86400
-        ):
-            t_row = getattr(g, "tenant", None) if _current_tenant_slug() == slug else None
-            if not t_row:
-                t_row = database.get_tenant_by_slug(slug)
-            ov_sec = str((t_row or {}).get("ov_secret") or "").strip() or app.secret_key
-            tok = security_core.create_signed_token(
-                ov_sec,
-                "obs_overlay",
-                {"scope": "overlay", "tenant_slug": slug, "epoch": epoch},
-                ttl_sec=86400 * 30,
-            )
-            _cached_tenant_ov_tokens[slug] = {"tok": tok, "ts": now, "epoch": epoch}
-        return _cached_tenant_ov_tokens[slug]["tok"]
+        with _token_cache_lock:
+            entry = _cached_tenant_ov_tokens.get(slug)
+            if (
+                force_new
+                or not entry
+                or entry.get("epoch") != epoch
+                or (now - float(entry.get("ts") or 0.0)) > 86400
+            ):
+                t_row = getattr(g, "tenant", None) if (has_request_context() and _current_tenant_slug() == slug) else None
+                if not t_row:
+                    t_row = database.get_tenant_by_slug(slug)
+                ov_sec = str((t_row or {}).get("ov_secret") or "").strip() or app.secret_key
+                tok = security_core.create_signed_token(
+                    ov_sec,
+                    "obs_overlay",
+                    {"scope": "overlay", "tenant_slug": slug, "epoch": epoch},
+                    ttl_sec=86400 * 30,
+                )
+                _cached_tenant_ov_tokens[slug] = {"tok": tok, "ts": now, "epoch": epoch}
+            return _cached_tenant_ov_tokens[slug]["tok"]
 
-    if force_new or not _cached_ov_token["tok"] or (now - _cached_ov_token["ts"]) > 86400:
-        _cached_ov_token["tok"] = security_core.create_signed_token(
-            app.secret_key, "obs_overlay", {"scope": "overlay"}, ttl_sec=86400 * 30
-        )
-        _cached_ov_token["ts"] = now
-    return _cached_ov_token["tok"]
+    with _token_cache_lock:
+        if force_new or not _cached_ov_token["tok"] or (now - _cached_ov_token["ts"]) > 86400:
+            _cached_ov_token["tok"] = security_core.create_signed_token(
+                app.secret_key, "obs_overlay", {"scope": "overlay"}, ttl_sec=86400 * 30
+            )
+            _cached_ov_token["ts"] = now
+        return _cached_ov_token["tok"]
 
 
 def get_current_studio_user():
@@ -733,6 +772,21 @@ def _studio_security_gateway():
                 return jsonify({"status": "error", "code": "TENANT_FORBIDDEN", "message": "해당 테넌트 공간에 대한 접근 권한이 없습니다."}), 403
             return Response("접근 권한이 없습니다.", status=403, mimetype="text/plain; charset=utf-8")
 
+    # 7-1-b. 테넌트 계정이 프리픽스 없는 /api/studio/* 또는 /api/host/* 로 본사(HQ) DB/미디어에 접근하는 우회 차단
+    if not req_slug and str(user.get("role") or "").upper() != "ADMIN":
+        user_slug = tenant_core.normalize_tenant_slug(user.get("tenant_slug"))
+        if user_slug and (
+            path.startswith("/api/studio/")
+            or path == "/api/studio"
+            or path.startswith("/api/host/")
+            or path == "/api/host"
+        ):
+            return jsonify({
+                "status": "error",
+                "code": "TENANT_FORBIDDEN",
+                "message": "테넌트 계정은 전용 스튜디오 경로(/<slug>/obs/api/...)만 호출할 수 있습니다.",
+            }), 403
+
     # 7-2. 승인된 분양 회원이 프리픽스 없는 구 스튜디오 경로로 직접 접속 시 본인 /<tenant_slug>/obs*로 302 리다이렉트
     if not req_slug and request.method == "GET":
         user_slug = tenant_core.normalize_tenant_slug(user.get("tenant_slug"))
@@ -841,12 +895,17 @@ def _add_private_network_cors_headers(response):
                         f'window.EventSource=function(u,c){{if(typeof u==="string"&&u.startsWith("/api/")&&!u.startsWith(b+"/"))u=b+u;return new E(u,c);}};'
                         f'window.EventSource.prototype=E.prototype;}}}}}})();</script>'
                     )
-                    import re as _re
-                    patched_body, cnt = _re.subn(r"(<head[^>]*>)", r"\1" + shim, body_txt, count=1, flags=_re.IGNORECASE)
+                    patched_body, cnt = re.subn(
+                        r"(<head[^>]*>)",
+                        lambda m: m.group(1) + shim,
+                        body_txt,
+                        count=1,
+                        flags=re.IGNORECASE,
+                    )
                     if cnt:
                         response.set_data(patched_body)
-            except Exception:
-                pass
+            except Exception as exc:
+                _logger.warning("Failed to inject tenant base URL shim into HTML response: %s", exc)
 
     try:
         start_t = getattr(request, "_traffic_start_ts", None)
@@ -2140,7 +2199,17 @@ def analyze_chat_with_ai(platform, user, message):
             temperature=0.2,
             timeout=4.0
         )
-        return json.loads(response.choices[0].message.content)
+        raw_ai = str(response.choices[0].message.content or "").strip()
+        if raw_ai.startswith("```"):
+            raw_ai = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_ai, flags=re.IGNORECASE | re.DOTALL).strip()
+        try:
+            parsed_ai = json.loads(raw_ai)
+            if isinstance(parsed_ai, dict):
+                return parsed_ai
+            raise ValueError("AI JSON response is not an object")
+        except (ValueError, TypeError) as json_err:
+            _logger.warning("OpenAI JSON parse failed (%s); falling back to mock_ai_analysis", json_err)
+            return mock_ai_analysis(platform, user, message)
     except Exception as e:
         print(f"⚠️ [OpenAI API 호출 에러] {e} -> 모의 AI로 임시 대응합니다.")
         return mock_ai_analysis(platform, user, message)
@@ -2397,8 +2466,10 @@ def api_portal_monitor_layout():
         }
         return jsonify({"status": "ok", "layout": layout}), 200
 
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    if not data:
         return jsonify({"status": "error", "message": "유효한 JSON 요청 본문이 필요합니다."}), 400
 
     raw_assignments = data.get("assignments")
@@ -2450,7 +2521,10 @@ def studio_auth_check_slug():
     import tenant_core
 
     if request.method == 'POST' and request.is_json:
-        raw_slug = (request.get_json(silent=True) or {}).get("tenant_slug") or (request.get_json(silent=True) or {}).get("slug") or ""
+        data, err = studio_common.read_json_dict()
+        if err:
+            return err
+        raw_slug = data.get("tenant_slug") or data.get("slug") or ""
     else:
         raw_slug = request.values.get("tenant_slug") or request.values.get("slug") or ""
     slug = tenant_core.normalize_tenant_slug(raw_slug)
@@ -2496,7 +2570,9 @@ def studio_auth_login():
         ), 429
 
     if request.is_json:
-        data = request.get_json(silent=True) or {}
+        data, err = studio_common.read_json_dict()
+        if err:
+            return err
         login_id = data.get("login_id") or data.get("username") or data.get("email") or ""
         password = data.get("password") or ""
         if not explicit_next:
@@ -2552,7 +2628,9 @@ def studio_auth_register():
         ), 429
 
     if request.is_json:
-        form_data = request.get_json(silent=True) or {}
+        form_data, err = studio_common.read_json_dict()
+        if err:
+            return err
     else:
         form_data = {
             "username": request.form.get("username", ""),
@@ -2905,14 +2983,24 @@ def inventory_view():
 @app.route('/api/inventory/update', methods=['POST'])
 def api_inventory_update():
     """재고 수량 수정 API"""
-    data = request.get_json(silent=True) or {}
-    item_id = data.get("item_id")
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    raw_item_id = data.get("item_id")
     color = data.get("color")
     size = data.get("size")
-    stock = data.get("stock")
+    raw_stock = data.get("stock")
 
-    if None in [item_id, color, size, stock]:
+    if None in [raw_item_id, color, size, raw_stock]:
         return jsonify({"status": "error", "message": "필수 파라미터 누락"}), 400
+    item_id = studio_common.parse_item_id(raw_item_id)
+    if item_id is None:
+        return jsonify({"status": "error", "message": "유효한 상품 ID가 필요합니다."}), 400
+    if not isinstance(color, str) or not isinstance(size, str):
+        return jsonify({"status": "error", "message": "옵션(color/size)은 문자열이어야 합니다."}), 400
+    stock = studio_common.parse_strict_int(raw_stock, min_val=0)
+    if stock is None:
+        return jsonify({"status": "error", "message": "재고 수량(stock)은 0 이상의 정수여야 합니다."}), 400
 
     success = inventory_manager.update_stock(item_id, color, size, stock)
     return jsonify({"status": "ok" if success else "failed"}), 200
@@ -2924,6 +3012,8 @@ def api_upload_image():
     if 'image' not in request.files:
         return jsonify({"status": "error", "message": "이미지 파일이 전송되지 않았습니다."}), 400
     file = request.files['image']
+    if _is_upload_exceeding_limit(file, MAX_IMAGE_UPLOAD_BYTES):
+        return jsonify({"status": "error", "code": "PAYLOAD_TOO_LARGE", "message": "이미지 파일 용량이 허용 한도(16MB)를 초과했습니다."}), 413
     filename = str(file.filename or '').strip()
     if not filename:
         return jsonify({"status": "error", "message": "선택된 파일이 없습니다."}), 400
@@ -2945,14 +3035,68 @@ def api_upload_image():
     return jsonify({"status": "error", "message": "지원하지 않는 파일 형식입니다. (jpg, jfif, png, webp 가능)"}), 400
 
 
+def _validate_product_payload(data: dict, require_name: bool = False):
+    cleaned = dict(data)
+    if require_name or "name" in data:
+        name_val, ok_name = studio_common.parse_optional_str(data, "name", default="")
+        if not ok_name or not name_val:
+            return None, (jsonify({"status": "error", "message": "상품명은 유효한 문자열이어야 합니다."}), 400)
+        cleaned["name"] = name_val
+
+    for int_field, min_v in (("num", 1), ("price", 0), ("live_price", 0), ("consumer_price", 0), ("cost_price", 0)):
+        if int_field in data:
+            raw_v = data[int_field]
+            if raw_v is None or raw_v == "":
+                if int_field == "num":
+                    cleaned.pop("num", None)
+                else:
+                    cleaned[int_field] = 0
+            else:
+                parsed_val = studio_common.parse_strict_int(raw_v, min_val=min_v)
+                if parsed_val is None:
+                    return None, (jsonify({"status": "error", "message": f"{int_field} 값이 올바른 정수가 아닙니다."}), 400)
+                cleaned[int_field] = parsed_val
+
+    for str_field in ("category", "image_url", "specs", "detail_content", *database.POLICY_FIELD_KEYS):
+        if str_field in data and data[str_field] is not None:
+            if not isinstance(data[str_field], str):
+                return None, (jsonify({"status": "error", "message": f"{str_field} 값은 문자열이어야 합니다."}), 400)
+
+    if "options" in data and data["options"] is not None:
+        raw_opts = data["options"]
+        if not isinstance(raw_opts, list):
+            return None, (jsonify({"status": "error", "message": "options는 배열(list)이어야 합니다."}), 400)
+        valid_opts = []
+        for opt in raw_opts:
+            if not isinstance(opt, dict):
+                return None, (jsonify({"status": "error", "message": "options 항목은 객체(dict)여야 합니다."}), 400)
+            c_val, ok_c = studio_common.parse_optional_str(opt, "color", default="-")
+            s_val, ok_s = studio_common.parse_optional_str(opt, "size", default="-")
+            if not ok_c or not ok_s:
+                return None, (jsonify({"status": "error", "message": "옵션 color/size는 문자열이어야 합니다."}), 400)
+            raw_opt_stock = opt.get("stock", 0)
+            if raw_opt_stock is None or raw_opt_stock == "":
+                st_val = 0
+            else:
+                st_val = studio_common.parse_strict_int(raw_opt_stock, min_val=0)
+                if st_val is None:
+                    return None, (jsonify({"status": "error", "message": "옵션 stock은 0 이상의 정수여야 합니다."}), 400)
+            valid_opts.append({**opt, "color": c_val, "size": s_val, "stock": st_val})
+        cleaned["options"] = valid_opts
+
+    return cleaned, None
+
+
 @app.route('/api/inventory/product/add', methods=['POST'])
 def api_inventory_product_add():
     """새로운 상품 등록 API (사진, 사양, 상세페이지, 4대 안내, 옵션별 재고 포함)"""
-    data = request.get_json(silent=True) or {}
-    name = str(data.get("name", "")).strip()
-    if not name:
-        return jsonify({"status": "error", "message": "상품명은 필수입니다."}), 400
-    new_product = inventory_manager.add_product(data)
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    cleaned, val_err = _validate_product_payload(data, require_name=True)
+    if val_err:
+        return val_err
+    new_product = inventory_manager.add_product(cleaned)
     return jsonify({
         "status": "ok",
         "detail_fields_supported": True,
@@ -2964,11 +3108,16 @@ def api_inventory_product_add():
 @app.route('/api/inventory/product/update', methods=['POST'])
 def api_inventory_product_update():
     """상품 정보/사양/상세페이지/4대 안내/옵션 수정 API"""
-    data = request.get_json(silent=True) or {}
-    item_id = data.get("id")
-    if not item_id:
-        return jsonify({"status": "error", "message": "상품 ID가 누락되었습니다."}), 400
-    success = inventory_manager.update_product(item_id, data)
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    item_id = studio_common.parse_item_id(data.get("id"))
+    if item_id is None:
+        return jsonify({"status": "error", "message": "유효한 상품 ID가 필요합니다."}), 400
+    cleaned, val_err = _validate_product_payload(data, require_name=False)
+    if val_err:
+        return val_err
+    success = inventory_manager.update_product(item_id, cleaned)
     if not success:
         return jsonify({"status": "error", "message": "상품 정보 수정에 실패했습니다."}), 400
     updated_product = inventory_manager.get_item(item_id)
@@ -2983,10 +3132,12 @@ def api_inventory_product_update():
 @app.route('/api/inventory/product/delete', methods=['POST'])
 def api_inventory_product_delete():
     """상품 삭제 API"""
-    data = request.get_json(silent=True) or {}
-    item_id = data.get("id")
-    if not item_id:
-        return jsonify({"status": "error", "message": "상품 ID가 누락되었습니다."}), 400
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    item_id = studio_common.parse_item_id(data.get("id"))
+    if item_id is None:
+        return jsonify({"status": "error", "message": "유효한 상품 ID가 필요합니다."}), 400
     success = inventory_manager.delete_product(item_id)
     return jsonify({"status": "ok" if success else "failed"}), 200
 
@@ -2996,7 +3147,9 @@ def api_inventory_policy_defaults():
     """상품 등록 공통 기본 안내(배송/교환·반품/불가사항/A/S) 조회 및 저장 API"""
     if request.method == 'GET':
         return jsonify({"status": "ok", "defaults": database.get_product_policy_defaults()}), 200
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     saved = database.set_product_policy_defaults(data)
     return jsonify({"status": "ok", "defaults": saved}), 200
 
@@ -3140,7 +3293,9 @@ def api_chat_quick_phrases():
             "phrases": get_quick_chat_phrases()
         }), 200
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     action = str(data.get("action") or "").strip().lower()
     phrases = get_quick_chat_phrases()
 
@@ -3239,8 +3394,8 @@ def get_custom_live_ticker_message():
             try:
                 with open(OBS_TEXT_FILE, "w", encoding="utf-8") as f:
                     f.write(setting_msg)
-            except Exception:
-                pass
+            except OSError as exc:
+                _logger.warning("Failed to write OBS ticker file %s: %s", OBS_TEXT_FILE, exc)
             return setting_msg
 
     # 만약 기존 obs_ticker_custom이나 OBS_TEXT_FILE이 채팅으로 오염되어 있었다면 기본 안내 문구로 깨끗하게 정화
@@ -3248,8 +3403,8 @@ def get_custom_live_ticker_message():
     try:
         with open(OBS_TEXT_FILE, "w", encoding="utf-8") as f:
             f.write(DEFAULT_LIVE_TICKER_MESSAGE)
-    except Exception:
-        pass
+    except OSError as exc:
+        _logger.warning("Failed to write default OBS ticker file %s: %s", OBS_TEXT_FILE, exc)
     return DEFAULT_LIVE_TICKER_MESSAGE
 
 
@@ -3268,8 +3423,8 @@ def set_custom_live_ticker_message(message):
     try:
         with open(OBS_TEXT_FILE, "w", encoding="utf-8") as f:
             f.write(clean_msg)
-    except Exception:
-        pass
+    except OSError as exc:
+        _logger.warning("Failed to write custom OBS ticker file %s: %s", OBS_TEXT_FILE, exc)
     return clean_msg
 
 
@@ -3414,17 +3569,19 @@ def api_order_confirm():
             "message": "🔒 한번 저장된 이전 방송 데이터는 수정할 수 없습니다. [🆕 새로운 방송 시작]으로 초기화한 후 이용해 주세요."
         }), 403
 
-    data = request.get_json(silent=True) or {}
-    order_id = data.get("order_id")
-    if not order_id:
-        return jsonify({"status": "error", "message": "주문 ID가 누락되었습니다."}), 400
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    order_id = studio_common.parse_strict_int(data.get("order_id"), min_val=1)
+    if order_id is None:
+        return jsonify({"status": "error", "message": "유효한 주문 ID가 필요합니다."}), 400
 
-    res = inventory_manager.confirm_order_and_deduct(int(order_id))
+    res = inventory_manager.confirm_order_and_deduct(order_id)
     if not res["success"]:
         return jsonify({"status": "error", "message": res.get("message", "승인 실패"), "data": res}), 400
 
     # 플랫폼 트래커 메모리 채팅 항목의 order_status도 CONFIRMED로 동기화
-    platform_tracker.update_order_status(int(order_id), "CONFIRMED")
+    platform_tracker.update_order_status(order_id, "CONFIRMED")
 
     # 방송 화면 '📢 LIVE 안내' 자막은 사용자가 직접 넣은 문구만 유지 (주문 알림으로 덮어쓰지 않음)
     obs_text = get_custom_live_ticker_message()
@@ -3450,16 +3607,18 @@ def api_order_reject():
             "message": "🔒 한번 저장된 이전 방송 데이터는 수정할 수 없습니다. [🆕 새로운 방송 시작]으로 초기화한 후 이용해 주세요."
         }), 403
 
-    data = request.get_json(silent=True) or {}
-    order_id = data.get("order_id")
-    if not order_id:
-        return jsonify({"status": "error", "message": "주문 ID가 누락되었습니다."}), 400
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    order_id = studio_common.parse_strict_int(data.get("order_id"), min_val=1)
+    if order_id is None:
+        return jsonify({"status": "error", "message": "유효한 주문 ID가 필요합니다."}), 400
 
-    res = inventory_manager.reject_order(int(order_id))
+    res = inventory_manager.reject_order(order_id)
     if not res["success"]:
         return jsonify({"status": "error", "message": res.get("message", "반려 실패")}), 400
 
-    platform_tracker.update_order_status(int(order_id), "REJECTED")
+    platform_tracker.update_order_status(order_id, "REJECTED")
     return jsonify({
         "status": "ok",
         "message": "주문이 반려되었습니다.",
@@ -3481,11 +3640,22 @@ def api_chat_reply():
             "message": "🔒 한번 저장된 이전 방송 데이터는 수정할 수 없습니다. [🆕 새로운 방송 시작]으로 초기화한 후 이용해 주세요."
         }), 403
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     chat_id = data.get("chat_id")
-    sender = data.get("user") or data.get("sender") or "시청자"
-    message = data.get("message") or ""
-    reply_text = str(data.get("reply_text") or "").strip()
+    if chat_id is not None and (isinstance(chat_id, bool) or not isinstance(chat_id, (str, int))):
+        return jsonify({"status": "error", "message": "유효하지 않은 chat_id 형식입니다."}), 400
+    raw_user = data.get("user") if data.get("user") is not None else data.get("sender")
+    if raw_user is not None and not isinstance(raw_user, str):
+        return jsonify({"status": "error", "message": "sender/user 값은 문자열이어야 합니다."}), 400
+    sender = (raw_user or "").strip() or "시청자"
+    message, ok_msg = studio_common.parse_optional_str(data, "message", default="", strip=False)
+    if not ok_msg:
+        return jsonify({"status": "error", "message": "message 값은 문자열이어야 합니다."}), 400
+    reply_text, ok_rep = studio_common.parse_optional_str(data, "reply_text", default="")
+    if not ok_rep:
+        return jsonify({"status": "error", "message": "reply_text 값은 문자열이어야 합니다."}), 400
 
     if not reply_text:
         return jsonify({"status": "error", "message": "답변 내용을 입력해 주세요."}), 400
@@ -3524,7 +3694,9 @@ def api_chat_send():
             "message": "🔒 한번 저장된 이전 방송 데이터는 수정할 수 없습니다. [🆕 새로운 방송 시작]으로 초기화한 후 이용해 주세요."
         }), 403
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     raw_sender = str(data.get("sender") or data.get("user") or "").strip()
     platform_raw = str(data.get("platform") or "YOUTUBE").strip().upper()
     message = str(data.get("message") or "").strip()
@@ -3698,8 +3870,8 @@ def api_clear_all():
     try:
         with open(OBS_TEXT_FILE, "w", encoding="utf-8") as f:
             f.write("대기 중: 주문 또는 질문이 들어오면 AI 안내 자막이 즉시 송출됩니다.")
-    except Exception:
-        pass
+    except OSError as exc:
+        _logger.warning("Failed to reset OBS text file %s: %s", OBS_TEXT_FILE, exc)
     return jsonify({
         "status": "ok",
         "broadcast_reset_seq": _get_broadcast_reset_seq(),
@@ -3824,8 +3996,8 @@ def finalize_and_archive_broadcast_session(title=None, save_empty=True, force_sa
     try:
         with open(OBS_TEXT_FILE, "w", encoding="utf-8") as f:
             f.write(welcome_msg)
-    except Exception:
-        pass
+    except OSError as exc:
+        _logger.warning("Failed to reset welcome OBS text file %s: %s", OBS_TEXT_FILE, exc)
 
     sessions = database.get_broadcast_sessions(limit=50)
     try:
@@ -3852,7 +4024,9 @@ def api_broadcast_start_new():
     - 현재 방송 데이터(채팅, 주문, CS, 추첨, 핀 상품, 타이머, 자막)를 모두 초기 상태로 리셋하여 0부터 시작합니다.
     - 등록된 상품/재고 및 로고·테마·해상도 설정(overlay_settings)은 그대로 유지합니다.
     """
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     title = str(data.get("title") or "").strip()
     save_empty = bool(data.get("save_empty", False))
 
@@ -3911,7 +4085,9 @@ def api_broadcast_history_detail(session_id):
 def api_broadcast_restore_session(session_id):
     """선택한 이전 방송 데이터를 현재 방송 화면(관제탑/통계/스튜디오/CS)으로 다시 불러와 복원합니다."""
     global broadcast_reset_seq
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     auto_backup = bool(data.get("auto_backup_current", False))
 
     res = database.restore_broadcast_session(session_id, auto_backup_current=auto_backup)
@@ -4042,7 +4218,9 @@ def api_overlay_settings():
         return jsonify({"status": "ok", "settings": _get_merged_overlay_settings()}), 200
 
     # POST: 설정 업데이트
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     saved = database.get_overlay_state('overlay_settings', DEFAULT_OVERLAY_SETTINGS)
     if not isinstance(saved, dict):
         saved = {}
@@ -4061,6 +4239,8 @@ def api_overlay_upload_image():
     if 'file' not in request.files:
         return jsonify({"status": "error", "message": "업로드할 파일이 없습니다."}), 400
     file = request.files['file']
+    if _is_upload_exceeding_limit(file, MAX_IMAGE_UPLOAD_BYTES):
+        return jsonify({"status": "error", "code": "PAYLOAD_TOO_LARGE", "message": "이미지 파일 용량이 허용 한도(16MB)를 초과했습니다."}), 413
     if not file or file.filename == '':
         return jsonify({"status": "error", "message": "선택된 파일이 없습니다."}), 400
     if not allowed_file(file.filename):
@@ -4087,8 +4267,10 @@ def api_overlay_upload_image():
 @app.route('/api/overlay/ticker', methods=['POST'])
 def api_overlay_ticker():
     """하단 띠자막 메시지 즉시 변경 API (오직 사용자가 지정한 LIVE 안내 문구만 영구 저장)"""
-    data = request.get_json(silent=True) or {}
-    message = data.get("message", "").strip()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    message = str(data.get("message") or "").strip()
     if message:
         message = set_custom_live_ticker_message(message)
     return jsonify({"status": "ok", "message": message}), 200
@@ -4177,7 +4359,8 @@ def api_overlay_data():
         "tiktok_rtmp": tiktok_direct_streamer.get_state() if 'tiktok_direct_streamer' in globals() else {"active": False},
         "instagram_rtmp": instagram_direct_streamer.get_state() if 'instagram_direct_streamer' in globals() else {"active": False},
         "live_urls": live_urls,
-        "settings": saved_settings if isinstance(saved_settings, dict) else None
+        "settings": saved_settings if isinstance(saved_settings, dict) else None,
+        "active_scene": database.get_overlay_state("active_scene_preset", None),
     }), 200
 
 
@@ -4185,7 +4368,9 @@ def api_overlay_data():
 @app.route('/api/overlay/pin', methods=['POST'])
 def api_overlay_pin():
     """관제탑 또는 쇼호스트 뷰에서 OBS 화면에 고정할 상품을 지정하거나 해제합니다."""
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     raw_val = data.get("product_num") if "product_num" in data else data.get("product_id")
     product_num = None
     matched_prod = None
@@ -4240,6 +4425,8 @@ def _apply_and_record_mall_order(ord_data):
     full_addr = f"{addr} {addr_det}".strip()
 
     items = ord_data.get("items") or ord_data.get("order_items") or []
+    if not isinstance(items, list):
+        return 0
     recorded = 0
     for it in items:
         if not isinstance(it, dict):
@@ -4249,8 +4436,8 @@ def _apply_and_record_mall_order(ord_data):
             p_name = str(it.get("product_name") or it.get("name") or f"{p_num}번 상품").strip()
             color = str(it.get("color") or "-").strip() or "-"
             size = str(it.get("size") or "-").strip() or "-"
-            qty = max(1, int(it.get("quantity") or 1))
-            unit_price = int(it.get("unit_price") or it.get("price") or 0)
+            qty = studio_common.parse_strict_int(it.get("quantity"), min_val=1, default=1, clamp=True) or 1
+            unit_price = studio_common.parse_strict_int(it.get("unit_price") if it.get("unit_price") is not None else it.get("price"), min_val=0, default=0) or 0
 
             database.deduct_stock(p_name, color, size, qty=qty)
 
@@ -4287,7 +4474,9 @@ def api_mall_order_webhook():
     OBS 메인 주문 원장에도 구매 상품 내역을 함께 기록합니다.
     (중복 차감 방지를 위해 order_code/order_id 이력을 기록합니다.)
     """
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     order_key = str(data.get("order_code") or data.get("order_id") or "").strip()
     if order_key and not _mark_mall_order_processed(order_key):
         return jsonify({"status": "ok", "skipped_duplicate": True}), 200
@@ -4376,20 +4565,33 @@ def pull_and_apply_pending_mall_orders(mall_url=None, sync_secret=None):
         method="GET"
     )
     with urllib.request.urlopen(req, timeout=3.0) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        raw_text = resp.read().decode("utf-8", errors="replace")
+    try:
+        data = json.loads(raw_text) if raw_text else {}
+    except (ValueError, TypeError) as json_err:
+        _logger.warning("Failed to parse pending-orders JSON from %s: %s", target_url, json_err)
+        return {"pulled": 0, "applied": 0}
+    if not isinstance(data, dict):
+        return {"pulled": 0, "applied": 0}
 
     if data.get("status") != "ok":
         return {"pulled": 0, "applied": 0}
 
     orders = data.get("orders") or []
+    if not isinstance(orders, list):
+        _logger.warning("Unexpected non-list orders payload from %s: %r", target_url, type(orders).__name__)
+        return {"pulled": 0, "applied": 0}
     applied = 0
     max_id = cursor
     for ord_obj in orders:
-        oid = int(ord_obj.get("id") or 0)
+        if not isinstance(ord_obj, dict):
+            continue
+        oid = studio_common.parse_strict_int(ord_obj.get("id"), min_val=0, default=0) or 0
         if oid > max_id:
             max_id = oid
-        order_key = str(ord_obj.get("order_code") or oid)
-        if not _mark_mall_order_processed(order_key):
+        raw_code = ord_obj.get("order_code")
+        order_key = raw_code.strip() if isinstance(raw_code, str) and raw_code.strip() else (str(oid) if oid > 0 else "")
+        if not order_key or not _mark_mall_order_processed(order_key):
             continue
         _apply_and_record_mall_order(ord_obj)
         applied += 1
@@ -4534,7 +4736,9 @@ def api_agent_cloud_config():
             "is_remote": cfg["is_remote"]
         }), 200
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     cur_cfg = database.get_cloud_mall_config()
     new_url = database._normalize_mall_port_url(
         str(data.get("mall_url") if "mall_url" in data else cur_cfg["mall_url"]).strip().rstrip("/"),
@@ -4589,10 +4793,14 @@ def api_mall_manual_sync():
 @app.route('/api/overlay/timer', methods=['POST'])
 def api_overlay_timer():
     """타임세일 타이머 설정/시작/종료"""
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     active = bool(data.get("active", True))
     label = data.get("label", "특가 마감까지")
-    minutes = int(data.get("minutes", 5))
+    minutes = studio_common.parse_strict_int(data.get("minutes", 5), min_val=0, max_val=1440)
+    if minutes is None:
+        return jsonify({"status": "error", "message": "타이머 시간(minutes)은 0~1440 사이의 정수여야 합니다."}), 400
 
     from datetime import timedelta
     end_time_str = (datetime.now() + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
@@ -4620,6 +4828,7 @@ latest_camera_source = "none"
 latest_camera_intervals_ms = []
 latest_webrtc_heartbeat = 0
 _waiting_frame_cache = {}
+_waiting_frame_cache_lock = threading.RLock()
 public_tunnel_url = None
 public_tunnel_proc = None
 public_tunnel_renew_event = threading.Event()
@@ -4931,8 +5140,9 @@ def get_waiting_camera_frame(cam_id=1):
     """스마트폰 카메라 프레임 수신 전 표시할 대기 화면 JPEG 생성 (CAM 1 / CAM 2 채널별 안내 지원)"""
     global _waiting_frame_cache
     slot = _parse_cam_slot(cam_id, 1)
-    if isinstance(_waiting_frame_cache, dict) and _waiting_frame_cache.get(slot):
-        return _waiting_frame_cache[slot]
+    with _waiting_frame_cache_lock:
+        if isinstance(_waiting_frame_cache, dict) and _waiting_frame_cache.get(slot):
+            return _waiting_frame_cache[slot]
     try:
         from PIL import Image, ImageDraw, ImageFont
         img = Image.new("RGB", (720, 1280), color=(15, 23, 42))
@@ -4972,10 +5182,11 @@ def get_waiting_camera_frame(cam_id=1):
 
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=82)
-        if not isinstance(_waiting_frame_cache, dict):
-            _waiting_frame_cache = {}
-        _waiting_frame_cache[slot] = buf.getvalue()
-        return _waiting_frame_cache[slot]
+        with _waiting_frame_cache_lock:
+            if not isinstance(_waiting_frame_cache, dict):
+                _waiting_frame_cache = {}
+            _waiting_frame_cache[slot] = buf.getvalue()
+            return _waiting_frame_cache[slot]
     except Exception:
         return None
 
@@ -5098,7 +5309,9 @@ def api_remote_cam_webrtc_signal():
                     })
         return jsonify({"status": "ok", "cam": cam_slot, "offers": pending}), 200
 
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     action = str(data.get("action") or "offer").strip().lower()
     cam_slot = _parse_cam_slot(data.get("cam") or request.args.get("cam", 1), 1)
     peer_id = str(data.get("peer_id") or uuid.uuid4().hex[:12])
@@ -5137,7 +5350,9 @@ def api_remote_cam_webrtc_signal():
 @app.route('/api/camera/client-log', methods=['POST'])
 def api_camera_client_log():
     """스마트폰 브라우저의 카메라 권한/연결 상태 및 오류를 서버로 보고하여 스튜디오에 실시간 표시"""
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     slot = _parse_cam_slot(data.get("cam") or request.args.get("cam", 1), 1)
     state = str(data.get("state") or "info").strip()[:40]
     msg = str(data.get("message") or "").strip()[:180]
@@ -5154,20 +5369,18 @@ def api_camera_client_log():
     return jsonify({"status": "ok", "cam": slot}), 200
 
 
-remote_bridged_local_host_info = {
-    "local_ip": "",
-    "pc_ip": "",
-    "https_port": 5443,
-    "http_port": 5000,
-    "updated_at": 0.0,
-    "cameras": {},
-}
+_bridge_info_lock = threading.RLock()
+remote_bridged_local_host_info = _TenantScopedProxy(
+    lambda: tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["remote_bridged_local_host_info"]
+)
 
 
 @app.route('/api/agent/bridge-sync', methods=['POST'])
 def api_agent_bridge_sync():
     """방송자 로컬 PC 서버(192.168.0.69 등)가 클라우드 서버(49.50.132.140)로 실제 로컬 공유기 Wi-Fi IP 및 카메라 상태를 등록/동기화"""
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     rep_local_ip = str(data.get("local_ip") or "").strip()
     rep_pc_ip = str(data.get("pc_ip") or rep_local_ip).strip()
     self_ip = get_local_ip()
@@ -5177,31 +5390,47 @@ def api_agent_bridge_sync():
     if not is_test_sync and rep_local_ip == self_ip and rep_pc_ip == self_ip:
         return jsonify({"status": "ignored", "reason": "self_ip"}), 200
 
+    raw_https = data.get("https_port")
+    if isinstance(raw_https, bool):
+        return jsonify({"status": "error", "message": "https_port 값이 올바르지 않습니다."}), 400
+    https_port = 5443 if raw_https in (None, "", 0) else studio_common.parse_strict_int(raw_https, min_val=1, max_val=65535)
+    if https_port is None:
+        return jsonify({"status": "error", "message": "https_port 값이 올바르지 않습니다."}), 400
+    raw_http = data.get("http_port")
+    if isinstance(raw_http, bool):
+        return jsonify({"status": "error", "message": "http_port 값이 올바르지 않습니다."}), 400
+    http_port = 5000 if raw_http in (None, "", 0) else studio_common.parse_strict_int(raw_http, min_val=1, max_val=65535)
+    if http_port is None:
+        return jsonify({"status": "error", "message": "http_port 값이 올바르지 않습니다."}), 400
+
     now_t = time.time()
-    if rep_local_ip:
-        remote_bridged_local_host_info["local_ip"] = rep_local_ip
-        remote_bridged_local_host_info["pc_ip"] = rep_pc_ip or rep_local_ip
-        remote_bridged_local_host_info["https_port"] = int(data.get("https_port") or 5443)
-        remote_bridged_local_host_info["http_port"] = int(data.get("http_port") or 5000)
-        remote_bridged_local_host_info["updated_at"] = now_t
-        cams_data = data.get("cameras")
-        if isinstance(cams_data, dict):
-            remote_bridged_local_host_info["cameras"] = cams_data
-            with latest_camera_lock:
-                for slot_num in (1, 2):
-                    c_info = cams_data.get(str(slot_num)) or cams_data.get(slot_num)
-                    if isinstance(c_info, dict):
-                        c_state = str(c_info.get("client_state") or "idle")
-                        if c_state in ("page_loaded", "requesting_camera", "streaming", "permission_denied", "no_mediadevices"):
-                            camera_channels[slot_num]["client_state"] = c_state
-                            camera_channels[slot_num]["client_message"] = str(c_info.get("client_message") or "")[:180]
-                            camera_channels[slot_num]["client_ip"] = str(c_info.get("client_ip") or "")
-                            camera_channels[slot_num]["client_updated_at"] = now_t
+    bridge_info = tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["remote_bridged_local_host_info"]
+    with _bridge_info_lock:
+        if rep_local_ip:
+            bridge_info["local_ip"] = rep_local_ip
+            bridge_info["pc_ip"] = rep_pc_ip or rep_local_ip
+            bridge_info["https_port"] = https_port
+            bridge_info["http_port"] = http_port
+            bridge_info["updated_at"] = now_t
+            cams_data = data.get("cameras")
+            if isinstance(cams_data, dict):
+                bridge_info["cameras"] = cams_data
+                with latest_camera_lock:
+                    for slot_num in (1, 2):
+                        c_info = cams_data.get(str(slot_num)) or cams_data.get(slot_num)
+                        if isinstance(c_info, dict):
+                            c_state = str(c_info.get("client_state") or "idle")
+                            if c_state in ("page_loaded", "requesting_camera", "streaming", "permission_denied", "no_mediadevices"):
+                                camera_channels[slot_num]["client_state"] = c_state
+                                camera_channels[slot_num]["client_message"] = str(c_info.get("client_message") or "")[:180]
+                                camera_channels[slot_num]["client_ip"] = str(c_info.get("client_ip") or "")
+                                camera_channels[slot_num]["client_updated_at"] = now_t
+        bridged_local_ip = bridge_info.get("local_ip", "")
 
     return jsonify({
         "status": "ok",
         "cam_token": get_studio_cam_token(),
-        "bridged_local_ip": remote_bridged_local_host_info["local_ip"],
+        "bridged_local_ip": bridged_local_ip,
     }), 200
 
 
@@ -5215,12 +5444,14 @@ def api_camera_host_info():
     wifi_ip = bridged_wifi_ip or setup_upnp_cross_subnet_bridge(ip) or ip
 
     # 로컬 PC 에이전트가 원격 브릿지로 등록한 실제 공유기 Wi-Fi IP(예: 192.168.0.69)가 있으면 클라우드 자체 VPC IP(192.168.0.6) 대신 최우선 사용
-    bridge_fresh = (
-        bool(remote_bridged_local_host_info.get("local_ip"))
-        and (now - float(remote_bridged_local_host_info.get("updated_at") or 0.0)) < 30.0
-    )
-    eff_wifi_ip = remote_bridged_local_host_info["local_ip"] if bridge_fresh else wifi_ip
-    eff_pc_ip = remote_bridged_local_host_info["pc_ip"] if bridge_fresh else ip
+    bridge_info = tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["remote_bridged_local_host_info"]
+    with _bridge_info_lock:
+        b_local_ip = bridge_info.get("local_ip") or ""
+        b_pc_ip = bridge_info.get("pc_ip") or ""
+        b_updated_at = float(bridge_info.get("updated_at") or 0.0)
+    bridge_fresh = bool(b_local_ip) and (now - b_updated_at) < 30.0
+    eff_wifi_ip = b_local_ip if bridge_fresh else wifi_ip
+    eff_pc_ip = b_pc_ip if bridge_fresh else ip
 
     port = int(os.getenv("SERVER_PORT", 5000))
     https_port = int(os.getenv("HTTPS_PORT", 5443))
@@ -5299,7 +5530,9 @@ def api_camera_switcher():
     global latest_camera_frame, latest_camera_timestamp, latest_camera_seq, latest_camera_source
     switcher = get_camera_switcher_state()
     if request.method == 'POST':
-        data = request.get_json(silent=True) or {}
+        data, err = studio_common.read_json_dict()
+        if err:
+            return err
         with camera_switcher_lock:
             action = str(data.get("action") or "").strip().lower()
             if action == "toggle":
@@ -5315,10 +5548,9 @@ def api_camera_switcher():
                 if pp in ("bottom-right", "top-right", "bottom-left", "top-left"):
                     camera_switcher_state["pip_position"] = pp
             if "pip_scale" in data:
-                try:
-                    camera_switcher_state["pip_scale"] = max(0.20, min(0.48, float(data.get("pip_scale"))))
-                except Exception:
-                    pass
+                parsed_scale = studio_common.parse_strict_float(data.get("pip_scale"), min_val=0.20, max_val=0.48, clamp=True)
+                if parsed_scale is not None:
+                    camera_switcher_state["pip_scale"] = parsed_scale
             if "cam1_label" in data and str(data.get("cam1_label") or "").strip():
                 camera_switcher_state["cam1_label"] = str(data.get("cam1_label")).strip()[:36]
             if "cam2_label" in data and str(data.get("cam2_label") or "").strip():
@@ -5369,12 +5601,14 @@ def api_camera_renew_url():
     port = int(os.getenv("SERVER_PORT", 5000))
     https_port = int(os.getenv("HTTPS_PORT", 5443))
     wifi_ip = setup_upnp_cross_subnet_bridge(ip, ports=(https_port, port), force=True) or ip
-    bridge_fresh = (
-        bool(remote_bridged_local_host_info.get("local_ip"))
-        and (now - float(remote_bridged_local_host_info.get("updated_at") or 0.0)) < 30.0
-    )
-    eff_wifi_ip = remote_bridged_local_host_info["local_ip"] if bridge_fresh else wifi_ip
-    eff_pc_ip = remote_bridged_local_host_info["pc_ip"] if bridge_fresh else ip
+    bridge_info = tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["remote_bridged_local_host_info"]
+    with _bridge_info_lock:
+        b_local_ip = bridge_info.get("local_ip") or ""
+        b_pc_ip = bridge_info.get("pc_ip") or ""
+        b_updated_at = float(bridge_info.get("updated_at") or 0.0)
+    bridge_fresh = bool(b_local_ip) and (now - b_updated_at) < 30.0
+    eff_wifi_ip = b_local_ip if bridge_fresh else wifi_ip
+    eff_pc_ip = b_pc_ip if bridge_fresh else ip
     _, req_host = _extract_request_hostname_and_scheme()
     ext_host = req_host if req_host not in ("localhost", "127.0.0.1") else eff_wifi_ip
     cam_tok = get_studio_cam_token(force_new=True)
@@ -6318,7 +6552,9 @@ def api_overlay_vdo_ninja():
     """VDO.Ninja 스트림 ID, 오디오 수음 모드(원음 고감도 vs 소음억제) 및 서버 내장 자동 수신 브릿지 상태 조회/제어"""
     import random
     if request.method == 'POST':
-        data = request.get_json(silent=True) or {}
+        data, err = studio_common.read_json_dict()
+        if err:
+            return err
         stream_id = re.sub(r'[^a-zA-Z0-9_-]', '', str(data.get('stream_id') or '')).strip()
         if not stream_id:
             stream_id = f"livecam_{random.randint(1000, 9999)}"
@@ -6370,7 +6606,9 @@ def api_overlay_vdo_ninja():
 @app.route('/api/camera/webrtc/offer', methods=['POST'])
 def api_camera_webrtc_offer():
     """PC 뷰어(스튜디오/OBS/쇼호스트)가 스마트폰 카메라(CAM 1 / CAM 2)에 P2P 연결 Offer 등록 (서브넷 간 mDNS .local -> 실제 LAN IP 자동 변환)"""
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     peer_id = str(data.get("peer_id") or uuid.uuid4().hex[:12])
     cam_slot = _parse_cam_slot(data.get("cam") or request.args.get("cam", 1), 1)
     offer = data.get("offer")
@@ -6432,7 +6670,9 @@ def api_camera_webrtc_get_offers():
 def api_camera_webrtc_post_answer():
     """스마트폰 카메라(CAM 1 / CAM 2)가 생성한 WebRTC SDP Answer를 등록"""
     global latest_webrtc_heartbeat
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     peer_id = str(data.get("peer_id") or "")
     cam_slot = _parse_cam_slot(data.get("cam") or request.args.get("cam", 1), 1)
     answer = data.get("answer")
@@ -7616,6 +7856,8 @@ def api_host_data():
     except Exception:
         pass
 
+    host_tip = chat_mood_analyzer.analyze_recent_chats(recent_chats)
+
     return jsonify({
         "status": "ok",
         "is_live": any_live,
@@ -7636,6 +7878,7 @@ def api_host_data():
         "instagram_viewers": platform_tracker.get_instagram_viewers_summary(),
         "recent_questions": recent_questions,
         "recent_chats": recent_chats,
+        "host_tip": host_tip,
         "host_view_mode": view_state,
         "platform_screens": platform_screens,
         "site_mirror": host_site_mirror.get_state(),
@@ -7646,6 +7889,25 @@ def api_host_data():
     }), 200
 
 
+@app.route('/api/host/chat-tip', methods=['GET'])
+def api_host_chat_tip():
+    """R5: 최근 채팅 분위기 오프라인 규칙 분석 기반 쇼호스트 1줄 팁 단독 조회 API"""
+    conn = database.get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT id, platform, sender, message, category, ai_reply, chat_time
+            FROM chats
+            ORDER BY id DESC
+            LIMIT 100
+        """)
+        recent_chats = [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+    tip = chat_mood_analyzer.analyze_recent_chats(recent_chats)
+    return jsonify({"status": "ok", "tip": tip}), 200
+
+
 @app.route('/api/host/view-mode', methods=['POST'])
 def api_host_set_view_mode():
     """
@@ -7654,7 +7916,9 @@ def api_host_set_view_mode():
     - 하위 호환을 위해 "DEFAULT", "PRODUCTS" 요청은 "MONITOR"로 매핑됩니다.
     - 유튜브/틱톡/인스타그램 선택 시 실제 해당 웹사이트 라이브 방송 페이지를 브라우저로 열어 1열 화면을 송출합니다.
     """
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     raw_mode = str(data.get("mode") or "MONITOR").strip().upper()
     if raw_mode in ("DEFAULT", "PRODUCTS", "") or raw_mode not in ("MONITOR", "YOUTUBE", "TIKTOK", "INSTAGRAM"):
         mode = "MONITOR"
@@ -7737,8 +8001,12 @@ def api_host_site_mirror_state():
 @app.route('/api/host/site-mirror/start', methods=['POST'])
 def api_host_site_mirror_start():
     """쇼호스트 디렉팅 스튜디오에서 별도 브라우저 창을 열고 실시간 화면을 쇼호스트 뷰에 송출합니다."""
-    data = request.get_json(silent=True) or {}
-    url = (data.get("url") or "https://www.naver.com").strip()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    url, ok_url = studio_common.parse_optional_str(data, "url", default="https://www.naver.com")
+    if not ok_url:
+        return jsonify({"status": "error", "message": "url 값은 문자열이어야 합니다."}), 400
     state = host_site_mirror.start(url)
     return jsonify({
         "status": "ok",
@@ -7750,7 +8018,9 @@ def api_host_site_mirror_start():
 @app.route('/api/host/site-mirror/action', methods=['POST'])
 def api_host_site_mirror_action():
     """관리자 사이트 컨트롤러 창에서의 클릭, 휠 스크롤, 키 입력, 주소 이동을 실시간 실행합니다."""
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     state = host_site_mirror.dispatch_action(data)
     return jsonify({
         "status": "ok",
@@ -7835,35 +8105,31 @@ def api_host_site_mirror_stream():
 # ▶️ 유튜브 채널 직접 연결 (실시간 채팅 수집 & RTMP 직접 방송 송출) 엔진
 # ==========================================
 
-class YouTubeDirectChatPoller:
+def _bind_tenant_runtime_context(tenant_slug: str = "", obs_db_path: Optional[str] = None):
+    slug = tenant_core.normalize_tenant_slug(tenant_slug)
+    if not slug:
+        from contextlib import nullcontext
+        return nullcontext()
+    resolved_db = obs_db_path
+    if not resolved_db:
+        try:
+            t_rec = database.get_tenant_by_slug(slug)
+            if isinstance(t_rec, dict) and t_rec.get("obs_db_path"):
+                resolved_db = str(t_rec["obs_db_path"])
+        except Exception:
+            resolved_db = None
+    return database.tenant_obs_db_context(resolved_db, tenant_slug=slug)
+
+
+class YouTubeDirectChatPoller(BaseDirectChatPoller):
     """
     별도 브라우저 확장 프로그램이나 API 키 없이 유튜브 채널 주소(@핸들, /channel/..., watch?v=...)에서
     현재 진행 중인 라이브 방송을 자동으로 찾아 실시간 채팅을 직접 수집·연동하는 매니저
     """
-    def __init__(self):
-        from collections import deque
-        self.lock = Lock()
-        self.active = False
-        self.channel_input = ""
+    def __init__(self, tenant_slug: str = "", obs_db_path: Optional[str] = None):
+        super().__init__(tenant_slug=tenant_slug, obs_db_path=obs_db_path)
         self.video_id = ""
-        self.broadcast_title = ""
-        self.status_text = "대기 중"
-        self.last_error = ""
-        self.collected_count = 0
-        self.last_chat_at = None
-        self.seen_ids = deque(maxlen=5000)
         self._initialized_video_id = ""
-        self._worker_thread = None
-        self._stop_flag = False
-        self._worker_gen = 0
-
-    def _sleep_interruptible(self, seconds, my_gen):
-        end_t = time.time() + float(seconds)
-        while time.time() < end_t:
-            if self._stop_flag or not self.active or self._worker_gen != my_gen:
-                return False
-            time.sleep(min(0.4, max(0.05, end_t - time.time())))
-        return not (self._stop_flag or not self.active or self._worker_gen != my_gen)
 
     def normalize_youtube_target(self, raw_input):
         s = (raw_input or "").strip()
@@ -7897,35 +8163,22 @@ class YouTubeDirectChatPoller:
         if not target_url:
             return {"ok": False, "message": "유튜브 채널 주소(@핸들) 또는 라이브 방송 URL을 입력해 주세요."}
 
+        my_gen = self._begin_connect(
+            channel_input=clean_input,
+            status_text="유튜브 라이브 방송 연결 확인 중...",
+        )
         with self.lock:
-            self._worker_gen += 1
-            my_gen = self._worker_gen
-            self._stop_flag = False
-            self.active = True
-            self.channel_input = clean_input
             self.video_id = explicit_vid
-            self.broadcast_title = ""
-            self.status_text = "유튜브 라이브 방송 연결 확인 중..."
-            self.last_error = ""
         try:
             database.set_overlay_state("youtube_channel_input", self.channel_input)
         except Exception:
             pass
 
-        self._worker_thread = threading.Thread(
-            target=self._poll_loop,
-            args=(target_url, explicit_vid, my_gen),
-            daemon=True
-        )
-        self._worker_thread.start()
+        self._spawn_worker(self._poll_loop, args=(target_url, explicit_vid, my_gen))
         return {"ok": True, "message": "유튜브 채널 실시간 채팅 연결을 시작했습니다.", "state": self.get_state()}
 
     def disconnect(self):
-        with self.lock:
-            self._worker_gen += 1
-            self._stop_flag = True
-            self.active = False
-            self.status_text = "연결 해제됨"
+        self._disconnect_base()
         return {"ok": True, "message": "유튜브 채널 채팅 연결이 해제되었습니다.", "state": self.get_state()}
 
     def get_state(self):
@@ -7933,16 +8186,9 @@ class YouTubeDirectChatPoller:
             ch_in = self.channel_input or database.get_overlay_state("youtube_channel_input", "")
             if "???" in ch_in:
                 ch_in = "@더바인-0313"
-            return {
-                "active": self.active,
-                "channel_input": ch_in,
-                "video_id": self.video_id,
-                "broadcast_title": self.broadcast_title,
-                "status_text": self.status_text,
-                "last_error": self.last_error,
-                "collected_count": self.collected_count,
-                "last_chat_at": self.last_chat_at
-            }
+            state = self._base_state_dict(ch_in)
+            state["video_id"] = self.video_id
+            return state
 
     def _extract_viewers_from_html(self, html_text):
         """
@@ -8005,6 +8251,8 @@ class YouTubeDirectChatPoller:
             "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7"
         })
 
+        ctx = _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path)
+        ctx.__enter__()
         try:
             while not self._stop_flag and self.active and self._worker_gen == my_gen:
                 try:
@@ -8314,15 +8562,16 @@ class YouTubeDirectChatPoller:
                             break
 
                 except Exception as e:
-                    with self.lock:
-                        if self._worker_gen == my_gen:
-                            self.last_error = str(e)
-                            self.status_text = "채팅 재연결 시도 중..."
+                    self._record_worker_error(my_gen, e, "채팅 재연결 시도 중...")
                     if not self._sleep_interruptible(5.0, my_gen):
                         break
         finally:
             try:
                 session.close()
+            except Exception:
+                pass
+            try:
+                ctx.__exit__(None, None, None)
             except Exception:
                 pass
 
@@ -8333,18 +8582,39 @@ class YouTubeDirectStreamer:
     스마트폰 카메라/PC 스튜디오의 실시간 마이크 음성(PCM)을
     FFmpeg(H.264 + AAC)를 통해 유튜브 라이브 RTMP 서버(rtmp://a.rtmp.youtube.com/live2)로 직접 송출하는 매니저
     """
-    def __init__(self):
-        from collections import deque
+    def __init__(self, tenant_slug: str = "", obs_db_path: Optional[str] = None):
+        self._init_streamer_state(
+            rtmp_url="rtmp://a.rtmp.youtube.com/live2",
+            video_bitrate_kbps=4500,
+            keyframe_interval_sec=1,
+            scope_seconds=10,
+            start_telemetry_thread=True,
+            tenant_slug=tenant_slug,
+            obs_db_path=obs_db_path,
+        )
+
+    def _init_streamer_state(
+        self,
+        rtmp_url: str = "rtmp://a.rtmp.youtube.com/live2",
+        video_bitrate_kbps: int = 4500,
+        keyframe_interval_sec: int = 1,
+        scope_seconds: int = 10,
+        start_telemetry_thread: bool = True,
+        tenant_slug: str = "",
+        obs_db_path: Optional[str] = None,
+    ):
+        self.tenant_slug = str(tenant_slug or "").strip().lower()
+        self.obs_db_path = str(obs_db_path) if obs_db_path else None
         self.lock = Lock()
         self.active = False
-        self.rtmp_url = "rtmp://a.rtmp.youtube.com/live2"
+        self.rtmp_url = rtmp_url
         self.stream_key = ""
         self.width = 720
         self.height = 1280
         self.fps = 30
-        self.video_bitrate_kbps = 4500
+        self.video_bitrate_kbps = video_bitrate_kbps
         self.audio_bitrate_kbps = 128
-        self.keyframe_interval_sec = 1
+        self.keyframe_interval_sec = keyframe_interval_sec
         self.started_at = None
         self.frames_sent = 0
         self.status_text = "대기 중"
@@ -8406,9 +8676,9 @@ class YouTubeDirectStreamer:
         self._last_effective_gain_x = 1.6
         self._raw_noise_floor_rms = 22.0
         self._agc_hold_chunks = 0
-        # 🔬 음파 분석기: 3지점(raw=서버 도착 원음 / dsp=가공 후 / out=FFmpeg 최종 송출) 최근 10초 Int16 PCM 링버퍼
+        # 🔬 음파 분석기: 3지점(raw=서버 도착 원음 / dsp=가공 후 / out=FFmpeg 최종 송출) Int16 PCM 링버퍼
         self._scope_taps = {"raw": bytearray(), "dsp": bytearray(), "out": bytearray()}
-        self._scope_max_bytes = 48000 * 2 * 10
+        self._scope_max_bytes = 48000 * 2 * int(scope_seconds)
         self._scope_lock = threading.Lock()
         self._dsp_bypass = False  # A/B 비교용: True면 _apply_gain_to_array 가공을 건너뛰고 원음 그대로 통과
         self._last_raw_rms_db = -60.0
@@ -8490,8 +8760,34 @@ class YouTubeDirectStreamer:
         }
         self._diag_history = []
         self._diag_log_path = os.path.join(app.root_path, "video_latency_diag.jsonl")
-        self._telemetry_thread = threading.Thread(target=self._telemetry_collector_loop, daemon=True)
-        self._telemetry_thread.start()
+        self._secondary_streamers = []
+        self._secondary_streamers_bound = False
+        self._telemetry_thread = None
+        if start_telemetry_thread:
+            self._telemetry_thread = threading.Thread(target=self._telemetry_collector_loop, daemon=True)
+            self._telemetry_thread.start()
+
+    def _compute_current_fps(self) -> float:
+        now_pc = time.perf_counter()
+        if self.active and self._frame_perf_times:
+            recent_ft = [t for t in self._frame_perf_times if (now_pc - t) <= 1.5]
+            if len(recent_ft) >= 2:
+                span = recent_ft[-1] - recent_ft[0]
+                raw_fps = (len(recent_ft) - 1) / span if span > 0.05 else float(self.fps)
+                return round(min(float(self.fps), max(0.0, raw_fps)), 1)
+            if len(recent_ft) == 1:
+                return float(self.fps)
+        return 0.0
+
+    def _encoder_display_label(self) -> str:
+        hw_enc = self._detect_hw_encoder()
+        if hw_enc == "h264_nvenc":
+            return "NVIDIA NVENC H.264 (ULL · CBR)"
+        if hw_enc == "h264_qsv":
+            return "Intel QuickSync H.264 (CBR)"
+        if hw_enc == "h264_amf":
+            return "AMD HW H.264 (ULL · CBR)"
+        return "x264 ZeroLatency (CBR)"
 
     def _compute_agc_target_params(self, gain_pct=None):
         """
@@ -9466,32 +9762,44 @@ class YouTubeDirectStreamer:
         return proxy_srv, local_port
 
     def start(self, rtmp_url=None, stream_key=None, width=720, height=1280, fps=30, video_bitrate_kbps=None, audio_bitrate_kbps=None, keyframe_interval_sec=None, is_auto_restart=False):
-        rtmp_base = (rtmp_url or self.rtmp_url or database.get_overlay_state("youtube_rtmp_url", "rtmp://a.rtmp.youtube.com/live2") or "rtmp://a.rtmp.youtube.com/live2").strip()
-        s_key = (stream_key or self.stream_key or database.get_overlay_state("youtube_stream_key", "")).strip()
+        persist_yt = (self.__class__ is YouTubeDirectStreamer)
+        if persist_yt:
+            rtmp_base = (rtmp_url or self.rtmp_url or database.get_overlay_state("youtube_rtmp_url", "rtmp://a.rtmp.youtube.com/live2") or "rtmp://a.rtmp.youtube.com/live2").strip()
+            s_key = (stream_key or self.stream_key or database.get_overlay_state("youtube_stream_key", "")).strip()
+        else:
+            rtmp_base = (rtmp_url or self.rtmp_url or "").strip()
+            s_key = (stream_key or self.stream_key or "").strip()
         if not s_key:
             return {"ok": False, "message": "유튜브 스트림 키(Stream Key)를 입력해 주세요."}
 
-        saved_v_kbps = database.get_overlay_state("youtube_video_bitrate_kbps", 4500)
-        if saved_v_kbps == 6800 and video_bitrate_kbps is None:
-            saved_v_kbps = 4500
-        saved_a_kbps = database.get_overlay_state("youtube_audio_bitrate_kbps", 128)
-        saved_kf_sec = database.get_overlay_state("youtube_keyframe_sec", 1)
-        if saved_kf_sec == 2 and keyframe_interval_sec is None:
-            saved_kf_sec = 1
+        if persist_yt:
+            saved_v_kbps = database.get_overlay_state("youtube_video_bitrate_kbps", 4500)
+            if saved_v_kbps == 6800 and video_bitrate_kbps is None:
+                saved_v_kbps = 4500
+            saved_a_kbps = database.get_overlay_state("youtube_audio_bitrate_kbps", 128)
+            saved_kf_sec = database.get_overlay_state("youtube_keyframe_sec", 1)
+            if saved_kf_sec == 2 and keyframe_interval_sec is None:
+                saved_kf_sec = 1
+        else:
+            saved_v_kbps = self.video_bitrate_kbps or 4500
+            saved_a_kbps = self.audio_bitrate_kbps or 128
+            saved_kf_sec = self.keyframe_interval_sec or 1
         saved_gain_pct = database.get_overlay_state("youtube_audio_gain_pct", 240)
-        v_kbps = max(1000, min(18000, int(video_bitrate_kbps if video_bitrate_kbps is not None else (saved_v_kbps or 4500))))
+        lo_v, hi_v = getattr(self, "_v_kbps_bounds", (1000, 18000))
+        v_kbps = max(lo_v, min(hi_v, int(video_bitrate_kbps if video_bitrate_kbps is not None else (saved_v_kbps or 4500))))
         a_kbps = max(64, min(320, int(audio_bitrate_kbps if audio_bitrate_kbps is not None else (saved_a_kbps or 128))))
         kf_sec = max(1, min(4, int(keyframe_interval_sec if keyframe_interval_sec is not None else (saved_kf_sec or 1))))
         gain_pct = max(50, min(1200, int(saved_gain_pct or 240)))
 
-        try:
-            database.set_overlay_state("youtube_rtmp_url", rtmp_base)
-            database.set_overlay_state("youtube_stream_key", s_key)
-            database.set_overlay_state("youtube_video_bitrate_kbps", v_kbps)
-            database.set_overlay_state("youtube_audio_bitrate_kbps", a_kbps)
-            database.set_overlay_state("youtube_keyframe_sec", kf_sec)
-        except Exception:
-            pass
+        if persist_yt:
+            try:
+                database.set_overlay_state("youtube_rtmp_url", rtmp_base)
+                database.set_overlay_state("youtube_stream_key", s_key)
+                database.set_overlay_state("youtube_video_bitrate_kbps", v_kbps)
+                database.set_overlay_state("youtube_audio_bitrate_kbps", a_kbps)
+                database.set_overlay_state("youtube_keyframe_sec", kf_sec)
+            except Exception as exc:
+                _logger.warning("Failed to persist YouTube streamer state: %s", exc)
 
         self.stop(user_initiated=False)
         self._resolve_rtmp_host_ip(rtmp_base)
@@ -9775,86 +10083,87 @@ class YouTubeDirectStreamer:
             pass
 
         def _watchdog_worker():
-            start_t = time.time()
-            rehandshake_done = 0
-            last_probe_t = 0.0
-            while True:
-                time.sleep(1.0)
-                with self.lock:
-                    if not self._user_requested_active or getattr(self, "_onair_watchdog_gen", 0) != my_gen:
-                        return
-                    cur_rtmp_url = self.rtmp_url
-                    cur_stream_key = self.stream_key
-                    cur_w = self.width
-                    cur_h = self.height
-                    cur_fps = self.fps
-                    cur_v_kbps = self.video_bitrate_kbps
-                    cur_a_kbps = self.audio_bitrate_kbps
-                    cur_kf_sec = self.keyframe_interval_sec
-
-                now_t = time.time()
-                elapsed = now_t - start_t
-
-                if (now_t - last_probe_t) >= 4.0 and elapsed >= 5.0:
-                    last_probe_t = now_t
-                    try:
-                        self.inspect_youtube_live_latency(force=True)
-                    except Exception:
-                        pass
-
-                chat_vid = ""
-                if "youtube_chat_poller" in globals() and youtube_chat_poller is not None:
-                    with youtube_chat_poller.lock:
-                        chat_vid = youtube_chat_poller.video_id or ""
-                manifest_live = bool(self._yt_manifest_cache.get("is_live") and self._yt_manifest_cache.get("video_id"))
-                live_vid = chat_vid or (self._yt_manifest_cache.get("video_id") if manifest_live else "")
-
-                if live_vid:
-                    print(f"🟢 [YouTube 자동 온에어 워치독] 유튜브 실제 라이브 온에어 확인 완료! (video_id={live_vid})", flush=True)
-                    with self.lock:
-                        if self.active and getattr(self, "_onair_watchdog_gen", 0) == my_gen:
-                            self.status_text = f"🟢 유튜브 실제 라이브 온에어 연결됨 ({live_vid}) · {cur_w}x{cur_h} {cur_fps}fps"
-                            self.last_error = ""
-                    try:
-                        mark_live_broadcast_started()
-                    except Exception:
-                        pass
-                    return
-
-                # 18초 및 38초 시점에도 아직 유튜브가 '스트림 준비 중'이면 자동으로 RTMP 헤더 재전송(Re-Handshake)
-                if (elapsed >= 18.0 and rehandshake_done == 0) or (elapsed >= 38.0 and rehandshake_done == 1):
-                    rehandshake_done += 1
-                    print(
-                        f"🔄 [YouTube 자동 온에어 워치독] 유튜브 서버 '스트림 준비 중' 자동 깨우기용 "
-                        f"{rehandshake_done}차 RTMP 시퀀스 헤더 재전송(Re-Handshake) 실행...",
-                        flush=True
-                    )
+            with _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path):
+                start_t = time.time()
+                rehandshake_done = 0
+                last_probe_t = 0.0
+                while True:
+                    time.sleep(1.0)
                     with self.lock:
                         if not self._user_requested_active or getattr(self, "_onair_watchdog_gen", 0) != my_gen:
                             return
-                        self.status_text = f"🟡 유튜브 온에어 대기 중 ({rehandshake_done}차 신호 재전송)..."
-                    try:
-                        self.start(
-                            rtmp_url=cur_rtmp_url,
-                            stream_key=cur_stream_key,
-                            width=cur_w,
-                            height=cur_h,
-                            fps=cur_fps,
-                            video_bitrate_kbps=cur_v_kbps,
-                            audio_bitrate_kbps=cur_a_kbps,
-                            keyframe_interval_sec=cur_kf_sec,
-                            is_auto_restart=True
-                        )
-                    except Exception as e:
-                        print(f"⚠️ [YouTube 자동 온에어 워치독 경고] {e}", flush=True)
+                        cur_rtmp_url = self.rtmp_url
+                        cur_stream_key = self.stream_key
+                        cur_w = self.width
+                        cur_h = self.height
+                        cur_fps = self.fps
+                        cur_v_kbps = self.video_bitrate_kbps
+                        cur_a_kbps = self.audio_bitrate_kbps
+                        cur_kf_sec = self.keyframe_interval_sec
 
-                if elapsed >= 30.0:
-                    with self.lock:
-                        if self.active and getattr(self, "_onair_watchdog_gen", 0) == my_gen and not self.last_error:
-                            self.status_text = "🟡 RTMP 신호 전송 중 — 유튜브 실제 라이브 아직 미시작"
-                            self.last_error = "유튜브 RTMP 서버로 영상은 전송 중이나, 실제 유튜브 라이브가 아직 켜지지 않았습니다. 유튜브 스튜디오 [스트림] 화면 우측 상단의 [실시간 스트리밍 시작] 버튼을 누르거나, [관리] → [스트림 예약] → [추가 설정]에서 '자동 시작'을 켜주세요."
-                if elapsed >= 90.0:
-                    return
+                    now_t = time.time()
+                    elapsed = now_t - start_t
+
+                    if (now_t - last_probe_t) >= 4.0 and elapsed >= 5.0:
+                        last_probe_t = now_t
+                        try:
+                            self.inspect_youtube_live_latency(force=True)
+                        except Exception:
+                            pass
+
+                    chat_vid = ""
+                    if "youtube_chat_poller" in globals() and youtube_chat_poller is not None:
+                        with youtube_chat_poller.lock:
+                            chat_vid = youtube_chat_poller.video_id or ""
+                    manifest_live = bool(self._yt_manifest_cache.get("is_live") and self._yt_manifest_cache.get("video_id"))
+                    live_vid = chat_vid or (self._yt_manifest_cache.get("video_id") if manifest_live else "")
+
+                    if live_vid:
+                        print(f"🟢 [YouTube 자동 온에어 워치독] 유튜브 실제 라이브 온에어 확인 완료! (video_id={live_vid})", flush=True)
+                        with self.lock:
+                            if self.active and getattr(self, "_onair_watchdog_gen", 0) == my_gen:
+                                self.status_text = f"🟢 유튜브 실제 라이브 온에어 연결됨 ({live_vid}) · {cur_w}x{cur_h} {cur_fps}fps"
+                                self.last_error = ""
+                        try:
+                            mark_live_broadcast_started()
+                        except Exception:
+                            pass
+                        return
+
+                    # 18초 및 38초 시점에도 아직 유튜브가 '스트림 준비 중'이면 자동으로 RTMP 헤더 재전송(Re-Handshake)
+                    if (elapsed >= 18.0 and rehandshake_done == 0) or (elapsed >= 38.0 and rehandshake_done == 1):
+                        rehandshake_done += 1
+                        print(
+                            f"🔄 [YouTube 자동 온에어 워치독] 유튜브 서버 '스트림 준비 중' 자동 깨우기용 "
+                            f"{rehandshake_done}차 RTMP 시퀀스 헤더 재전송(Re-Handshake) 실행...",
+                            flush=True
+                        )
+                        with self.lock:
+                            if not self._user_requested_active or getattr(self, "_onair_watchdog_gen", 0) != my_gen:
+                                return
+                            self.status_text = f"🟡 유튜브 온에어 대기 중 ({rehandshake_done}차 신호 재전송)..."
+                        try:
+                            self.start(
+                                rtmp_url=cur_rtmp_url,
+                                stream_key=cur_stream_key,
+                                width=cur_w,
+                                height=cur_h,
+                                fps=cur_fps,
+                                video_bitrate_kbps=cur_v_kbps,
+                                audio_bitrate_kbps=cur_a_kbps,
+                                keyframe_interval_sec=cur_kf_sec,
+                                is_auto_restart=True
+                            )
+                        except Exception as e:
+                            print(f"⚠️ [YouTube 자동 온에어 워치독 경고] {e}", flush=True)
+
+                    if elapsed >= 30.0:
+                        with self.lock:
+                            if self.active and getattr(self, "_onair_watchdog_gen", 0) == my_gen and not self.last_error:
+                                self.status_text = "🟡 RTMP 신호 전송 중 — 유튜브 실제 라이브 아직 미시작"
+                                self.last_error = "유튜브 RTMP 서버로 영상은 전송 중이나, 실제 유튜브 라이브가 아직 켜지지 않았습니다. 유튜브 스튜디오 [스트림] 화면 우측 상단의 [실시간 스트리밍 시작] 버튼을 누르거나, [관리] → [스트림 예약] → [추가 설정]에서 '자동 시작'을 켜주세요."
+                    if elapsed >= 90.0:
+                        return
 
         threading.Thread(target=_watchdog_worker, daemon=True).start()
 
@@ -10295,29 +10604,30 @@ class YouTubeDirectStreamer:
             self.status_text = f"🔄 네트워크 순단 자동 복구 및 RTMP 재연결 중... ({attempt}회)"
 
         def _restart_worker():
-            try:
-                time.sleep(2.5)
-                with self.lock:
-                    still_wanted = self._user_requested_active
-                    already_active = self.active and (self._proc is not None and self._proc.poll() is None)
-                if still_wanted and not already_active:
-                    print(f"🔄 [RTMP 자가 복구] 송출 파이프 자동 재시작 시도 ({attempt}회 / 사유: {reason})", flush=True)
-                    self.start(
-                        rtmp_url=self.rtmp_url,
-                        stream_key=self.stream_key,
-                        width=self.width,
-                        height=self.height,
-                        fps=self.fps,
-                        video_bitrate_kbps=self.video_bitrate_kbps,
-                        audio_bitrate_kbps=self.audio_bitrate_kbps,
-                        keyframe_interval_sec=self.keyframe_interval_sec,
-                        is_auto_restart=True
-                    )
-            except Exception as e:
-                print(f"⚠️ [RTMP 자가 복구 오류] {e}", flush=True)
-            finally:
-                with self.lock:
-                    self._auto_restarting = False
+            with _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path):
+                try:
+                    time.sleep(2.5)
+                    with self.lock:
+                        still_wanted = self._user_requested_active
+                        already_active = self.active and (self._proc is not None and self._proc.poll() is None)
+                    if still_wanted and not already_active:
+                        print(f"🔄 [RTMP 자가 복구] 송출 파이프 자동 재시작 시도 ({attempt}회 / 사유: {reason})", flush=True)
+                        self.start(
+                            rtmp_url=self.rtmp_url,
+                            stream_key=self.stream_key,
+                            width=self.width,
+                            height=self.height,
+                            fps=self.fps,
+                            video_bitrate_kbps=self.video_bitrate_kbps,
+                            audio_bitrate_kbps=self.audio_bitrate_kbps,
+                            keyframe_interval_sec=self.keyframe_interval_sec,
+                            is_auto_restart=True
+                        )
+                except Exception as e:
+                    print(f"⚠️ [RTMP 자가 복구 오류] {e}", flush=True)
+                finally:
+                    with self.lock:
+                        self._auto_restarting = False
 
         threading.Thread(target=_restart_worker, daemon=True).start()
 
@@ -10328,29 +10638,34 @@ class YouTubeDirectStreamer:
         카메라 프레임(latest_camera_seq) 또는 투명 오버레이(latest_overlay_ts)가 갱신될 때마다
         별도 스레드에서 미리 720p/1080p 합성 JPEG를 빌드하여 _latest_server_built_frame에 캐싱합니다.
         """
-        while not self._stop_flag and self.active and proc.poll() is None:
-            try:
-                with latest_camera_lock:
-                    cur_cam_seq = latest_camera_seq
-                with self.lock:
-                    cur_ov_ts = self.latest_overlay_ts
-                    has_built = (self._latest_server_built_frame is not None)
-                    do_burnin = self.burnin_timecode
+        with _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path):
+            while not self._stop_flag and self.active and proc.poll() is None:
+                try:
+                    with latest_camera_lock:
+                        cur_cam_seq = latest_camera_seq
+                    with self.lock:
+                        cur_ov_ts = self.latest_overlay_ts
+                        has_built = (self._latest_server_built_frame is not None)
+                        do_burnin = self.burnin_timecode
 
-                if do_burnin or (cur_cam_seq != self._last_comp_cam_seq) or (cur_ov_ts != self._last_comp_ov_ts) or (not has_built):
-                    built = self.build_server_composite_frame()
-                    if built:
-                        with self.lock:
-                            self._latest_server_built_frame = built
-                            self._last_comp_cam_seq = cur_cam_seq
-                            self._last_comp_ov_ts = cur_ov_ts
-                        time.sleep(0.025 if not do_burnin else 0.030)
-                        continue
-            except Exception:
-                pass
-            time.sleep(0.020)
+                    if do_burnin or (cur_cam_seq != self._last_comp_cam_seq) or (cur_ov_ts != self._last_comp_ov_ts) or (not has_built):
+                        built = self.build_server_composite_frame()
+                        if built:
+                            with self.lock:
+                                self._latest_server_built_frame = built
+                                self._last_comp_cam_seq = cur_cam_seq
+                                self._last_comp_ov_ts = cur_ov_ts
+                            time.sleep(0.025 if not do_burnin else 0.030)
+                            continue
+                except Exception:
+                    pass
+                time.sleep(0.020)
 
     def _feeder_loop(self, proc):
+        with _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path):
+            return self._feeder_loop_impl(proc)
+
+    def _feeder_loop_impl(self, proc):
         """
         단일 마스터 클럭(self._stream_clock_t0) 1:1 락스텝(Lockstep) 30.0 FPS 비디오 피더 루프:
         1) FFmpeg mjpeg_parser가 즉시 스트림 헤더(avformat_find_stream_info)를 통과하도록 초기 3프레임을 공급하고,
@@ -11581,109 +11896,110 @@ class YouTubeDirectStreamer:
         while True:
             time.sleep(1.0)
             try:
-                now_t = time.time()
-                # 방송 중이거나 최근 채팅/영상이 연결된 경우 12초마다 유튜브 서버 설정(Stage 5) 자동 갱신
-                if (now_t - last_yt_check) >= 12.0:
-                    last_yt_check = now_t
-                    try:
-                        self.inspect_youtube_live_latency(force=False)
-                    except Exception:
-                        pass
+                with _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path):
+                    now_t = time.time()
+                    # 방송 중이거나 최근 채팅/영상이 연결된 경우 12초마다 유튜브 서버 설정(Stage 5) 자동 갱신
+                    if (now_t - last_yt_check) >= 12.0:
+                        last_yt_check = now_t
+                        try:
+                            self.inspect_youtube_live_latency(force=False)
+                        except Exception:
+                            pass
 
-                snap = self.get_video_diagnostics(include_history=False, refresh_youtube=False)
-                compact_entry = {
-                    "ts": snap["timestamp"],
-                    "active": snap["rtmp_active"],
-                    "elapsed_s": snap["elapsed_seconds"],
-                    "frames_sent": snap["frames_sent"],
-                    "s1_ms": snap["stage1_camera_ingest"]["stage1_est_delay_ms"],
-                    "s1_jb_ms": snap["stage1_camera_ingest"]["webrtc_jitter_buffer_ms"],
-                    "s1_cap_ms": snap["stage1_camera_ingest"]["canvas_capture_ms"],
-                    "s1_fps": snap["stage1_camera_ingest"]["webrtc_fps_decoded"],
-                    "s2_ms": snap["stage2_server_compositor"]["stage2_est_delay_ms"],
-                    "s2_cam_age_ms": snap["stage2_server_compositor"]["cam_frame_age_avg_ms"],
-                    "s2_comp_ms": snap["stage2_server_compositor"]["compositor_build_avg_ms"],
-                    "s3_ff_frames": snap["stage3_ffmpeg_encoder"]["encoded_frames"],
-                    "s3_ff_q_frames": snap["stage3_ffmpeg_encoder"]["queued_frames"],
-                    "s3_ff_lag_ms": snap["stage3_ffmpeg_encoder"]["internal_lag_ms"],
-                    "s3_ff_speed": snap["stage3_ffmpeg_encoder"]["speed_x"],
-                    "s4_kbps": snap["stage4_rtmp_uplink"]["uplink_kbps"],
-                    "s4_blk_ms": snap["stage4_rtmp_uplink"]["send_block_avg_ms"],
-                    "s5_vid": snap["stage5_youtube_server"].get("video_id", ""),
-                    "s5_class": snap["stage5_youtube_server"].get("latency_class", ""),
-                    "s5_readahead_s": snap["stage5_youtube_server"].get("live_readahead_sec"),
-                    "s5_min_ra_ms": snap["stage5_youtube_server"].get("min_readahead_ms"),
-                    "local_sec": snap["summary"]["local_pipeline_delay_sec"],
-                    "yt_buf_sec": snap["summary"]["youtube_server_buffer_sec"],
-                    "est_mob_sec": snap["summary"]["estimated_total_mobile_delay_sec"],
-                    "bottleneck": snap["summary"]["bottleneck_stage"]
-                }
-                with self.lock:
-                    self._diag_history.append(compact_entry)
-                    if len(self._diag_history) > 180:
-                        del self._diag_history[:-120]
+                    snap = self.get_video_diagnostics(include_history=False, refresh_youtube=False)
+                    compact_entry = {
+                        "ts": snap["timestamp"],
+                        "active": snap["rtmp_active"],
+                        "elapsed_s": snap["elapsed_seconds"],
+                        "frames_sent": snap["frames_sent"],
+                        "s1_ms": snap["stage1_camera_ingest"]["stage1_est_delay_ms"],
+                        "s1_jb_ms": snap["stage1_camera_ingest"]["webrtc_jitter_buffer_ms"],
+                        "s1_cap_ms": snap["stage1_camera_ingest"]["canvas_capture_ms"],
+                        "s1_fps": snap["stage1_camera_ingest"]["webrtc_fps_decoded"],
+                        "s2_ms": snap["stage2_server_compositor"]["stage2_est_delay_ms"],
+                        "s2_cam_age_ms": snap["stage2_server_compositor"]["cam_frame_age_avg_ms"],
+                        "s2_comp_ms": snap["stage2_server_compositor"]["compositor_build_avg_ms"],
+                        "s3_ff_frames": snap["stage3_ffmpeg_encoder"]["encoded_frames"],
+                        "s3_ff_q_frames": snap["stage3_ffmpeg_encoder"]["queued_frames"],
+                        "s3_ff_lag_ms": snap["stage3_ffmpeg_encoder"]["internal_lag_ms"],
+                        "s3_ff_speed": snap["stage3_ffmpeg_encoder"]["speed_x"],
+                        "s4_kbps": snap["stage4_rtmp_uplink"]["uplink_kbps"],
+                        "s4_blk_ms": snap["stage4_rtmp_uplink"]["send_block_avg_ms"],
+                        "s5_vid": snap["stage5_youtube_server"].get("video_id", ""),
+                        "s5_class": snap["stage5_youtube_server"].get("latency_class", ""),
+                        "s5_readahead_s": snap["stage5_youtube_server"].get("live_readahead_sec"),
+                        "s5_min_ra_ms": snap["stage5_youtube_server"].get("min_readahead_ms"),
+                        "local_sec": snap["summary"]["local_pipeline_delay_sec"],
+                        "yt_buf_sec": snap["summary"]["youtube_server_buffer_sec"],
+                        "est_mob_sec": snap["summary"]["estimated_total_mobile_delay_sec"],
+                        "bottleneck": snap["summary"]["bottleneck_stage"]
+                    }
+                    with self.lock:
+                        self._diag_history.append(compact_entry)
+                        if len(self._diag_history) > 180:
+                            del self._diag_history[:-120]
 
-                if snap["rtmp_active"]:
-                    try:
-                        if os.path.exists(self._diag_log_path) and os.path.getsize(self._diag_log_path) > 5 * 1024 * 1024:
-                            with open(self._diag_log_path, "w", encoding="utf-8") as f:
-                                f.write(json.dumps(compact_entry, ensure_ascii=False) + "\n")
-                        else:
-                            with open(self._diag_log_path, "a", encoding="utf-8") as f:
-                                f.write(json.dumps(compact_entry, ensure_ascii=False) + "\n")
-                    except Exception:
-                        pass
+                    if snap["rtmp_active"]:
+                        try:
+                            if os.path.exists(self._diag_log_path) and os.path.getsize(self._diag_log_path) > 5 * 1024 * 1024:
+                                with open(self._diag_log_path, "w", encoding="utf-8") as f:
+                                    f.write(json.dumps(compact_entry, ensure_ascii=False) + "\n")
+                            else:
+                                with open(self._diag_log_path, "a", encoding="utf-8") as f:
+                                    f.write(json.dumps(compact_entry, ensure_ascii=False) + "\n")
+                        except Exception:
+                            pass
 
-                # 🎤 1초 주기 음성 감도(Sensitivity) & 끊김(Dropout) 시계열 스냅샷 수집 및 보관
-                a_snap = self.get_audio_diagnostics(include_history=False)
-                a_sens = a_snap["sensitivity"]
-                a_drop = a_snap["dropouts"]
-                a_s1 = a_snap["stage1_mic_capture"]
-                a_s2 = a_snap["stage2_jitter_buffer"]
-                a_s4 = a_snap["stage4_ffmpeg_aac_sync"]
-                audio_entry = {
-                    "ts": a_snap["timestamp"][-12:-4],
-                    "full_ts": a_snap["timestamp"],
-                    "rtmp_active": a_snap["rtmp_active"],
-                    "mic_active": a_s1["active"],
-                    "source": a_s1["source_code"],
-                    "level_pct": a_sens["level_pct"],
-                    "peak_pct": a_sens["peak_pct"],
-                    "rms_db": a_sens["rms_db"],
-                    "peak_db": a_sens["peak_db"],
-                    "noise_floor_db": a_sens["noise_floor_db"],
-                    "snr_db": a_sens["snr_db"],
-                    "vad_pct": a_sens["voice_activity_10s_pct"],
-                    "gain_pct": a_sens["gain_pct"],
-                    "sens_grade": a_sens["sensitivity_grade"],
-                    "pkt_rate": a_s1["pkt_rate_per_sec"],
-                    "pkt_gap_max_ms": a_drop["pkt_gap_max_ms"],
-                    "pkt_gaps_10s": a_drop["pkt_gaps_10s"],
-                    "buf_ms": a_s2["buffer_ms"],
-                    "underrun_1s": a_drop["underruns_1s"],
-                    "underruns_10s": a_drop["underruns_10s"],
-                    "underruns_total": a_drop["underruns_total"],
-                    "clip_pct": a_drop["clip_pct_10s"],
-                    "av_drift_ms": a_s4["av_sync_drift_ms"],
-                    "drop_grade": a_drop["dropout_grade"]
-                }
-                with self._audio_lock:
-                    self._audio_diag_history.append(audio_entry)
-                    if len(self._audio_diag_history) > 180:
-                        del self._audio_diag_history[:-120]
+                    # 🎤 1초 주기 음성 감도(Sensitivity) & 끊김(Dropout) 시계열 스냅샷 수집 및 보관
+                    a_snap = self.get_audio_diagnostics(include_history=False)
+                    a_sens = a_snap["sensitivity"]
+                    a_drop = a_snap["dropouts"]
+                    a_s1 = a_snap["stage1_mic_capture"]
+                    a_s2 = a_snap["stage2_jitter_buffer"]
+                    a_s4 = a_snap["stage4_ffmpeg_aac_sync"]
+                    audio_entry = {
+                        "ts": a_snap["timestamp"][-12:-4],
+                        "full_ts": a_snap["timestamp"],
+                        "rtmp_active": a_snap["rtmp_active"],
+                        "mic_active": a_s1["active"],
+                        "source": a_s1["source_code"],
+                        "level_pct": a_sens["level_pct"],
+                        "peak_pct": a_sens["peak_pct"],
+                        "rms_db": a_sens["rms_db"],
+                        "peak_db": a_sens["peak_db"],
+                        "noise_floor_db": a_sens["noise_floor_db"],
+                        "snr_db": a_sens["snr_db"],
+                        "vad_pct": a_sens["voice_activity_10s_pct"],
+                        "gain_pct": a_sens["gain_pct"],
+                        "sens_grade": a_sens["sensitivity_grade"],
+                        "pkt_rate": a_s1["pkt_rate_per_sec"],
+                        "pkt_gap_max_ms": a_drop["pkt_gap_max_ms"],
+                        "pkt_gaps_10s": a_drop["pkt_gaps_10s"],
+                        "buf_ms": a_s2["buffer_ms"],
+                        "underrun_1s": a_drop["underruns_1s"],
+                        "underruns_10s": a_drop["underruns_10s"],
+                        "underruns_total": a_drop["underruns_total"],
+                        "clip_pct": a_drop["clip_pct_10s"],
+                        "av_drift_ms": a_s4["av_sync_drift_ms"],
+                        "drop_grade": a_drop["dropout_grade"]
+                    }
+                    with self._audio_lock:
+                        self._audio_diag_history.append(audio_entry)
+                        if len(self._audio_diag_history) > 180:
+                            del self._audio_diag_history[:-120]
 
-                # 마이크가 활성 중이거나 방송 송출 중이거나 최초 1회일 때 디스크(audio_quality_diag.jsonl)에 상시 저장
-                if a_s1["active"] or a_snap["rtmp_active"] or (not wrote_initial_audio):
-                    wrote_initial_audio = True
-                    try:
-                        if os.path.exists(self._audio_diag_log_path) and os.path.getsize(self._audio_diag_log_path) > 5 * 1024 * 1024:
-                            with open(self._audio_diag_log_path, "w", encoding="utf-8") as f:
-                                f.write(json.dumps(audio_entry, ensure_ascii=False) + "\n")
-                        else:
-                            with open(self._audio_diag_log_path, "a", encoding="utf-8") as f:
-                                f.write(json.dumps(audio_entry, ensure_ascii=False) + "\n")
-                    except Exception:
-                        pass
+                    # 마이크가 활성 중이거나 방송 송출 중이거나 최초 1회일 때 디스크(audio_quality_diag.jsonl)에 상시 저장
+                    if a_s1["active"] or a_snap["rtmp_active"] or (not wrote_initial_audio):
+                        wrote_initial_audio = True
+                        try:
+                            if os.path.exists(self._audio_diag_log_path) and os.path.getsize(self._audio_diag_log_path) > 5 * 1024 * 1024:
+                                with open(self._audio_diag_log_path, "w", encoding="utf-8") as f:
+                                    f.write(json.dumps(audio_entry, ensure_ascii=False) + "\n")
+                            else:
+                                with open(self._audio_diag_log_path, "a", encoding="utf-8") as f:
+                                    f.write(json.dumps(audio_entry, ensure_ascii=False) + "\n")
+                        except Exception:
+                            pass
             except Exception:
                 pass
 
@@ -11781,28 +12097,8 @@ class YouTubeDirectStreamer:
                     if self._env_peak_pct < 0.8:
                         self._env_peak_pct = 0.0
 
-            if self.active and self._frame_perf_times:
-                recent_ft = [t for t in self._frame_perf_times if (now_pc - t) <= 1.5]
-                if len(recent_ft) >= 2:
-                    span = recent_ft[-1] - recent_ft[0]
-                    raw_fps = (len(recent_ft) - 1) / span if span > 0.05 else float(self.fps)
-                    current_fps = round(min(float(self.fps), max(0.0, raw_fps)), 1)
-                elif len(recent_ft) == 1:
-                    current_fps = float(self.fps)
-                else:
-                    current_fps = 0.0
-            else:
-                current_fps = 0.0
-
-            hw_enc = self._detect_hw_encoder()
-            if hw_enc == "h264_nvenc":
-                enc_label = "NVIDIA NVENC H.264 (ULL · CBR)"
-            elif hw_enc == "h264_qsv":
-                enc_label = "Intel QuickSync H.264 (CBR)"
-            elif hw_enc == "h264_amf":
-                enc_label = "AMD HW H.264 (ULL · CBR)"
-            else:
-                enc_label = "x264 ZeroLatency (CBR)"
+            current_fps = self._compute_current_fps()
+            enc_label = self._encoder_display_label()
 
             return {
                 "active": self.active,
@@ -11848,43 +12144,80 @@ class YouTubeDirectStreamer:
 
 
 youtube_chat_poller = _TenantScopedProxy(
-    lambda: tenant_runtime.get_or_create_tenant_service(_current_runtime_slug(), "youtube_chat_poller", YouTubeDirectChatPoller)
+    lambda: tenant_runtime.get_or_create_tenant_service(
+        _current_runtime_slug(),
+        "youtube_chat_poller",
+        lambda s=_current_runtime_slug(): YouTubeDirectChatPoller(tenant_slug=s),
+    )
 )
-youtube_direct_streamer = _TenantScopedProxy(
-    lambda: tenant_runtime.get_or_create_tenant_service(_current_runtime_slug(), "youtube_direct_streamer", YouTubeDirectStreamer)
-)
+def _resolve_tenant_youtube_streamer(slug: Optional[str] = None):
+    s = _current_runtime_slug() if slug is None else slug
+    yt = tenant_runtime.get_or_create_tenant_service(
+        s,
+        "youtube_direct_streamer",
+        lambda sl=s: YouTubeDirectStreamer(tenant_slug=sl),
+    )
+    if isinstance(yt, YouTubeDirectStreamer) and not getattr(yt, "_secondary_streamers_bound", False):
+        tt = _resolve_tenant_tiktok_streamer(s, master_streamer=yt)
+        ig = _resolve_tenant_instagram_streamer(s, master_streamer=yt, secondary_master=tt)
+        with yt.lock:
+            yt._secondary_streamers = [tt, ig]
+            yt._secondary_streamers_bound = True
+    return yt
 
 
-class TikTokDirectChatPoller:
+def _resolve_tenant_tiktok_streamer(slug: Optional[str] = None, master_streamer=None):
+    s = _current_runtime_slug() if slug is None else slug
+    if master_streamer is None:
+        yt = _resolve_tenant_youtube_streamer(s)
+        return tenant_runtime.get_or_create_tenant_service(
+            s,
+            "tiktok_direct_streamer",
+            lambda sl=s, m=yt: TikTokDirectStreamer(master_streamer=m, tenant_slug=sl),
+        )
+    return tenant_runtime.get_or_create_tenant_service(
+        s,
+        "tiktok_direct_streamer",
+        lambda sl=s, m=master_streamer: TikTokDirectStreamer(master_streamer=m, tenant_slug=sl),
+    )
+
+
+def _resolve_tenant_instagram_streamer(slug: Optional[str] = None, master_streamer=None, secondary_master=None):
+    s = _current_runtime_slug() if slug is None else slug
+    if master_streamer is None:
+        yt = _resolve_tenant_youtube_streamer(s)
+        tt = _resolve_tenant_tiktok_streamer(s, master_streamer=yt)
+        return tenant_runtime.get_or_create_tenant_service(
+            s,
+            "instagram_direct_streamer",
+            lambda sl=s, m=yt, sm=tt: InstagramDirectStreamer(
+                master_streamer=m, secondary_master=sm, tenant_slug=sl
+            ),
+        )
+    if secondary_master is None:
+        secondary_master = _resolve_tenant_tiktok_streamer(s, master_streamer=master_streamer)
+    return tenant_runtime.get_or_create_tenant_service(
+        s,
+        "instagram_direct_streamer",
+        lambda sl=s, m=master_streamer, sm=secondary_master: InstagramDirectStreamer(
+            master_streamer=m, secondary_master=sm, tenant_slug=sl
+        ),
+    )
+
+
+youtube_direct_streamer = _TenantScopedProxy(_resolve_tenant_youtube_streamer)
+
+
+class TikTokDirectChatPoller(BaseDirectChatPoller):
     """
     별도 브라우저 확장프로그램이나 유료 API 키 없이 틱톡 아이디(@핸들) 또는 라이브 URL(https://www.tiktok.com/@아이디/live)에서
     현재 진행 중인 라이브 방송의 실시간 채팅·동시 시청자 수·접속 회원 아이디를 직접 수집·연동하는 매니저
     """
-    def __init__(self):
-        from collections import deque
-        self.lock = Lock()
-        self.active = False
-        self.channel_input = ""
+    def __init__(self, tenant_slug: str = "", obs_db_path: Optional[str] = None):
+        super().__init__(tenant_slug=tenant_slug, obs_db_path=obs_db_path)
         self.unique_id = ""
         self.room_id = ""
-        self.broadcast_title = ""
-        self.status_text = "대기 중"
-        self.last_error = ""
-        self.collected_count = 0
-        self.last_chat_at = None
-        self.seen_ids = deque(maxlen=5000)
         self._initialized_room_id = ""
-        self._worker_thread = None
-        self._stop_flag = False
-        self._worker_gen = 0
-
-    def _sleep_interruptible(self, seconds, my_gen):
-        end_t = time.time() + float(seconds)
-        while time.time() < end_t:
-            if self._stop_flag or not self.active or self._worker_gen != my_gen:
-                return False
-            time.sleep(min(0.4, max(0.05, end_t - time.time())))
-        return not (self._stop_flag or not self.active or self._worker_gen != my_gen)
 
     def normalize_tiktok_target(self, raw_input):
         s = (raw_input or "").strip()
@@ -11906,54 +12239,34 @@ class TikTokDirectChatPoller:
             return {"ok": False, "message": "틱톡 아이디(예: @아이디) 또는 라이브 방송 URL을 입력해 주세요."}
 
         norm_handle = f"@{uid}" if not clean_input.startswith("http") else clean_input
+        my_gen = self._begin_connect(
+            channel_input=norm_handle,
+            status_text=f"틱톡 라이브(@{uid}) 방송 연결 확인 중...",
+        )
         with self.lock:
-            self._worker_gen += 1
-            my_gen = self._worker_gen
-            self._stop_flag = False
-            self.active = True
-            self.channel_input = norm_handle
             self.unique_id = uid
             self.room_id = ""
-            self.broadcast_title = ""
-            self.status_text = f"틱톡 라이브(@{uid}) 방송 연결 확인 중..."
-            self.last_error = ""
         try:
             database.set_overlay_state("tiktok_channel_input", self.channel_input)
         except Exception:
             pass
 
-        self._worker_thread = threading.Thread(
-            target=self._poll_loop,
-            args=(target_url, uid, my_gen),
-            daemon=True
-        )
-        self._worker_thread.start()
+        self._spawn_worker(self._poll_loop, args=(target_url, uid, my_gen))
         return {"ok": True, "message": f"틱톡(@{uid}) 실시간 채팅 연결을 시작했습니다.", "state": self.get_state()}
 
     def disconnect(self):
-        with self.lock:
-            self._worker_gen += 1
-            self._stop_flag = True
-            self.active = False
-            self.status_text = "연결 해제됨"
+        self._disconnect_base()
         platform_tracker.update_tiktok_live_meta(is_live=False, concurrent_viewers=0)
         return {"ok": True, "message": "틱톡 채널 채팅 연결이 해제되었습니다.", "state": self.get_state()}
 
     def get_state(self):
         with self.lock:
             ch_in = self.channel_input or database.get_overlay_state("tiktok_channel_input", "")
-            return {
-                "active": self.active,
-                "channel_input": ch_in,
-                "unique_id": self.unique_id,
-                "room_id": self.room_id,
-                "video_id": self.room_id,
-                "broadcast_title": self.broadcast_title,
-                "status_text": self.status_text,
-                "last_error": self.last_error,
-                "collected_count": self.collected_count,
-                "last_chat_at": self.last_chat_at
-            }
+            state = self._base_state_dict(ch_in)
+            state["unique_id"] = self.unique_id
+            state["room_id"] = self.room_id
+            state["video_id"] = self.room_id
+            return state
 
     def _fetch_room_meta_http(self, session, target_url, uid):
         """틱톡 웹 API 및 라이브 페이지 HTML에서 room_id, 라이브 상태(status=2), 방송 제목, 동시 시청자 수를 추출합니다."""
@@ -12039,53 +12352,23 @@ class TikTokDirectChatPoller:
         }
 
     def _ingest_tiktok_chat_item(self, msg_id, author, unique_id, msg_text, avatar_url="", badge_str="", is_initial_batch=False):
-        msg_text = str(msg_text or "").strip()
-        author = str(author or unique_id or "틱톡시청자").strip()
-        if not msg_text:
-            return
-        dedup_key = str(msg_id or f"tt_{author}_{msg_text}")
-        _tt_author_norm = re.sub(r'\s+', ' ', author).strip().lower()
-        _tt_msg_norm = re.sub(r'\s+', ' ', msg_text).strip()
-        norm_content_key = f"tt_norm_{_tt_author_norm}_{_tt_msg_norm}"
-        with self.lock:
-            if dedup_key in self.seen_ids or norm_content_key in self.seen_ids:
-                return
-            self.seen_ids.append(dedup_key)
-            self.seen_ids.append(norm_content_key)
-            self.collected_count += 1
-            self.last_chat_at = datetime.now().strftime("%H:%M:%S")
-
-        if is_initial_batch:
-            platform_tracker.record_user_presence(
-                platform_raw="TIKTOK",
-                user=author,
-                message=msg_text,
-                category="CHAT",
-                channel_id=str(unique_id or author),
-                avatar=avatar_url,
-                badge=badge_str,
-                increment_chat=True
-            )
-        else:
-            try:
-                process_chat_payload({
-                    "id": dedup_key,
-                    "chatname": author,
-                    "chatmessage": msg_text,
-                    "type": "tiktok",
-                    "source": "tiktok_direct"
-                })
-                platform_tracker.record_user_presence(
-                    platform_raw="TIKTOK",
-                    user=author,
-                    message=msg_text,
-                    channel_id=str(unique_id or author),
-                    avatar=avatar_url,
-                    badge=badge_str,
-                    increment_chat=False
-                )
-            except Exception as proc_err:
-                print(f"⚠️ [틱톡 직접 채팅 처리 오류] {proc_err}", flush=True)
+        self._ingest_social_chat_item(
+            platform_upper="TIKTOK",
+            platform_lower="tiktok",
+            source_tag="tiktok_direct",
+            key_prefix="tt",
+            default_author="틱톡시청자",
+            platform_label_ko="틱톡",
+            msg_id=msg_id,
+            author=author,
+            channel_id=unique_id,
+            msg_text=msg_text,
+            avatar_url=avatar_url,
+            badge_str=badge_str,
+            is_initial_batch=is_initial_batch,
+            platform_tracker=platform_tracker,
+            process_chat_fn=process_chat_payload,
+        )
 
     def _poll_loop(self, target_url, uid, my_gen):
         import requests
@@ -12099,6 +12382,8 @@ class TikTokDirectChatPoller:
             "Referer": "https://www.tiktok.com/"
         })
 
+        ctx = _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path)
+        ctx.__enter__()
         try:
             while not self._stop_flag and self.active and self._worker_gen == my_gen:
                 try:
@@ -12286,10 +12571,7 @@ class TikTokDirectChatPoller:
                             pass
 
                 except Exception as e:
-                    with self.lock:
-                        if self._worker_gen == my_gen:
-                            self.last_error = str(e)
-                            self.status_text = f"틱톡 채팅 재연결 시도 중... (@{uid})"
+                    self._record_worker_error(my_gen, e, f"틱톡 채팅 재연결 시도 중... (@{uid})")
                     if not self._sleep_interruptible(5.0, my_gen):
                         break
         finally:
@@ -12297,191 +12579,109 @@ class TikTokDirectChatPoller:
                 session.close()
             except Exception:
                 pass
-
-
-class TikTokDirectStreamer(YouTubeDirectStreamer):
-    """
-    웹 OBS 스튜디오(/overlay/studio)의 실시간 합성 화면(카메라+오버레이)과
-    스마트폰 카메라/PC 스튜디오의 48kHz 실시간 마이크 음성(PCM)을
-    유튜브와 동시에(Simulcast) 또는 단독으로 틱톡 라이브 RTMP 서버에 직접 송출하는 매니저
-    """
-    def __init__(self, master_streamer=None):
-        self.master_streamer = master_streamer
-        self.lock = Lock()
-        self.active = False
-        self.rtmp_url = "rtmp://push.tiktok.com/live"
-        self.stream_key = ""
-        self.width = 720
-        self.height = 1280
-        self.fps = 30
-        self.video_bitrate_kbps = 4000
-        self.audio_bitrate_kbps = 128
-        self.keyframe_interval_sec = 1
-        self.started_at = None
-        self.frames_sent = 0
-        self.status_text = "대기 중"
-        self.last_error = ""
-        self.latest_composite_frame = None
-        self.latest_composite_ts = 0.0
-        self.latest_overlay_rgba = None
-        self.latest_overlay_ts = 0.0
-        self._proc = None
-        self._feeder_thread = None
-        self._compositor_thread = None
-        self._audio_feeder_thread = None
-        self._stderr_thread = None
-        self._stop_flag = False
-        self._user_requested_active = False
-        self._cached_rtmp_ip = ""
-        self._auto_restart_count = 0
-        self._last_auto_restart_ts = 0.0
-        self._auto_restarting = False
-        self._fallback_frame_cache = None
-        self._latest_server_built_frame = None
-        self._last_comp_cam_seq = -1
-        self._last_comp_ov_ts = -1.0
-        self._audio_lock = Lock()
-        self._audio_buffer = bytearray()
-        self._audio_buffer_pc = bytearray()
-        self._audio_prebuffering = True
-        self._audio_pc_prebuffering = True
-        self._mob_empty_ticks = 0
-        self._pc_empty_ticks = 0
-        self._mob_last_sample = 0
-        self._pc_last_sample = 0
-        self._mob_audio_last_seq = 0
-        self._mob_audio_reorder = {}
-        self._pc_audio_last_seq = 0
-        self._pc_audio_reorder = {}
-        self._mob_rate_win = []
-        self._pc_rate_win = []
-        self._mob_rate_ratio = 1.0
-        self._pc_rate_ratio = 1.0
-        self._mob_smooth_consume = 960.0
-        self._pc_smooth_consume = 960.0
-        self._mob_dsp_state = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0]
-        self._pc_dsp_state = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0]
-        self._mon_dsp_state = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0]
-        self._monitor_audio_ring = []
-        self._monitor_audio_seq = 0
-        self._raw_mobile_audio_ring = []
-        self._raw_mobile_audio_seq = 0
-        self._last_direct_mobile_audio_ts = 0.0
-        self._video_sync_queue = []
-        self._transcode_ready_event = threading.Event()
-        self._stream_clock_t0 = None
-        self.audio_gain_pct = 240
-        self.audio_agc_enabled = True
-        self._agc_current_gain = 1.0
-        self._last_effective_gain_x = 1.6
-        self._raw_noise_floor_rms = 22.0
-        self._agc_hold_chunks = 0
-        self._scope_taps = {"raw": bytearray(), "dsp": bytearray(), "out": bytearray()}
-        self._scope_max_bytes = 48000 * 2 * 2
-        self._scope_lock = threading.Lock()
-        self._dsp_bypass = False
-        self._last_raw_rms_db = -60.0
-        self._last_audio_sample = 0
-        self._was_in_silence = True
-        self.last_audio_ts = 0.0
-        self.last_mobile_audio_ts = 0.0
-        self.last_pc_audio_ts = 0.0
-        self.audio_packets_received = 0
-        self.audio_underruns = 0
-        self._audio_srv_sock = None
-        self._audio_pkt_intervals_ms = []
-        self._audio_pkt_win = []
-        self._audio_underrun_ts = []
-        self._audio_overflow_drops = 0
-        self._audio_clip_win = []
-        self._audio_ticks_sent = 0
-        self._last_mob_subsource = "none"
-        self._last_vdo_audio_ts = 0.0
-        self._last_cam_audio_ts = 0.0
-        self._dual_mob_collision_ts = 0.0
-        self._env_level_pct = 0.0
-        self._env_peak_pct = 0.0
-        self._env_db = -60.0
-        self._env_peak_db = -60.0
-        self._noise_floor_db = -56.0
-        self._env_mob_pct = 0.0
-        self._env_pc_pct = 0.0
-        self._audio_bars = [0.0] * 8
-        self._last_meter_update_ts = 0.0
-        self._audio_vad_win = []
-        self._audio_pkt_gap_events = []
-        self._audio_dropout_events = []
-        self._last_event_by_type = {}
-        self._last_clean_audio_since = time.time()
-        self._frame_perf_times = []
-        self.burnin_timecode = False
-        self._comp_build_samples_ms = []
-        self._cam_age_samples_ms = []
-        self._stdin_write_samples_ms = []
-        self._frame_source_window = []
-        self._ffmpeg_telemetry = {
-            "encoded_frames": 0,
-            "fps": 0.0,
-            "q": 0.0,
-            "out_time_s": 0.0,
-            "wall_elapsed_s": 0.0,
-            "bitrate_kbps": 0.0,
-            "speed": 0.0,
-            "queued_frames": 0,
-            "internal_lag_ms": 0.0,
-            "updated_at": 0.0,
-            "raw_status": ""
-        }
-        self._rtmp_send_win = []
-        self._rtmp_bytes_sent_total = 0
-        self._rtmp_uplink_kbps = 0.0
-        self._rtmp_send_block_avg_ms = 0.0
-        self._rtmp_send_block_max_ms = 0.0
-        self._secondary_streamers = []
-
-    def _compositor_loop(self, proc):
-        """
-        유튜브와 동시 송출(Simulcast) 중일 때는 마스터 스트리머(YouTubeDirectStreamer)가 합성한
-        _latest_server_built_frame을 제로 카피로 공유하여 CPU 부하를 절반으로 절감하고,
-        틱톡 단독 송출 중일 때만 자체적으로 합성 프레임을 생성합니다.
-        """
-        while not self._stop_flag and self.active and proc.poll() is None:
             try:
-                if (
-                    self.master_streamer is not None
-                    and self.master_streamer.active
-                    and self.master_streamer.width == self.width
-                    and self.master_streamer.height == self.height
-                    and self.master_streamer._latest_server_built_frame is not None
-                ):
-                    with self.lock:
-                        self._latest_server_built_frame = self.master_streamer._latest_server_built_frame
-                    time.sleep(0.015)
-                    continue
+                ctx.__exit__(None, None, None)
             except Exception:
                 pass
-            super()._compositor_loop(proc)
-            break
 
-    def start(self, rtmp_url=None, stream_key=None, width=720, height=1280, fps=30, video_bitrate_kbps=None, audio_bitrate_kbps=None, keyframe_interval_sec=None, is_auto_restart=False):
-        rtmp_base = (rtmp_url or self.rtmp_url or database.get_overlay_state("tiktok_rtmp_url", "rtmp://push.tiktok.com/live") or "rtmp://push.tiktok.com/live").strip()
-        s_key = (stream_key or self.stream_key or database.get_overlay_state("tiktok_stream_key", "")).strip()
+
+class _SecondaryPlatformDirectStreamer(YouTubeDirectStreamer):
+    """TikTok / Instagram 등 보조 RTMP/RTMPS 플랫폼 스트리머의 공통 기반 클래스."""
+
+    _platform_key = ""
+    _default_rtmp_url = ""
+    _default_v_kbps = 2500
+    _default_a_kbps = 128
+    _default_kf_sec = 1
+    _v_kbps_bounds = (1000, 18000)
+    _tracker_live_attr = ""
+    _msg_missing_key = ""
+    _msg_start_status_tpl = ""
+    _msg_start_reply = ""
+    _msg_stop_reply = ""
+    _msg_login_required = ""
+    _msg_wait_onair = ""
+
+    def __init__(
+        self,
+        master_streamer=None,
+        secondary_master=None,
+        tenant_slug: str = "",
+        obs_db_path: Optional[str] = None,
+    ):
+        self.master_streamer = master_streamer
+        self.secondary_master = secondary_master
+        self._init_streamer_state(
+            rtmp_url=self._default_rtmp_url,
+            video_bitrate_kbps=self._default_v_kbps,
+            keyframe_interval_sec=self._default_kf_sec,
+            scope_seconds=2,
+            start_telemetry_thread=False,
+            tenant_slug=tenant_slug,
+            obs_db_path=obs_db_path,
+        )
+
+    def _compositor_loop(self, proc):
+        with _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path):
+            while not self._stop_flag and self.active and proc.poll() is None:
+                try:
+                    for cand in (self.master_streamer, self.secondary_master):
+                        if (
+                            cand is not None
+                            and cand.active
+                            and cand.width == self.width
+                            and cand.height == self.height
+                            and cand._latest_server_built_frame is not None
+                        ):
+                            with self.lock:
+                                self._latest_server_built_frame = cand._latest_server_built_frame
+                            time.sleep(0.015)
+                            break
+                    else:
+                        super()._compositor_loop(proc)
+                        break
+                except Exception:
+                    super()._compositor_loop(proc)
+                    break
+
+    def start(
+        self,
+        rtmp_url=None,
+        stream_key=None,
+        width=720,
+        height=1280,
+        fps=30,
+        video_bitrate_kbps=None,
+        audio_bitrate_kbps=None,
+        keyframe_interval_sec=None,
+        is_auto_restart=False,
+    ):
+        prefix = self._platform_key
+        default_rtmp = self._default_rtmp_url
+        rtmp_base = (
+            rtmp_url
+            or self.rtmp_url
+            or database.get_overlay_state(f"{prefix}_rtmp_url", default_rtmp)
+            or default_rtmp
+        ).strip()
+        s_key = (stream_key or self.stream_key or database.get_overlay_state(f"{prefix}_stream_key", "")).strip()
         if not s_key:
-            return {"ok": False, "message": "틱톡 스트림 키(Stream Key)를 입력해 주세요."}
+            return {"ok": False, "message": self._msg_missing_key}
 
-        saved_v_kbps = database.get_overlay_state("tiktok_video_bitrate_kbps", 4000)
-        saved_a_kbps = database.get_overlay_state("tiktok_audio_bitrate_kbps", 128)
-        saved_kf_sec = database.get_overlay_state("tiktok_keyframe_sec", 1)
-        v_kbps = max(1000, min(18000, int(video_bitrate_kbps if video_bitrate_kbps is not None else (saved_v_kbps or 4000))))
-        a_kbps = max(64, min(320, int(audio_bitrate_kbps if audio_bitrate_kbps is not None else (saved_a_kbps or 128))))
-        kf_sec = max(1, min(4, int(keyframe_interval_sec if keyframe_interval_sec is not None else (saved_kf_sec or 1))))
+        lo_v, hi_v = self._v_kbps_bounds
+        saved_v_kbps = database.get_overlay_state(f"{prefix}_video_bitrate_kbps", self._default_v_kbps)
+        saved_a_kbps = database.get_overlay_state(f"{prefix}_audio_bitrate_kbps", self._default_a_kbps)
+        saved_kf_sec = database.get_overlay_state(f"{prefix}_keyframe_sec", self._default_kf_sec)
+        v_kbps = max(lo_v, min(hi_v, int(video_bitrate_kbps if video_bitrate_kbps is not None else (saved_v_kbps or self._default_v_kbps))))
+        a_kbps = max(64, min(320, int(audio_bitrate_kbps if audio_bitrate_kbps is not None else (saved_a_kbps or self._default_a_kbps))))
+        kf_sec = max(1, min(4, int(keyframe_interval_sec if keyframe_interval_sec is not None else (saved_kf_sec or self._default_kf_sec))))
 
         try:
-            database.set_overlay_state("tiktok_rtmp_url", rtmp_base)
-            database.set_overlay_state("tiktok_stream_key", s_key)
-            database.set_overlay_state("tiktok_video_bitrate_kbps", v_kbps)
-            database.set_overlay_state("tiktok_audio_bitrate_kbps", a_kbps)
-            database.set_overlay_state("tiktok_keyframe_sec", kf_sec)
+            database.set_overlay_state(f"{prefix}_rtmp_url", rtmp_base)
+            database.set_overlay_state(f"{prefix}_stream_key", s_key)
+            database.set_overlay_state(f"{prefix}_video_bitrate_kbps", v_kbps)
+            database.set_overlay_state(f"{prefix}_audio_bitrate_kbps", a_kbps)
+            database.set_overlay_state(f"{prefix}_keyframe_sec", kf_sec)
         except Exception:
             pass
 
@@ -12494,44 +12694,39 @@ class TikTokDirectStreamer(YouTubeDirectStreamer):
             video_bitrate_kbps=v_kbps,
             audio_bitrate_kbps=a_kbps,
             keyframe_interval_sec=kf_sec,
-            is_auto_restart=is_auto_restart
+            is_auto_restart=is_auto_restart,
         )
-        # super().start()가 youtube_* 키에 덮어쓰지 않도록 유튜브 원래 설정 복원 후 틱톡 메시지 설정
-        if self.master_streamer is not None:
-            try:
-                if self.master_streamer.rtmp_url:
-                    database.set_overlay_state("youtube_rtmp_url", self.master_streamer.rtmp_url)
-                if self.master_streamer.stream_key:
-                    database.set_overlay_state("youtube_stream_key", self.master_streamer.stream_key)
-            except Exception:
-                pass
         if res.get("ok"):
             with self.lock:
-                self.status_text = f"🟡 틱톡 RTMP 신호 전송 중 — 실제 온에어 확인 중 ({self.width}x{self.height} {self.fps}fps / {v_kbps}kbps)"
+                self.status_text = self._msg_start_status_tpl.format(
+                    width=self.width,
+                    height=self.height,
+                    fps=self.fps,
+                    v_kbps=v_kbps,
+                )
             res["verified_live"] = False
-            res["message"] = "🟡 틱톡 RTMP 신호 전송을 시작했습니다. 실제 틱톡 라이브 온에어 여부를 확인 중입니다..."
+            res["message"] = self._msg_start_reply
             res["state"] = self.get_state()
         return res
 
     def stop(self, user_initiated=True):
         res = super().stop(user_initiated=user_initiated)
-        res["message"] = "틱톡 실시간 방송 송출이 중지되었습니다."
+        res["message"] = self._msg_stop_reply
         res["state"] = self.get_state()
         return res
 
     def is_verified_live(self):
-        """실제 틱톡 플랫폼에서 라이브 온에어 중인지 검증합니다."""
         with self.lock:
             if not self.active:
                 return False
         try:
-            if platform_tracker.tt_is_live:
+            if self._tracker_live_attr and getattr(platform_tracker, self._tracker_live_attr, False):
                 return True
         except Exception:
             pass
         try:
             if "simulcast_automation_bridge" in globals() and simulcast_automation_bridge is not None:
-                if simulcast_automation_bridge.platforms.get("tiktok", {}).get("go_live_clicked"):
+                if simulcast_automation_bridge.platforms.get(self._platform_key, {}).get("go_live_clicked"):
                     return True
         except Exception:
             pass
@@ -12544,51 +12739,31 @@ class TikTokDirectStreamer(YouTubeDirectStreamer):
             return "OFFLINE", "대기 중"
         if verified_live:
             return "VERIFIED_ON_AIR", ""
-        tt_bridge = {}
+        plat_bridge = {}
         try:
             if "simulcast_automation_bridge" in globals() and simulcast_automation_bridge is not None:
-                tt_bridge = simulcast_automation_bridge.platforms.get("tiktok", {}) or {}
+                plat_bridge = simulcast_automation_bridge.platforms.get(self._platform_key, {}) or {}
         except Exception:
             pass
-        if tt_bridge.get("login_required") or (tt_bridge.get("browser_running") and not tt_bridge.get("logged_in")):
-            return "SIGNAL_SENDING_WAIT_ONAIR", "틱톡 LIVE Center에 로그인되어 있지 않습니다. [🔑 틱톡 로그인/창 열기]로 로그인해 주세요."
+        if plat_bridge.get("login_required") or (plat_bridge.get("browser_running") and not plat_bridge.get("logged_in")):
+            return "SIGNAL_SENDING_WAIT_ONAIR", self._msg_login_required
         if self.last_error:
             return "SIGNAL_SENDING_WAIT_ONAIR", self.last_error
-        return "SIGNAL_SENDING_WAIT_ONAIR", "틱톡 RTMP 신호는 전송 중이나, 아직 틱톡 라이브 방송방이 실제 온에어로 확인되지 않았습니다. (틱톡 @아이디 연결 또는 LIVE Center 확인)"
+        return "SIGNAL_SENDING_WAIT_ONAIR", self._msg_wait_onair
 
     def get_state(self):
         verified_live = self.is_verified_live()
+        prefix = self._platform_key
         with self.lock:
             live_stage, diagnostic_reason = self._compute_live_stage_and_reason(verified_live)
-            saved_key = self.stream_key or database.get_overlay_state("tiktok_stream_key", "")
-            saved_rtmp = self.rtmp_url or database.get_overlay_state("tiktok_rtmp_url", "rtmp://push.tiktok.com/live")
-            saved_v_kbps = int(database.get_overlay_state("tiktok_video_bitrate_kbps", self.video_bitrate_kbps or 4000) or 4000)
-            saved_a_kbps = int(database.get_overlay_state("tiktok_audio_bitrate_kbps", self.audio_bitrate_kbps or 128) or 128)
-            saved_kf_sec = int(database.get_overlay_state("tiktok_keyframe_sec", self.keyframe_interval_sec or 1) or 1)
+            saved_key = self.stream_key or database.get_overlay_state(f"{prefix}_stream_key", "")
+            saved_rtmp = self.rtmp_url or database.get_overlay_state(f"{prefix}_rtmp_url", self._default_rtmp_url)
+            saved_v_kbps = int(database.get_overlay_state(f"{prefix}_video_bitrate_kbps", self.video_bitrate_kbps or self._default_v_kbps) or self._default_v_kbps)
+            saved_a_kbps = int(database.get_overlay_state(f"{prefix}_audio_bitrate_kbps", self.audio_bitrate_kbps or self._default_a_kbps) or self._default_a_kbps)
+            saved_kf_sec = int(database.get_overlay_state(f"{prefix}_keyframe_sec", self.keyframe_interval_sec or self._default_kf_sec) or self._default_kf_sec)
             elapsed = int(time.time() - self.started_at) if (self.active and self.started_at) else 0
-            now_pc = time.perf_counter()
-            if self.active and self._frame_perf_times:
-                recent_ft = [t for t in self._frame_perf_times if (now_pc - t) <= 1.5]
-                if len(recent_ft) >= 2:
-                    span = recent_ft[-1] - recent_ft[0]
-                    raw_fps = (len(recent_ft) - 1) / span if span > 0.05 else float(self.fps)
-                    current_fps = round(min(float(self.fps), max(0.0, raw_fps)), 1)
-                elif len(recent_ft) == 1:
-                    current_fps = float(self.fps)
-                else:
-                    current_fps = 0.0
-            else:
-                current_fps = 0.0
-
-            hw_enc = self._detect_hw_encoder()
-            if hw_enc == "h264_nvenc":
-                enc_label = "NVIDIA NVENC H.264 (ULL · CBR)"
-            elif hw_enc == "h264_qsv":
-                enc_label = "Intel QuickSync H.264 (CBR)"
-            elif hw_enc == "h264_amf":
-                enc_label = "AMD HW H.264 (ULL · CBR)"
-            else:
-                enc_label = "x264 ZeroLatency (CBR)"
+            current_fps = self._compute_current_fps()
+            enc_label = self._encoder_display_label()
 
             return {
                 "active": self.active,
@@ -12612,54 +12787,60 @@ class TikTokDirectStreamer(YouTubeDirectStreamer):
                 "rtmp_uplink_kbps": self._rtmp_uplink_kbps,
                 "rtmp_send_block_avg_ms": self._rtmp_send_block_avg_ms,
                 "status_text": self.status_text,
-                "last_error": self.last_error
+                "last_error": self.last_error,
             }
 
 
+class TikTokDirectStreamer(_SecondaryPlatformDirectStreamer):
+    """
+    웹 OBS 스튜디오(/overlay/studio)의 실시간 합성 화면(카메라+오버레이)과
+    스마트폰 카메라/PC 스튜디오의 48kHz 실시간 마이크 음성(PCM)을
+    유튜브와 동시에(Simulcast) 또는 단독으로 틱톡 라이브 RTMP 서버에 직접 송출하는 매니저
+    """
+
+    _platform_key = "tiktok"
+    _default_rtmp_url = "rtmp://push.tiktok.com/live"
+    _default_v_kbps = 4000
+    _default_a_kbps = 128
+    _default_kf_sec = 1
+    _v_kbps_bounds = (1000, 18000)
+    _tracker_live_attr = "tt_is_live"
+    _msg_missing_key = "틱톡 스트림 키(Stream Key)를 입력해 주세요."
+    _msg_start_status_tpl = "🟡 틱톡 RTMP 신호 전송 중 — 실제 온에어 확인 중 ({width}x{height} {fps}fps / {v_kbps}kbps)"
+    _msg_start_reply = "🟡 틱톡 RTMP 신호 전송을 시작했습니다. 실제 틱톡 라이브 온에어 여부를 확인 중입니다..."
+    _msg_stop_reply = "틱톡 실시간 방송 송출이 중지되었습니다."
+    _msg_login_required = "틱톡 LIVE Center에 로그인되어 있지 않습니다. [🔑 틱톡 로그인/창 열기]로 로그인해 주세요."
+    _msg_wait_onair = "틱톡 RTMP 신호는 전송 중이나, 아직 틱톡 라이브 방송방이 실제 온에어로 확인되지 않았습니다. (틱톡 @아이디 연결 또는 LIVE Center 확인)"
+
+    def __init__(self, master_streamer=None, tenant_slug: str = "", obs_db_path: Optional[str] = None):
+        super().__init__(
+            master_streamer=master_streamer,
+            secondary_master=None,
+            tenant_slug=tenant_slug,
+            obs_db_path=obs_db_path,
+        )
+
+
 tiktok_chat_poller = _TenantScopedProxy(
-    lambda: tenant_runtime.get_or_create_tenant_service(_current_runtime_slug(), "tiktok_chat_poller", TikTokDirectChatPoller)
-)
-tiktok_direct_streamer = _TenantScopedProxy(
     lambda: tenant_runtime.get_or_create_tenant_service(
         _current_runtime_slug(),
-        "tiktok_direct_streamer",
-        lambda s=_current_runtime_slug(): TikTokDirectStreamer(
-            master_streamer=tenant_runtime.get_or_create_tenant_service(s, "youtube_direct_streamer", YouTubeDirectStreamer)
-        ),
+        "tiktok_chat_poller",
+        lambda s=_current_runtime_slug(): TikTokDirectChatPoller(tenant_slug=s),
     )
 )
+tiktok_direct_streamer = _TenantScopedProxy(_resolve_tenant_tiktok_streamer)
 
 
-class InstagramDirectChatPoller:
+class InstagramDirectChatPoller(BaseDirectChatPoller):
     """
     인스타그램 아이디(@핸들) 또는 라이브 URL(https://www.instagram.com/아이디/live/)에서
     현재 진행 중인 라이브 방송의 실시간 채팅·동시 시청자 수·접속 회원 아이디를 직접 수집·연동하는 매니저
     """
-    def __init__(self):
-        from collections import deque
-        self.lock = Lock()
-        self.active = False
-        self.channel_input = ""
+    def __init__(self, tenant_slug: str = "", obs_db_path: Optional[str] = None):
+        super().__init__(tenant_slug=tenant_slug, obs_db_path=obs_db_path)
         self.username = ""
         self.media_id = ""
-        self.broadcast_title = ""
-        self.status_text = "대기 중"
-        self.last_error = ""
-        self.collected_count = 0
-        self.last_chat_at = None
-        self.seen_ids = deque(maxlen=5000)
         self._initialized_media_id = ""
-        self._worker_thread = None
-        self._stop_flag = False
-        self._worker_gen = 0
-
-    def _sleep_interruptible(self, seconds, my_gen):
-        end_t = time.time() + float(seconds)
-        while time.time() < end_t:
-            if self._stop_flag or not self.active or self._worker_gen != my_gen:
-                return False
-            time.sleep(min(0.4, max(0.05, end_t - time.time())))
-        return not (self._stop_flag or not self.active or self._worker_gen != my_gen)
 
     def normalize_instagram_target(self, raw_input):
         s = (raw_input or "").strip()
@@ -12684,105 +12865,58 @@ class InstagramDirectChatPoller:
             return {"ok": False, "message": "인스타그램 아이디(예: @아이디) 또는 라이브 방송 URL을 입력해 주세요."}
 
         norm_handle = f"@{uname}" if not clean_input.startswith("http") else clean_input
+        my_gen = self._begin_connect(
+            channel_input=norm_handle,
+            status_text=f"📸 인스타 라이브(@{uname}) 방송 연결 확인 중...",
+            broadcast_title=f"@{uname} Instagram Live",
+        )
         with self.lock:
-            self._worker_gen += 1
-            my_gen = self._worker_gen
-            self._stop_flag = False
-            self.active = True
-            self.channel_input = norm_handle
             self.username = uname
             self.media_id = ""
-            self.broadcast_title = f"@{uname} Instagram Live"
-            self.status_text = f"📸 인스타 라이브(@{uname}) 방송 연결 확인 중..."
-            self.last_error = ""
         try:
             database.set_overlay_state("instagram_channel_input", self.channel_input)
         except Exception:
             pass
 
-        self._worker_thread = threading.Thread(
-            target=self._poll_loop,
-            args=(target_url, uname, my_gen),
-            daemon=True
-        )
-        self._worker_thread.start()
+        self._spawn_worker(self._poll_loop, args=(target_url, uname, my_gen))
         return {"ok": True, "message": f"인스타그램(@{uname}) 실시간 채팅 연결을 시작했습니다.", "state": self.get_state()}
 
     def disconnect(self):
-        with self.lock:
-            self._worker_gen += 1
-            self._stop_flag = True
-            self.active = False
-            self.status_text = "연결 해제됨"
+        self._disconnect_base()
         platform_tracker.update_instagram_live_meta(is_live=False, concurrent_viewers=0)
         return {"ok": True, "message": "인스타그램 채널 채팅 연결이 해제되었습니다.", "state": self.get_state()}
 
     def get_state(self):
         with self.lock:
             ch_in = self.channel_input or database.get_overlay_state("instagram_channel_input", "")
-            return {
-                "active": self.active,
-                "channel_input": ch_in,
-                "username": self.username,
-                "media_id": self.media_id,
-                "video_id": self.media_id,
-                "broadcast_title": self.broadcast_title,
-                "status_text": self.status_text,
-                "last_error": self.last_error,
-                "collected_count": self.collected_count,
-                "last_chat_at": self.last_chat_at
-            }
+            state = self._base_state_dict(ch_in)
+            state["username"] = self.username
+            state["media_id"] = self.media_id
+            state["video_id"] = self.media_id
+            return state
 
     def _ingest_instagram_chat_item(self, msg_id, author, username, msg_text, avatar_url="", badge_str="", is_initial_batch=False):
-        msg_text = str(msg_text or "").strip()
-        author = str(author or username or "인스타시청자").strip()
-        if not msg_text:
-            return
-        dedup_key = str(msg_id or f"ig_{author}_{msg_text}")
-        _ig_author_norm = re.sub(r'\s+', ' ', author).strip().lower()
-        _ig_msg_norm = re.sub(r'\s+', ' ', msg_text).strip()
-        norm_content_key = f"ig_norm_{_ig_author_norm}_{_ig_msg_norm}"
-        with self.lock:
-            if dedup_key in self.seen_ids or norm_content_key in self.seen_ids:
-                return
-            self.seen_ids.append(dedup_key)
-            self.seen_ids.append(norm_content_key)
-            self.collected_count += 1
-            self.last_chat_at = datetime.now().strftime("%H:%M:%S")
-
-        if is_initial_batch:
-            platform_tracker.record_user_presence(
-                platform_raw="INSTAGRAM",
-                user=author,
-                message=msg_text,
-                category="CHAT",
-                channel_id=str(username or author),
-                avatar=avatar_url,
-                badge=badge_str,
-                increment_chat=True
-            )
-        else:
-            try:
-                process_chat_payload({
-                    "id": dedup_key,
-                    "chatname": author,
-                    "chatmessage": msg_text,
-                    "type": "instagram",
-                    "source": "instagram_direct"
-                })
-                platform_tracker.record_user_presence(
-                    platform_raw="INSTAGRAM",
-                    user=author,
-                    message=msg_text,
-                    channel_id=str(username or author),
-                    avatar=avatar_url,
-                    badge=badge_str,
-                    increment_chat=False
-                )
-            except Exception as proc_err:
-                print(f"⚠️ [인스타그램 직접 채팅 처리 오류] {proc_err}", flush=True)
+        self._ingest_social_chat_item(
+            platform_upper="INSTAGRAM",
+            platform_lower="instagram",
+            source_tag="instagram_direct",
+            key_prefix="ig",
+            default_author="인스타시청자",
+            platform_label_ko="인스타그램",
+            msg_id=msg_id,
+            author=author,
+            channel_id=username,
+            msg_text=msg_text,
+            avatar_url=avatar_url,
+            badge_str=badge_str,
+            is_initial_batch=is_initial_batch,
+            platform_tracker=platform_tracker,
+            process_chat_fn=process_chat_payload,
+        )
 
     def _poll_loop(self, target_url, uname, my_gen):
+        ctx = _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path)
+        ctx.__enter__()
         try:
             while not self._stop_flag and self.active and self._worker_gen == my_gen:
                 try:
@@ -12979,353 +13113,57 @@ class InstagramDirectChatPoller:
                             pass
 
                 except Exception as e:
-                    with self.lock:
-                        if self._worker_gen == my_gen:
-                            self.last_error = str(e)
-                            self.status_text = f"인스타 채팅 재연결 시도 중... (@{uname})"
+                    self._record_worker_error(my_gen, e, f"인스타 채팅 재연결 시도 중... (@{uname})")
                     if not self._sleep_interruptible(5.0, my_gen):
                         break
         except Exception:
             pass
+        finally:
+            try:
+                ctx.__exit__(None, None, None)
+            except Exception:
+                pass
 
 
-class InstagramDirectStreamer(YouTubeDirectStreamer):
+class InstagramDirectStreamer(_SecondaryPlatformDirectStreamer):
     """
     웹 OBS 스튜디오(/overlay/studio)의 실시간 합성 화면(카메라+오버레이)과
     스마트폰 카메라/PC 스튜디오의 48kHz 실시간 마이크 음성(PCM)을
     유튜브·틱톡과 동시에(3사 Simulcast) 또는 단독으로 인스타그램 Live Producer RTMPS 서버에 직접 송출하는 매니저
     """
-    def __init__(self, master_streamer=None, secondary_master=None):
-        self.master_streamer = master_streamer
-        self.secondary_master = secondary_master
-        self.lock = Lock()
-        self.active = False
-        self.rtmp_url = "rtmps://live-upload.instagram.com:443/rtmp/"
-        self.stream_key = ""
-        self.width = 720
-        self.height = 1280
-        self.fps = 30
-        self.video_bitrate_kbps = 2500
-        self.audio_bitrate_kbps = 128
-        self.keyframe_interval_sec = 2
-        self.started_at = None
-        self.frames_sent = 0
-        self.status_text = "대기 중"
-        self.last_error = ""
-        self.latest_composite_frame = None
-        self.latest_composite_ts = 0.0
-        self.latest_overlay_rgba = None
-        self.latest_overlay_ts = 0.0
-        self._proc = None
-        self._feeder_thread = None
-        self._compositor_thread = None
-        self._audio_feeder_thread = None
-        self._stderr_thread = None
-        self._stop_flag = False
-        self._user_requested_active = False
-        self._cached_rtmp_ip = ""
-        self._auto_restart_count = 0
-        self._last_auto_restart_ts = 0.0
-        self._auto_restarting = False
-        self._fallback_frame_cache = None
-        self._latest_server_built_frame = None
-        self._last_comp_cam_seq = -1
-        self._last_comp_ov_ts = -1.0
-        self._audio_lock = Lock()
-        self._audio_buffer = bytearray()
-        self._audio_buffer_pc = bytearray()
-        self._audio_prebuffering = True
-        self._audio_pc_prebuffering = True
-        self._mob_empty_ticks = 0
-        self._pc_empty_ticks = 0
-        self._mob_last_sample = 0
-        self._pc_last_sample = 0
-        self._mob_audio_last_seq = 0
-        self._mob_audio_reorder = {}
-        self._pc_audio_last_seq = 0
-        self._pc_audio_reorder = {}
-        self._mob_rate_win = []
-        self._pc_rate_win = []
-        self._mob_rate_ratio = 1.0
-        self._pc_rate_ratio = 1.0
-        self._mob_smooth_consume = 960.0
-        self._pc_smooth_consume = 960.0
-        self._mob_dsp_state = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0]
-        self._pc_dsp_state = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0]
-        self._mon_dsp_state = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0]
-        self._monitor_audio_ring = []
-        self._monitor_audio_seq = 0
-        self._raw_mobile_audio_ring = []
-        self._raw_mobile_audio_seq = 0
-        self._last_direct_mobile_audio_ts = 0.0
-        self._video_sync_queue = []
-        self._transcode_ready_event = threading.Event()
-        self._stream_clock_t0 = None
-        self.audio_gain_pct = 240
-        self.audio_agc_enabled = True
-        self._agc_current_gain = 1.0
-        self._last_effective_gain_x = 1.6
-        self._raw_noise_floor_rms = 22.0
-        self._agc_hold_chunks = 0
-        self._scope_taps = {"raw": bytearray(), "dsp": bytearray(), "out": bytearray()}
-        self._scope_max_bytes = 48000 * 2 * 2
-        self._scope_lock = threading.Lock()
-        self._dsp_bypass = False
-        self._last_raw_rms_db = -60.0
-        self._last_audio_sample = 0
-        self._was_in_silence = True
-        self.last_audio_ts = 0.0
-        self.last_mobile_audio_ts = 0.0
-        self.last_pc_audio_ts = 0.0
-        self.audio_packets_received = 0
-        self.audio_underruns = 0
-        self._audio_srv_sock = None
-        self._audio_pkt_intervals_ms = []
-        self._audio_pkt_win = []
-        self._audio_underrun_ts = []
-        self._audio_overflow_drops = 0
-        self._audio_clip_win = []
-        self._audio_ticks_sent = 0
-        self._last_mob_subsource = "none"
-        self._last_vdo_audio_ts = 0.0
-        self._last_cam_audio_ts = 0.0
-        self._dual_mob_collision_ts = 0.0
-        self._env_level_pct = 0.0
-        self._env_peak_pct = 0.0
-        self._env_db = -60.0
-        self._env_peak_db = -60.0
-        self._noise_floor_db = -56.0
-        self._env_mob_pct = 0.0
-        self._env_pc_pct = 0.0
-        self._audio_bars = [0.0] * 8
-        self._last_meter_update_ts = 0.0
-        self._audio_vad_win = []
-        self._audio_pkt_gap_events = []
-        self._audio_dropout_events = []
-        self._last_event_by_type = {}
-        self._last_clean_audio_since = time.time()
-        self._frame_perf_times = []
-        self.burnin_timecode = False
-        self._comp_build_samples_ms = []
-        self._cam_age_samples_ms = []
-        self._stdin_write_samples_ms = []
-        self._frame_source_window = []
-        self._ffmpeg_telemetry = {
-            "encoded_frames": 0,
-            "fps": 0.0,
-            "q": 0.0,
-            "out_time_s": 0.0,
-            "wall_elapsed_s": 0.0,
-            "bitrate_kbps": 0.0,
-            "speed": 0.0,
-            "queued_frames": 0,
-            "internal_lag_ms": 0.0,
-            "updated_at": 0.0,
-            "raw_status": ""
-        }
-        self._rtmp_send_win = []
-        self._rtmp_bytes_sent_total = 0
-        self._rtmp_uplink_kbps = 0.0
-        self._rtmp_send_block_avg_ms = 0.0
-        self._rtmp_send_block_max_ms = 0.0
-        self._secondary_streamers = []
 
-    def _compositor_loop(self, proc):
-        """
-        유튜브 또는 틱톡과 동시 송출(Simulcast) 중일 때는 마스터 스트리머가 합성한
-        _latest_server_built_frame을 제로 카피로 공유하여 CPU 부하를 절감하고,
-        인스타그램 단독 송출 중일 때만 자체적으로 합성 프레임을 생성합니다.
-        """
-        while not self._stop_flag and self.active and proc.poll() is None:
-            try:
-                for cand in (self.master_streamer, self.secondary_master):
-                    if (
-                        cand is not None
-                        and cand.active
-                        and cand.width == self.width
-                        and cand.height == self.height
-                        and cand._latest_server_built_frame is not None
-                    ):
-                        with self.lock:
-                            self._latest_server_built_frame = cand._latest_server_built_frame
-                        time.sleep(0.015)
-                        break
-                else:
-                    super()._compositor_loop(proc)
-                    break
-            except Exception:
-                super()._compositor_loop(proc)
-                break
+    _platform_key = "instagram"
+    _default_rtmp_url = "rtmps://live-upload.instagram.com:443/rtmp/"
+    _default_v_kbps = 2500
+    _default_a_kbps = 128
+    _default_kf_sec = 2
+    _v_kbps_bounds = (800, 12000)
+    _tracker_live_attr = "ig_is_live"
+    _msg_missing_key = "인스타그램 스트림 키(Stream Key)를 입력해 주세요."
+    _msg_start_status_tpl = "🟡 인스타 RTMPS 신호 전송 중 — Live Producer '방송 시작(Go live)' 대기 중 ({width}x{height} {fps}fps)"
+    _msg_start_reply = "🟡 인스타그램 RTMPS 신호 전송을 시작했습니다. Live Producer에서 '방송 시작(Go live)' 확인 중입니다..."
+    _msg_stop_reply = "인스타그램 실시간 방송 송출이 중지되었습니다."
+    _msg_login_required = "인스타그램에 로그인되어 있지 않습니다. [🔑 인스타 로그인/창 열기]로 로그인해 주세요."
+    _msg_wait_onair = "인스타 RTMPS 영상 신호는 전송 중이나, Live Producer 화면에서 [방송 시작(Go live)] 버튼이 아직 눌리지 않았습니다."
 
-    def start(self, rtmp_url=None, stream_key=None, width=720, height=1280, fps=30, video_bitrate_kbps=None, audio_bitrate_kbps=None, keyframe_interval_sec=None, is_auto_restart=False):
-        default_ig_rtmp = "rtmps://live-upload.instagram.com:443/rtmp/"
-        rtmp_base = (rtmp_url or self.rtmp_url or database.get_overlay_state("instagram_rtmp_url", default_ig_rtmp) or default_ig_rtmp).strip()
-        s_key = (stream_key or self.stream_key or database.get_overlay_state("instagram_stream_key", "")).strip()
-        if not s_key:
-            return {"ok": False, "message": "인스타그램 스트림 키(Stream Key)를 입력해 주세요."}
-
-        saved_v_kbps = database.get_overlay_state("instagram_video_bitrate_kbps", 2500)
-        saved_a_kbps = database.get_overlay_state("instagram_audio_bitrate_kbps", 128)
-        saved_kf_sec = database.get_overlay_state("instagram_keyframe_sec", 2)
-        v_kbps = max(800, min(12000, int(video_bitrate_kbps if video_bitrate_kbps is not None else (saved_v_kbps or 2500))))
-        a_kbps = max(64, min(320, int(audio_bitrate_kbps if audio_bitrate_kbps is not None else (saved_a_kbps or 128))))
-        kf_sec = max(1, min(4, int(keyframe_interval_sec if keyframe_interval_sec is not None else (saved_kf_sec or 2))))
-
-        try:
-            database.set_overlay_state("instagram_rtmp_url", rtmp_base)
-            database.set_overlay_state("instagram_stream_key", s_key)
-            database.set_overlay_state("instagram_video_bitrate_kbps", v_kbps)
-            database.set_overlay_state("instagram_audio_bitrate_kbps", a_kbps)
-            database.set_overlay_state("instagram_keyframe_sec", kf_sec)
-        except Exception:
-            pass
-
-        res = super().start(
-            rtmp_url=rtmp_base,
-            stream_key=s_key,
-            width=width,
-            height=height,
-            fps=fps,
-            video_bitrate_kbps=v_kbps,
-            audio_bitrate_kbps=a_kbps,
-            keyframe_interval_sec=kf_sec,
-            is_auto_restart=is_auto_restart
+    def __init__(self, master_streamer=None, secondary_master=None, tenant_slug: str = "", obs_db_path: Optional[str] = None):
+        super().__init__(
+            master_streamer=master_streamer,
+            secondary_master=secondary_master,
+            tenant_slug=tenant_slug,
+            obs_db_path=obs_db_path,
         )
-        # super().start()가 youtube_* 키에 덮어쓰지 않도록 유튜브 원래 설정 복원
-        if self.master_streamer is not None:
-            try:
-                if self.master_streamer.rtmp_url:
-                    database.set_overlay_state("youtube_rtmp_url", self.master_streamer.rtmp_url)
-                if self.master_streamer.stream_key:
-                    database.set_overlay_state("youtube_stream_key", self.master_streamer.stream_key)
-            except Exception:
-                pass
-        if res.get("ok"):
-            with self.lock:
-                self.status_text = f"🟡 인스타 RTMPS 신호 전송 중 — Live Producer '방송 시작(Go live)' 대기 중 ({self.width}x{self.height} {self.fps}fps)"
-            res["verified_live"] = False
-            res["message"] = "🟡 인스타그램 RTMPS 신호 전송을 시작했습니다. Live Producer에서 '방송 시작(Go live)' 확인 중입니다..."
-            res["state"] = self.get_state()
-        return res
-
-    def stop(self, user_initiated=True):
-        res = super().stop(user_initiated=user_initiated)
-        res["message"] = "인스타그램 실시간 방송 송출이 중지되었습니다."
-        res["state"] = self.get_state()
-        return res
-
-    def is_verified_live(self):
-        """실제 인스타그램 Live Producer에서 Go Live가 완료되었거나 라이브 온에어 중인지 검증합니다."""
-        with self.lock:
-            if not self.active:
-                return False
-        try:
-            if platform_tracker.ig_is_live:
-                return True
-        except Exception:
-            pass
-        try:
-            if "simulcast_automation_bridge" in globals() and simulcast_automation_bridge is not None:
-                if simulcast_automation_bridge.platforms.get("instagram", {}).get("go_live_clicked"):
-                    return True
-        except Exception:
-            pass
-        return False
-
-    def _compute_live_stage_and_reason(self, verified_live):
-        if not self.active:
-            if self.last_error:
-                return "ERROR", self.last_error
-            return "OFFLINE", "대기 중"
-        if verified_live:
-            return "VERIFIED_ON_AIR", ""
-        ig_bridge = {}
-        try:
-            if "simulcast_automation_bridge" in globals() and simulcast_automation_bridge is not None:
-                ig_bridge = simulcast_automation_bridge.platforms.get("instagram", {}) or {}
-        except Exception:
-            pass
-        if ig_bridge.get("login_required") or (ig_bridge.get("browser_running") and not ig_bridge.get("logged_in")):
-            return "SIGNAL_SENDING_WAIT_ONAIR", "인스타그램에 로그인되어 있지 않습니다. [🔑 인스타 로그인/창 열기]로 로그인해 주세요."
-        if self.last_error:
-            return "SIGNAL_SENDING_WAIT_ONAIR", self.last_error
-        return "SIGNAL_SENDING_WAIT_ONAIR", "인스타 RTMPS 영상 신호는 전송 중이나, Live Producer 화면에서 [방송 시작(Go live)] 버튼이 아직 눌리지 않았습니다."
-
-    def get_state(self):
-        verified_live = self.is_verified_live()
-        with self.lock:
-            live_stage, diagnostic_reason = self._compute_live_stage_and_reason(verified_live)
-            default_ig_rtmp = "rtmps://live-upload.instagram.com:443/rtmp/"
-            saved_key = self.stream_key or database.get_overlay_state("instagram_stream_key", "")
-            saved_rtmp = self.rtmp_url or database.get_overlay_state("instagram_rtmp_url", default_ig_rtmp)
-            saved_v_kbps = int(database.get_overlay_state("instagram_video_bitrate_kbps", self.video_bitrate_kbps or 2500) or 2500)
-            saved_a_kbps = int(database.get_overlay_state("instagram_audio_bitrate_kbps", self.audio_bitrate_kbps or 128) or 128)
-            saved_kf_sec = int(database.get_overlay_state("instagram_keyframe_sec", self.keyframe_interval_sec or 2) or 2)
-            elapsed = int(time.time() - self.started_at) if (self.active and self.started_at) else 0
-            now_pc = time.perf_counter()
-            if self.active and self._frame_perf_times:
-                recent_ft = [t for t in self._frame_perf_times if (now_pc - t) <= 1.5]
-                if len(recent_ft) >= 2:
-                    span = recent_ft[-1] - recent_ft[0]
-                    raw_fps = (len(recent_ft) - 1) / span if span > 0.05 else float(self.fps)
-                    current_fps = round(min(float(self.fps), max(0.0, raw_fps)), 1)
-                elif len(recent_ft) == 1:
-                    current_fps = float(self.fps)
-                else:
-                    current_fps = 0.0
-            else:
-                current_fps = 0.0
-
-            hw_enc = self._detect_hw_encoder()
-            if hw_enc == "h264_nvenc":
-                enc_label = "NVIDIA NVENC H.264 (ULL · CBR)"
-            elif hw_enc == "h264_qsv":
-                enc_label = "Intel QuickSync H.264 (CBR)"
-            elif hw_enc == "h264_amf":
-                enc_label = "AMD HW H.264 (ULL · CBR)"
-            else:
-                enc_label = "x264 ZeroLatency (CBR)"
-
-            return {
-                "active": self.active,
-                "is_verified_live": verified_live,
-                "live_stage": live_stage,
-                "diagnostic_reason": diagnostic_reason,
-                "rtmp_url": saved_rtmp,
-                "has_stream_key": bool(saved_key),
-                "stream_key": saved_key,
-                "width": self.width,
-                "height": self.height,
-                "fps": self.fps,
-                "current_fps": current_fps,
-                "video_bitrate_kbps": self.video_bitrate_kbps if self.active else saved_v_kbps,
-                "audio_bitrate_kbps": self.audio_bitrate_kbps if self.active else saved_a_kbps,
-                "keyframe_interval_sec": self.keyframe_interval_sec if self.active else saved_kf_sec,
-                "encoder_name": enc_label,
-                "elapsed_seconds": elapsed,
-                "frames_sent": self.frames_sent,
-                "ffmpeg_telemetry": dict(self._ffmpeg_telemetry),
-                "rtmp_uplink_kbps": self._rtmp_uplink_kbps,
-                "rtmp_send_block_avg_ms": self._rtmp_send_block_avg_ms,
-                "status_text": self.status_text,
-                "last_error": self.last_error
-            }
 
 
 instagram_chat_poller = _TenantScopedProxy(
-    lambda: tenant_runtime.get_or_create_tenant_service(_current_runtime_slug(), "instagram_chat_poller", InstagramDirectChatPoller)
-)
-instagram_direct_streamer = _TenantScopedProxy(
     lambda: tenant_runtime.get_or_create_tenant_service(
         _current_runtime_slug(),
-        "instagram_direct_streamer",
-        lambda s=_current_runtime_slug(): InstagramDirectStreamer(
-            master_streamer=tenant_runtime.get_or_create_tenant_service(s, "youtube_direct_streamer", YouTubeDirectStreamer),
-            secondary_master=tenant_runtime.get_or_create_tenant_service(s, "tiktok_direct_streamer", TikTokDirectStreamer),
-        ),
+        "instagram_chat_poller",
+        lambda s=_current_runtime_slug(): InstagramDirectChatPoller(tenant_slug=s),
     )
 )
-youtube_direct_streamer._secondary_streamers = [tiktok_direct_streamer, instagram_direct_streamer]
+instagram_direct_streamer = _TenantScopedProxy(_resolve_tenant_instagram_streamer)
+_resolve_tenant_youtube_streamer("")
 
 
 def start_network_self_healing_watchdog():
@@ -13441,13 +13279,32 @@ def api_tiktok_status():
     }), 200
 
 
+def _parse_optional_rtmp_int(data: dict, key: str, default_val: Optional[int], min_val: int, max_val: int):
+    if key not in data or data[key] is None or data[key] == "":
+        return default_val, True
+    parsed = studio_common.parse_strict_int(data[key], min_val=min_val, max_val=max_val)
+    if parsed is None:
+        return None, False
+    return parsed, True
+
+
 @app.route('/api/tiktok/config', methods=['POST'])
 def api_tiktok_save_config():
     """틱톡 아이디(@핸들), RTMP 서버 URL, 스트림 키, 비디오/오디오 비트 전송률, 키프레임 간격 설정을 DB에 저장합니다."""
-    data = request.get_json(silent=True) or {}
-    ch_input = (data.get("channel_input") or "").strip()
-    rtmp_url = (data.get("rtmp_url") or "rtmp://push.tiktok.com/live").strip()
-    stream_key = (data.get("stream_key") or "").strip()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    ch_input, ok_ch = studio_common.parse_optional_str(data, "channel_input", default="")
+    rtmp_url, ok_rtmp = studio_common.parse_optional_str(data, "rtmp_url", default="rtmp://push.tiktok.com/live")
+    stream_key, ok_key = studio_common.parse_optional_str(data, "stream_key", default="")
+    if not ok_ch or not ok_rtmp or not ok_key:
+        return jsonify({"status": "error", "message": "문자열 설정 파라미터 형식이 올바르지 않습니다."}), 400
+
+    v_kbps, ok_v = _parse_optional_rtmp_int(data, "video_bitrate_kbps", None, 100, 50000)
+    a_kbps, ok_a = _parse_optional_rtmp_int(data, "audio_bitrate_kbps", None, 32, 512)
+    kf_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", None, 1, 10)
+    if not ok_v or not ok_a or not ok_kf:
+        return jsonify({"status": "error", "message": "비트 전송률/키프레임 설정 값이 올바르지 않습니다."}), 400
 
     if "channel_input" in data:
         database.set_overlay_state("tiktok_channel_input", ch_input)
@@ -13458,27 +13315,18 @@ def api_tiktok_save_config():
     if "stream_key" in data:
         database.set_overlay_state("tiktok_stream_key", stream_key)
         tiktok_direct_streamer.stream_key = stream_key
-    if "video_bitrate_kbps" in data and data.get("video_bitrate_kbps"):
-        try:
-            v_kbps = max(1000, min(18000, int(data.get("video_bitrate_kbps"))))
-            database.set_overlay_state("tiktok_video_bitrate_kbps", v_kbps)
-            tiktok_direct_streamer.video_bitrate_kbps = v_kbps
-        except Exception:
-            pass
-    if "audio_bitrate_kbps" in data and data.get("audio_bitrate_kbps"):
-        try:
-            a_kbps = max(64, min(320, int(data.get("audio_bitrate_kbps"))))
-            database.set_overlay_state("tiktok_audio_bitrate_kbps", a_kbps)
-            tiktok_direct_streamer.audio_bitrate_kbps = a_kbps
-        except Exception:
-            pass
-    if "keyframe_interval_sec" in data and data.get("keyframe_interval_sec"):
-        try:
-            kf_sec = max(1, min(4, int(data.get("keyframe_interval_sec"))))
-            database.set_overlay_state("tiktok_keyframe_sec", kf_sec)
-            tiktok_direct_streamer.keyframe_interval_sec = kf_sec
-        except Exception:
-            pass
+    if v_kbps is not None:
+        v_kbps = max(1000, min(18000, v_kbps))
+        database.set_overlay_state("tiktok_video_bitrate_kbps", v_kbps)
+        tiktok_direct_streamer.video_bitrate_kbps = v_kbps
+    if a_kbps is not None:
+        a_kbps = max(64, min(320, a_kbps))
+        database.set_overlay_state("tiktok_audio_bitrate_kbps", a_kbps)
+        tiktok_direct_streamer.audio_bitrate_kbps = a_kbps
+    if kf_sec is not None:
+        kf_sec = max(1, min(4, kf_sec))
+        database.set_overlay_state("tiktok_keyframe_sec", kf_sec)
+        tiktok_direct_streamer.keyframe_interval_sec = kf_sec
 
     return jsonify({
         "status": "ok",
@@ -13491,8 +13339,14 @@ def api_tiktok_save_config():
 @app.route('/api/tiktok/chat/connect', methods=['POST'])
 def api_tiktok_chat_connect():
     """틱톡 아이디(@핸들) 또는 라이브 URL로 실시간 채팅 직접 수집을 시작합니다."""
-    data = request.get_json(silent=True) or {}
-    ch_input = (data.get("channel_input") or database.get_overlay_state("tiktok_channel_input", "")).strip()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    ch_input, ok_ch = studio_common.parse_optional_str(
+        data, "channel_input", default=str(database.get_overlay_state("tiktok_channel_input", "") or "")
+    )
+    if not ok_ch:
+        return jsonify({"status": "error", "message": "channel_input 값은 문자열이어야 합니다."}), 400
     res = tiktok_chat_poller.connect(ch_input)
     code = 200 if res.get("ok") else 400
     return jsonify({
@@ -13516,16 +13370,25 @@ def api_tiktok_chat_disconnect():
 @app.route('/api/tiktok/rtmp/start', methods=['POST'])
 def api_tiktok_rtmp_start():
     """웹 OBS 스튜디오 화면을 틱톡 스트림 키(RTMP)로 직접 실시간 송출 시작합니다."""
-    data = request.get_json(silent=True) or {}
-    rtmp_url = (data.get("rtmp_url") or database.get_overlay_state("tiktok_rtmp_url", "rtmp://push.tiktok.com/live") or "rtmp://push.tiktok.com/live").strip()
-    stream_key = (data.get("stream_key") or database.get_overlay_state("tiktok_stream_key", "")).strip()
-    width = data.get("width", 720)
-    height = data.get("height", 1280)
-    fps = data.get("fps", 30)
-    video_bitrate_kbps = data.get("video_bitrate_kbps", 4000)
-    audio_bitrate_kbps = data.get("audio_bitrate_kbps", 128)
-    keyframe_interval_sec = data.get("keyframe_interval_sec", 1)
-    ch_input = (data.get("channel_input") or database.get_overlay_state("tiktok_channel_input", "")).strip()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    default_tt_rtmp = str(database.get_overlay_state("tiktok_rtmp_url", "rtmp://push.tiktok.com/live") or "rtmp://push.tiktok.com/live")
+    rtmp_url, ok_rtmp = studio_common.parse_optional_str(data, "rtmp_url", default=default_tt_rtmp)
+    stream_key, ok_key = studio_common.parse_optional_str(data, "stream_key", default=str(database.get_overlay_state("tiktok_stream_key", "") or ""))
+    ch_input, ok_ch = studio_common.parse_optional_str(data, "channel_input", default=str(database.get_overlay_state("tiktok_channel_input", "") or ""))
+    title, ok_title = studio_common.parse_optional_str(data, "title", default="")
+    if not ok_rtmp or not ok_key or not ok_ch or not ok_title:
+        return jsonify({"status": "error", "message": "문자열 파라미터 형식이 올바르지 않습니다."}), 400
+
+    width, ok_w = _parse_optional_rtmp_int(data, "width", 720, 160, 3840)
+    height, ok_h = _parse_optional_rtmp_int(data, "height", 1280, 160, 3840)
+    fps, ok_fps = _parse_optional_rtmp_int(data, "fps", 30, 1, 120)
+    video_bitrate_kbps, ok_vb = _parse_optional_rtmp_int(data, "video_bitrate_kbps", 4000, 100, 50000)
+    audio_bitrate_kbps, ok_ab = _parse_optional_rtmp_int(data, "audio_bitrate_kbps", 128, 32, 512)
+    keyframe_interval_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", 1, 1, 10)
+    if not (ok_w and ok_h and ok_fps and ok_vb and ok_ab and ok_kf):
+        return jsonify({"status": "error", "message": "송출 해상도/프레임/비트레이트 파라미터가 올바르지 않습니다."}), 400
 
     res = tiktok_direct_streamer.start(
         rtmp_url=rtmp_url,
@@ -13539,7 +13402,7 @@ def api_tiktok_rtmp_start():
     )
     if res.get("ok"):
         if is_any_platform_verified_live():
-            mark_live_broadcast_started(title=data.get("title"))
+            mark_live_broadcast_started(title=title or None)
         if ch_input and not tiktok_chat_poller.active:
             tiktok_chat_poller.connect(ch_input)
 
@@ -13593,11 +13456,21 @@ def api_instagram_status():
 @app.route('/api/instagram/config', methods=['POST'])
 def api_instagram_save_config():
     """인스타그램 아이디(@핸들), RTMPS 서버 URL, 스트림 키, 비디오/오디오 비트 전송률, 키프레임 간격 설정을 DB에 저장합니다."""
-    data = request.get_json(silent=True) or {}
-    ch_input = (data.get("channel_input") or "").strip()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     default_ig_rtmp = "rtmps://live-upload.instagram.com:443/rtmp/"
-    rtmp_url = (data.get("rtmp_url") or default_ig_rtmp).strip()
-    stream_key = (data.get("stream_key") or "").strip()
+    ch_input, ok_ch = studio_common.parse_optional_str(data, "channel_input", default="")
+    rtmp_url, ok_rtmp = studio_common.parse_optional_str(data, "rtmp_url", default=default_ig_rtmp)
+    stream_key, ok_key = studio_common.parse_optional_str(data, "stream_key", default="")
+    if not ok_ch or not ok_rtmp or not ok_key:
+        return jsonify({"status": "error", "message": "문자열 설정 파라미터 형식이 올바르지 않습니다."}), 400
+
+    v_kbps, ok_v = _parse_optional_rtmp_int(data, "video_bitrate_kbps", None, 100, 50000)
+    a_kbps, ok_a = _parse_optional_rtmp_int(data, "audio_bitrate_kbps", None, 32, 512)
+    kf_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", None, 1, 10)
+    if not ok_v or not ok_a or not ok_kf:
+        return jsonify({"status": "error", "message": "비트 전송률/키프레임 설정 값이 올바르지 않습니다."}), 400
 
     if "channel_input" in data:
         database.set_overlay_state("instagram_channel_input", ch_input)
@@ -13608,27 +13481,18 @@ def api_instagram_save_config():
     if "stream_key" in data:
         database.set_overlay_state("instagram_stream_key", stream_key)
         instagram_direct_streamer.stream_key = stream_key
-    if "video_bitrate_kbps" in data and data.get("video_bitrate_kbps"):
-        try:
-            v_kbps = max(800, min(12000, int(data.get("video_bitrate_kbps"))))
-            database.set_overlay_state("instagram_video_bitrate_kbps", v_kbps)
-            instagram_direct_streamer.video_bitrate_kbps = v_kbps
-        except Exception:
-            pass
-    if "audio_bitrate_kbps" in data and data.get("audio_bitrate_kbps"):
-        try:
-            a_kbps = max(64, min(320, int(data.get("audio_bitrate_kbps"))))
-            database.set_overlay_state("instagram_audio_bitrate_kbps", a_kbps)
-            instagram_direct_streamer.audio_bitrate_kbps = a_kbps
-        except Exception:
-            pass
-    if "keyframe_interval_sec" in data and data.get("keyframe_interval_sec"):
-        try:
-            kf_sec = max(1, min(4, int(data.get("keyframe_interval_sec"))))
-            database.set_overlay_state("instagram_keyframe_sec", kf_sec)
-            instagram_direct_streamer.keyframe_interval_sec = kf_sec
-        except Exception:
-            pass
+    if v_kbps is not None:
+        v_kbps = max(800, min(12000, v_kbps))
+        database.set_overlay_state("instagram_video_bitrate_kbps", v_kbps)
+        instagram_direct_streamer.video_bitrate_kbps = v_kbps
+    if a_kbps is not None:
+        a_kbps = max(64, min(320, a_kbps))
+        database.set_overlay_state("instagram_audio_bitrate_kbps", a_kbps)
+        instagram_direct_streamer.audio_bitrate_kbps = a_kbps
+    if kf_sec is not None:
+        kf_sec = max(1, min(4, kf_sec))
+        database.set_overlay_state("instagram_keyframe_sec", kf_sec)
+        instagram_direct_streamer.keyframe_interval_sec = kf_sec
 
     return jsonify({
         "status": "ok",
@@ -13641,8 +13505,14 @@ def api_instagram_save_config():
 @app.route('/api/instagram/chat/connect', methods=['POST'])
 def api_instagram_chat_connect():
     """인스타그램 아이디(@핸들) 또는 라이브 URL로 실시간 채팅 직접 수집을 시작합니다."""
-    data = request.get_json(silent=True) or {}
-    ch_input = (data.get("channel_input") or database.get_overlay_state("instagram_channel_input", "")).strip()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    ch_input, ok_ch = studio_common.parse_optional_str(
+        data, "channel_input", default=str(database.get_overlay_state("instagram_channel_input", "") or "")
+    )
+    if not ok_ch:
+        return jsonify({"status": "error", "message": "channel_input 값은 문자열이어야 합니다."}), 400
     res = instagram_chat_poller.connect(ch_input)
     code = 200 if res.get("ok") else 400
     return jsonify({
@@ -13666,17 +13536,26 @@ def api_instagram_chat_disconnect():
 @app.route('/api/instagram/rtmp/start', methods=['POST'])
 def api_instagram_rtmp_start():
     """웹 OBS 스튜디오 화면을 인스타그램 스트림 키(RTMPS)로 직접 실시간 송출 시작합니다."""
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     default_ig_rtmp = "rtmps://live-upload.instagram.com:443/rtmp/"
-    rtmp_url = (data.get("rtmp_url") or database.get_overlay_state("instagram_rtmp_url", default_ig_rtmp) or default_ig_rtmp).strip()
-    stream_key = (data.get("stream_key") or database.get_overlay_state("instagram_stream_key", "")).strip()
-    width = data.get("width", 720)
-    height = data.get("height", 1280)
-    fps = data.get("fps", 30)
-    video_bitrate_kbps = data.get("video_bitrate_kbps", 2500)
-    audio_bitrate_kbps = data.get("audio_bitrate_kbps", 128)
-    keyframe_interval_sec = data.get("keyframe_interval_sec", 2)
-    ch_input = (data.get("channel_input") or database.get_overlay_state("instagram_channel_input", "")).strip()
+    saved_ig_rtmp = str(database.get_overlay_state("instagram_rtmp_url", default_ig_rtmp) or default_ig_rtmp)
+    rtmp_url, ok_rtmp = studio_common.parse_optional_str(data, "rtmp_url", default=saved_ig_rtmp)
+    stream_key, ok_key = studio_common.parse_optional_str(data, "stream_key", default=str(database.get_overlay_state("instagram_stream_key", "") or ""))
+    ch_input, ok_ch = studio_common.parse_optional_str(data, "channel_input", default=str(database.get_overlay_state("instagram_channel_input", "") or ""))
+    title, ok_title = studio_common.parse_optional_str(data, "title", default="")
+    if not ok_rtmp or not ok_key or not ok_ch or not ok_title:
+        return jsonify({"status": "error", "message": "문자열 파라미터 형식이 올바르지 않습니다."}), 400
+
+    width, ok_w = _parse_optional_rtmp_int(data, "width", 720, 160, 3840)
+    height, ok_h = _parse_optional_rtmp_int(data, "height", 1280, 160, 3840)
+    fps, ok_fps = _parse_optional_rtmp_int(data, "fps", 30, 1, 120)
+    video_bitrate_kbps, ok_vb = _parse_optional_rtmp_int(data, "video_bitrate_kbps", 2500, 100, 50000)
+    audio_bitrate_kbps, ok_ab = _parse_optional_rtmp_int(data, "audio_bitrate_kbps", 128, 32, 512)
+    keyframe_interval_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", 2, 1, 10)
+    if not (ok_w and ok_h and ok_fps and ok_vb and ok_ab and ok_kf):
+        return jsonify({"status": "error", "message": "송출 해상도/프레임/비트레이트 파라미터가 올바르지 않습니다."}), 400
 
     res = instagram_direct_streamer.start(
         rtmp_url=rtmp_url,
@@ -13690,7 +13569,7 @@ def api_instagram_rtmp_start():
     )
     if res.get("ok"):
         if is_any_platform_verified_live():
-            mark_live_broadcast_started(title=data.get("title"))
+            mark_live_broadcast_started(title=title or None)
         if ch_input and not instagram_chat_poller.active:
             instagram_chat_poller.connect(ch_input)
 
@@ -13733,32 +13612,43 @@ def api_instagram_rtmp_stop():
 @app.route('/api/simulcast/rtmp/start', methods=['POST'])
 def api_simulcast_rtmp_start():
     """웹 OBS 스튜디오 화면을 유튜브 + 틱톡 + 인스타그램(또는 스트림 키가 설정된 모든 플랫폼)으로 원클릭 동시 송출(Simulcast) 시작합니다."""
-    data = request.get_json(silent=True) or {}
-    width = data.get("width", 720)
-    height = data.get("height", 1280)
-    fps = data.get("fps", 30)
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    width, ok_w = _parse_optional_rtmp_int(data, "width", 720, 160, 3840)
+    height, ok_h = _parse_optional_rtmp_int(data, "height", 1280, 160, 3840)
+    fps, ok_fps = _parse_optional_rtmp_int(data, "fps", 30, 1, 120)
+    if not (ok_w and ok_h and ok_fps):
+        return jsonify({"status": "error", "message": "송출 해상도/프레임 파라미터가 올바르지 않습니다."}), 400
 
-    yt_rtmp_url = (data.get("yt_rtmp_url") or database.get_overlay_state("youtube_rtmp_url", "rtmp://a.rtmp.youtube.com/live2")).strip()
-    yt_key = (data.get("yt_stream_key") if "yt_stream_key" in data else database.get_overlay_state("youtube_stream_key", "")).strip()
-    yt_ch = (data.get("yt_channel_input") or database.get_overlay_state("youtube_channel_input", "")).strip()
-    yt_v_kbps = data.get("yt_video_bitrate_kbps")
-    yt_a_kbps = data.get("yt_audio_bitrate_kbps")
-    yt_kf_sec = data.get("yt_keyframe_interval_sec")
+    title, ok_title = studio_common.parse_optional_str(data, "title", default="")
+    yt_rtmp_url, ok_y1 = studio_common.parse_optional_str(data, "yt_rtmp_url", default=str(database.get_overlay_state("youtube_rtmp_url", "rtmp://a.rtmp.youtube.com/live2") or "rtmp://a.rtmp.youtube.com/live2"))
+    yt_key, ok_y2 = studio_common.parse_optional_str(data, "yt_stream_key", default=str(database.get_overlay_state("youtube_stream_key", "") or ""))
+    yt_ch, ok_y3 = studio_common.parse_optional_str(data, "yt_channel_input", default=str(database.get_overlay_state("youtube_channel_input", "") or ""))
 
-    tt_rtmp_url = (data.get("tt_rtmp_url") or database.get_overlay_state("tiktok_rtmp_url", "rtmp://push.tiktok.com/live")).strip()
-    tt_key = (data.get("tt_stream_key") if "tt_stream_key" in data else database.get_overlay_state("tiktok_stream_key", "")).strip()
-    tt_ch = (data.get("tt_channel_input") or database.get_overlay_state("tiktok_channel_input", "")).strip()
-    tt_v_kbps = data.get("tt_video_bitrate_kbps")
-    tt_a_kbps = data.get("tt_audio_bitrate_kbps")
-    tt_kf_sec = data.get("tt_keyframe_interval_sec")
+    tt_rtmp_url, ok_t1 = studio_common.parse_optional_str(data, "tt_rtmp_url", default=str(database.get_overlay_state("tiktok_rtmp_url", "rtmp://push.tiktok.com/live") or "rtmp://push.tiktok.com/live"))
+    tt_key, ok_t2 = studio_common.parse_optional_str(data, "tt_stream_key", default=str(database.get_overlay_state("tiktok_stream_key", "") or ""))
+    tt_ch, ok_t3 = studio_common.parse_optional_str(data, "tt_channel_input", default=str(database.get_overlay_state("tiktok_channel_input", "") or ""))
 
     default_ig_rtmp = "rtmps://live-upload.instagram.com:443/rtmp/"
-    ig_rtmp_url = (data.get("ig_rtmp_url") or database.get_overlay_state("instagram_rtmp_url", default_ig_rtmp)).strip()
-    ig_key = (data.get("ig_stream_key") if "ig_stream_key" in data else database.get_overlay_state("instagram_stream_key", "")).strip()
-    ig_ch = (data.get("ig_channel_input") or database.get_overlay_state("instagram_channel_input", "")).strip()
-    ig_v_kbps = data.get("ig_video_bitrate_kbps")
-    ig_a_kbps = data.get("ig_audio_bitrate_kbps")
-    ig_kf_sec = data.get("ig_keyframe_interval_sec")
+    ig_rtmp_url, ok_i1 = studio_common.parse_optional_str(data, "ig_rtmp_url", default=str(database.get_overlay_state("instagram_rtmp_url", default_ig_rtmp) or default_ig_rtmp))
+    ig_key, ok_i2 = studio_common.parse_optional_str(data, "ig_stream_key", default=str(database.get_overlay_state("instagram_stream_key", "") or ""))
+    ig_ch, ok_i3 = studio_common.parse_optional_str(data, "ig_channel_input", default=str(database.get_overlay_state("instagram_channel_input", "") or ""))
+
+    if not (ok_title and ok_y1 and ok_y2 and ok_y3 and ok_t1 and ok_t2 and ok_t3 and ok_i1 and ok_i2 and ok_i3):
+        return jsonify({"status": "error", "message": "문자열 파라미터 형식이 올바르지 않습니다."}), 400
+
+    yt_v_kbps, ok_yv = _parse_optional_rtmp_int(data, "yt_video_bitrate_kbps", None, 100, 50000)
+    yt_a_kbps, ok_ya = _parse_optional_rtmp_int(data, "yt_audio_bitrate_kbps", None, 32, 512)
+    yt_kf_sec, ok_yk = _parse_optional_rtmp_int(data, "yt_keyframe_interval_sec", None, 1, 10)
+    tt_v_kbps, ok_tv = _parse_optional_rtmp_int(data, "tt_video_bitrate_kbps", None, 100, 50000)
+    tt_a_kbps, ok_ta = _parse_optional_rtmp_int(data, "tt_audio_bitrate_kbps", None, 32, 512)
+    tt_kf_sec, ok_tk = _parse_optional_rtmp_int(data, "tt_keyframe_interval_sec", None, 1, 10)
+    ig_v_kbps, ok_iv = _parse_optional_rtmp_int(data, "ig_video_bitrate_kbps", None, 100, 50000)
+    ig_a_kbps, ok_ia = _parse_optional_rtmp_int(data, "ig_audio_bitrate_kbps", None, 32, 512)
+    ig_kf_sec, ok_ik = _parse_optional_rtmp_int(data, "ig_keyframe_interval_sec", None, 1, 10)
+    if not (ok_yv and ok_ya and ok_yk and ok_tv and ok_ta and ok_tk and ok_iv and ok_ia and ok_ik):
+        return jsonify({"status": "error", "message": "비트 전송률/키프레임 파라미터 형식이 올바르지 않습니다."}), 400
 
     started_platforms = []
     errors = []
@@ -13829,7 +13719,7 @@ def api_simulcast_rtmp_start():
         }), 400
 
     if is_any_platform_verified_live():
-        mark_live_broadcast_started(title=data.get("title"))
+        mark_live_broadcast_started(title=title or None)
 
     return jsonify({
         "status": "ok",
@@ -13848,7 +13738,9 @@ def api_simulcast_rtmp_start():
 @app.route('/api/simulcast/rtmp/stop', methods=['POST'])
 def api_simulcast_rtmp_stop():
     """유튜브, 틱톡 및 인스타그램 RTMP/RTMPS 실시간 동시 송출을 일괄 중지하고, 이전 방송 기록 저장 및 초기화를 수행합니다."""
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     title = str(data.get("title") or "").strip()
     youtube_direct_streamer.stop()
     tiktok_direct_streamer.stop()
@@ -13900,12 +13792,17 @@ class SimulcastAutomationBridge:
         {"step": 5, "code": "IG_WAIT_PREVIEW_AND_GO_LIVE", "label": "⑤ 인스타 Go Live·채팅수집"}
     ]
 
-    def __init__(self):
+    def __init__(self, tenant_slug: str = "", obs_db_path: Optional[str] = None):
         from collections import deque
         self.lock = Lock()
+        self.tenant_slug = tenant_core.normalize_tenant_slug(tenant_slug)
+        self.obs_db_path = str(obs_db_path) if obs_db_path else None
         self.base_dir = os.path.dirname(os.path.abspath(__file__))
         self.selectors_path = os.path.join(self.base_dir, "simulcast_selectors.json")
-        self.profiles_root = os.path.join(self.base_dir, ".browser_profiles")
+        if self.tenant_slug:
+            self.profiles_root = os.path.join(self.base_dir, ".browser_profiles", "_tenants", self.tenant_slug)
+        else:
+            self.profiles_root = os.path.join(self.base_dir, ".browser_profiles")
         os.makedirs(os.path.join(self.profiles_root, "youtube"), exist_ok=True)
         os.makedirs(os.path.join(self.profiles_root, "instagram"), exist_ok=True)
         os.makedirs(os.path.join(self.profiles_root, "tiktok"), exist_ok=True)
@@ -14187,7 +14084,10 @@ class SimulcastAutomationBridge:
                     body_res = cdp.send("Network.getResponseBody", {"requestId": req_id})
                     raw_body = (body_res or {}).get("body") or ""
                     if raw_body:
-                        data = json.loads(raw_body)
+                        try:
+                            data = json.loads(raw_body)
+                        except (ValueError, TypeError):
+                            return
                         _extract_stream_credentials_from_json(data)
             except Exception:
                 pass
@@ -14780,6 +14680,8 @@ class SimulcastAutomationBridge:
         플랫폼별(Instagram / TikTok) 영구 프로필 Chromium 컨텍스트를 유지하고
         명령 큐(세션 체크, 방송 생성, Go Live 클릭, 원격 마우스 클릭, 실시간 채팅 파싱, 프리뷰 캡처)를 처리합니다.
         """
+        ctx = _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path)
+        ctx.__enter__()
         profile_dir = os.path.join(self.profiles_root, platform)
         os.makedirs(profile_dir, exist_ok=True)
         cfg = self.load_selectors().get(platform, {})
@@ -14969,6 +14871,10 @@ class SimulcastAutomationBridge:
                     pw.stop()
             except Exception:
                 pass
+            try:
+                ctx.__exit__(None, None, None)
+            except Exception:
+                pass
 
     def start_oneclick_simulcast(self, title="", enable_yt=True, enable_tt=True, enable_ig=True, width=720, height=1280, fps=30):
         """
@@ -14990,6 +14896,8 @@ class SimulcastAutomationBridge:
             pass
 
         def _orchestrate():
+            ctx = _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path)
+            ctx.__enter__()
             try:
                 # --------------------------------------------------------------
                 # Stage 1: 세션 헬스체크 (Pre-flight Check)
@@ -15159,6 +15067,11 @@ class SimulcastAutomationBridge:
                 with self.lock:
                     self.last_error = str(e)
                 self._log(f"❌ 원클릭 동시 송출 오케스트레이션 오류: {e}")
+            finally:
+                try:
+                    ctx.__exit__(None, None, None)
+                except Exception:
+                    pass
 
         self._orchestrator_thread = threading.Thread(target=_orchestrate, daemon=True)
         self._orchestrator_thread.start()
@@ -15175,13 +15088,11 @@ class SimulcastAutomationBridge:
             self.current_step = 0
             self.stage_code = "IDLE"
             self.stage_label = "대기 중"
-            self.platforms["instagram"]["go_live_clicked"] = False
-            self.platforms["instagram"]["chat_collecting"] = False
-            self.platforms["tiktok"]["go_live_clicked"] = False
-            self.platforms["tiktok"]["chat_collecting"] = False
-            if close_browsers:
-                self._worker_stop_flags["instagram"] = True
-                self._worker_stop_flags["tiktok"] = True
+            for plat_k in ("youtube", "instagram", "tiktok"):
+                self.platforms[plat_k]["go_live_clicked"] = False
+                self.platforms[plat_k]["chat_collecting"] = False
+                if close_browsers:
+                    self._worker_stop_flags[plat_k] = True
         self._log("⏹️ 통합 동시 송출 브릿지가 대기 상태로 전환되었습니다.")
 
     def get_state(self):
@@ -15220,7 +15131,13 @@ class SimulcastAutomationBridge:
             }
 
 
-simulcast_automation_bridge = SimulcastAutomationBridge()
+simulcast_automation_bridge = _TenantScopedProxy(
+    lambda: tenant_runtime.get_or_create_tenant_service(
+        _current_runtime_slug(),
+        "simulcast_automation_bridge",
+        lambda s=_current_runtime_slug(): SimulcastAutomationBridge(tenant_slug=s),
+    )
+)
 
 
 @app.route('/api/simulcast/bridge/status', methods=['GET'])
@@ -15238,14 +15155,25 @@ def api_simulcast_bridge_status():
 @app.route('/api/simulcast/bridge/start', methods=['POST'])
 def api_simulcast_bridge_start():
     """통합 방송 제목과 플랫폼 선택값을 받아 5단계 원클릭 자동 동시 송출을 시작합니다."""
-    data = request.get_json(silent=True) or {}
-    title = (data.get("title") or "").strip()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    title, ok_title = studio_common.parse_optional_str(data, "title", default="")
+    if not ok_title:
+        return jsonify({"status": "error", "message": "title 값은 문자열이어야 합니다."}), 400
     enable_yt = bool(data.get("enable_yt", True))
     enable_tt = bool(data.get("enable_tt", True))
     enable_ig = bool(data.get("enable_ig", True))
-    width = int(data.get("width", 720) or 720)
-    height = int(data.get("height", 1280) or 1280)
-    fps = int(data.get("fps", 30) or 30)
+    raw_w = data.get("width", 720)
+    raw_h = data.get("height", 1280)
+    raw_fps = data.get("fps", 30)
+    if any(isinstance(v, bool) for v in (raw_w, raw_h, raw_fps)):
+        return jsonify({"status": "error", "message": "해상도(width/height) 및 프레임레이트(fps) 값이 올바르지 않습니다."}), 400
+    width = 720 if raw_w in (None, "", 0) else studio_common.parse_strict_int(raw_w, min_val=160, max_val=3840)
+    height = 1280 if raw_h in (None, "", 0) else studio_common.parse_strict_int(raw_h, min_val=160, max_val=3840)
+    fps = 30 if raw_fps in (None, "", 0) else studio_common.parse_strict_int(raw_fps, min_val=1, max_val=120)
+    if width is None or height is None or fps is None:
+        return jsonify({"status": "error", "message": "해상도(width/height) 및 프레임레이트(fps) 값이 올바르지 않습니다."}), 400
 
     res = simulcast_automation_bridge.start_oneclick_simulcast(
         title=title,
@@ -15268,9 +15196,13 @@ def api_simulcast_bridge_start():
 @app.route('/api/simulcast/bridge/stop', methods=['POST'])
 def api_simulcast_bridge_stop():
     """3사 FFmpeg 송출 및 CDP 자동화 브릿지 파이프라인을 일괄 중지하고, 이전 방송 기록 저장 및 초기화를 수행합니다."""
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     close_browsers = bool(data.get("close_browsers", False))
-    title = str(data.get("title") or "").strip()
+    title, ok_title = studio_common.parse_optional_str(data, "title", default="")
+    if not ok_title:
+        return jsonify({"status": "error", "message": "title 값은 문자열이어야 합니다."}), 400
     youtube_direct_streamer.stop()
     tiktok_direct_streamer.stop()
     instagram_direct_streamer.stop()
@@ -15317,8 +15249,13 @@ def api_simulcast_bridge_action(platform):
     platform = (platform or "").lower().strip()
     if platform not in ("youtube", "instagram", "tiktok"):
         return jsonify({"status": "error", "message": "지원하지 않는 플랫폼입니다."}), 400
-    data = request.get_json(silent=True) or {}
-    action = (data.get("action") or "PREFLIGHT").strip().upper()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    action_raw, ok_action = studio_common.parse_optional_str(data, "action", default="PREFLIGHT")
+    if not ok_action:
+        return jsonify({"status": "error", "message": "action 값은 문자열이어야 합니다."}), 400
+    action = action_raw.upper()
     simulcast_automation_bridge.enqueue_platform_cmd(platform, action, data)
     return jsonify({
         "status": "ok",
@@ -15347,8 +15284,10 @@ def api_simulcast_selectors():
     """인스타그램/틱톡 UI 개편 대응을 위한 원격/로컬 핫픽스 셀렉터 설정(simulcast_selectors.json) 조회 및 즉시 수정 API"""
     if request.method == 'POST':
         try:
-            new_cfg = request.get_json(silent=True)
-            if not isinstance(new_cfg, dict):
+            new_cfg, err = studio_common.read_json_dict()
+            if err:
+                return err
+            if not new_cfg:
                 return jsonify({"status": "error", "message": "유효한 JSON 객체가 아닙니다."}), 400
             saved = simulcast_automation_bridge.save_selectors(new_cfg)
             return jsonify({
@@ -15401,7 +15340,9 @@ def api_youtube_video_diagnostics():
 @app.route('/api/youtube/video-diagnostics/burnin', methods=['POST'])
 def api_youtube_toggle_burnin():
     """영상 프레임 상단에 밀리초 단위 시각 동기화 시계(⏱️ SYNC HH:MM:SS.mmm) 번인 표시를 ON/OFF 합니다."""
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     if "enabled" in data:
         new_val = youtube_direct_streamer.set_burnin_timecode(bool(data["enabled"]))
     else:
@@ -15416,10 +15357,25 @@ def api_youtube_toggle_burnin():
 @app.route('/api/youtube/config', methods=['POST'])
 def api_youtube_save_config():
     """유튜브 채널 URL, 스트림 키, 비디오/오디오 비트 전송률, 키프레임 간격 설정을 DB에 저장합니다."""
-    data = request.get_json(silent=True) or {}
-    ch_input = (data.get("channel_input") or "").strip()
-    rtmp_url = (data.get("rtmp_url") or "rtmp://a.rtmp.youtube.com/live2").strip()
-    stream_key = (data.get("stream_key") or "").strip()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    ch_input, ok_ch = studio_common.parse_optional_str(data, "channel_input", default="")
+    rtmp_url, ok_rtmp = studio_common.parse_optional_str(data, "rtmp_url", default="rtmp://a.rtmp.youtube.com/live2")
+    stream_key, ok_key = studio_common.parse_optional_str(data, "stream_key", default="")
+    if not ok_ch or not ok_rtmp or not ok_key:
+        return jsonify({"status": "error", "message": "문자열 설정 파라미터 형식이 올바르지 않습니다."}), 400
+
+    v_kbps, ok_v = _parse_optional_rtmp_int(data, "video_bitrate_kbps", None, 100, 50000)
+    a_kbps, ok_a = _parse_optional_rtmp_int(data, "audio_bitrate_kbps", None, 32, 512)
+    kf_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", None, 1, 10)
+    if not ok_v or not ok_a or not ok_kf:
+        return jsonify({"status": "error", "message": "비트 전송률/키프레임 설정 값이 올바르지 않습니다."}), 400
+    gain_arg = None
+    if "audio_gain_pct" in data and data["audio_gain_pct"] not in (None, ""):
+        gain_arg = studio_common.parse_strict_int(data["audio_gain_pct"], min_val=50, max_val=1200, clamp=True)
+        if gain_arg is None:
+            return jsonify({"status": "error", "message": "audio_gain_pct 값이 올바르지 않습니다."}), 400
 
     if ch_input:
         database.set_overlay_state("youtube_channel_input", ch_input)
@@ -15427,40 +15383,25 @@ def api_youtube_save_config():
         database.set_overlay_state("youtube_rtmp_url", rtmp_url)
     if "stream_key" in data:
         database.set_overlay_state("youtube_stream_key", stream_key)
-    if "video_bitrate_kbps" in data and data.get("video_bitrate_kbps"):
-        try:
-            v_kbps = max(1000, min(18000, int(data.get("video_bitrate_kbps"))))
-            database.set_overlay_state("youtube_video_bitrate_kbps", v_kbps)
-            youtube_direct_streamer.video_bitrate_kbps = v_kbps
-        except Exception:
-            pass
-    if "audio_bitrate_kbps" in data and data.get("audio_bitrate_kbps"):
-        try:
-            a_kbps = max(64, min(320, int(data.get("audio_bitrate_kbps"))))
-            database.set_overlay_state("youtube_audio_bitrate_kbps", a_kbps)
-            youtube_direct_streamer.audio_bitrate_kbps = a_kbps
-        except Exception:
-            pass
-    if "keyframe_interval_sec" in data and data.get("keyframe_interval_sec"):
-        try:
-            kf_sec = max(1, min(4, int(data.get("keyframe_interval_sec"))))
-            database.set_overlay_state("youtube_keyframe_sec", kf_sec)
-            youtube_direct_streamer.keyframe_interval_sec = kf_sec
-        except Exception:
-            pass
-    if "audio_gain_pct" in data and data.get("audio_gain_pct") is not None:
-        try:
-            youtube_direct_streamer.set_audio_gain(
-                gain_pct=data.get("audio_gain_pct"),
-                agc_enabled=data.get("audio_agc_enabled") if "audio_agc_enabled" in data else None
-            )
-        except Exception:
-            pass
+    if v_kbps is not None:
+        v_kbps = max(1000, min(18000, v_kbps))
+        database.set_overlay_state("youtube_video_bitrate_kbps", v_kbps)
+        youtube_direct_streamer.video_bitrate_kbps = v_kbps
+    if a_kbps is not None:
+        a_kbps = max(64, min(320, a_kbps))
+        database.set_overlay_state("youtube_audio_bitrate_kbps", a_kbps)
+        youtube_direct_streamer.audio_bitrate_kbps = a_kbps
+    if kf_sec is not None:
+        kf_sec = max(1, min(4, kf_sec))
+        database.set_overlay_state("youtube_keyframe_sec", kf_sec)
+        youtube_direct_streamer.keyframe_interval_sec = kf_sec
+    if gain_arg is not None:
+        youtube_direct_streamer.set_audio_gain(
+            gain_pct=gain_arg,
+            agc_enabled=data.get("audio_agc_enabled") if "audio_agc_enabled" in data else None
+        )
     elif "audio_agc_enabled" in data:
-        try:
-            youtube_direct_streamer.set_audio_gain(agc_enabled=data.get("audio_agc_enabled"))
-        except Exception:
-            pass
+        youtube_direct_streamer.set_audio_gain(agc_enabled=data.get("audio_agc_enabled"))
 
     return jsonify({
         "status": "ok",
@@ -15515,7 +15456,9 @@ def api_audio_scope_snapshot_download(filename):
 def api_audio_dsp_bypass():
     """🔬 A/B 비교용 서버 DSP 바이패스 조회/설정"""
     if request.method == 'POST':
-        data = request.get_json(silent=True) or {}
+        data, err = studio_common.read_json_dict()
+        if err:
+            return err
         youtube_direct_streamer._dsp_bypass = bool(data.get('enabled', False))
     return jsonify({"status": "ok", "enabled": youtube_direct_streamer._dsp_bypass}), 200
 
@@ -15523,8 +15466,14 @@ def api_audio_dsp_bypass():
 @app.route('/api/youtube/audio-gain', methods=['POST'])
 def api_youtube_set_audio_gain():
     """방송 중 재시작 없이 실시간 마이크 증폭·자동 감도 보정 레벨(50% ~ 1200%) 및 자동 감도 보정(AGC)을 즉시 변경합니다."""
-    data = request.get_json(silent=True) or {}
-    gain_arg = data.get("audio_gain_pct") if "audio_gain_pct" in data else None
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    gain_arg = None
+    if "audio_gain_pct" in data and data["audio_gain_pct"] is not None:
+        gain_arg = studio_common.parse_strict_int(data["audio_gain_pct"], min_val=50, max_val=1200, clamp=True)
+        if gain_arg is None:
+            return jsonify({"status": "error", "message": "audio_gain_pct 값이 올바르지 않습니다."}), 400
     agc_arg = data.get("audio_agc_enabled") if "audio_agc_enabled" in data else None
     gain_val = youtube_direct_streamer.set_audio_gain(gain_pct=gain_arg, agc_enabled=agc_arg)
     agc_state = youtube_direct_streamer.audio_agc_enabled
@@ -15548,8 +15497,14 @@ def api_youtube_set_audio_gain():
 @app.route('/api/youtube/chat/connect', methods=['POST'])
 def api_youtube_chat_connect():
     """유튜브 채널 주소(@핸들) 또는 라이브 URL로 실시간 채팅 직접 수집을 시작합니다."""
-    data = request.get_json(silent=True) or {}
-    ch_input = (data.get("channel_input") or database.get_overlay_state("youtube_channel_input", "")).strip()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    ch_input, ok_ch = studio_common.parse_optional_str(
+        data, "channel_input", default=str(database.get_overlay_state("youtube_channel_input", "") or "")
+    )
+    if not ok_ch:
+        return jsonify({"status": "error", "message": "channel_input 값은 문자열이어야 합니다."}), 400
     res = youtube_chat_poller.connect(ch_input)
     code = 200 if res.get("ok") else 400
     return jsonify({
@@ -15583,16 +15538,24 @@ def _trigger_youtube_background_onair():
 @app.route('/api/youtube/rtmp/start', methods=['POST'])
 def api_youtube_rtmp_start():
     """웹 OBS 스튜디오 화면을 유튜브 스트림 키(RTMP)로 직접 실시간 송출 시작합니다."""
-    data = request.get_json(silent=True) or {}
-    rtmp_url = (data.get("rtmp_url") or "rtmp://a.rtmp.youtube.com/live2").strip()
-    stream_key = (data.get("stream_key") or "").strip()
-    width = data.get("width", 720)
-    height = data.get("height", 1280)
-    fps = data.get("fps", 30)
-    video_bitrate_kbps = data.get("video_bitrate_kbps", 4500)
-    audio_bitrate_kbps = data.get("audio_bitrate_kbps", 128)
-    keyframe_interval_sec = data.get("keyframe_interval_sec", 1)
-    ch_input = (data.get("channel_input") or "").strip()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    rtmp_url, ok_rtmp = studio_common.parse_optional_str(data, "rtmp_url", default="rtmp://a.rtmp.youtube.com/live2")
+    stream_key, ok_key = studio_common.parse_optional_str(data, "stream_key", default="")
+    ch_input, ok_ch = studio_common.parse_optional_str(data, "channel_input", default="")
+    title, ok_title = studio_common.parse_optional_str(data, "title", default="")
+    if not ok_rtmp or not ok_key or not ok_ch or not ok_title:
+        return jsonify({"status": "error", "message": "문자열 파라미터 형식이 올바르지 않습니다."}), 400
+
+    width, ok_w = _parse_optional_rtmp_int(data, "width", 720, 160, 3840)
+    height, ok_h = _parse_optional_rtmp_int(data, "height", 1280, 160, 3840)
+    fps, ok_fps = _parse_optional_rtmp_int(data, "fps", 30, 1, 120)
+    video_bitrate_kbps, ok_vb = _parse_optional_rtmp_int(data, "video_bitrate_kbps", 4500, 100, 50000)
+    audio_bitrate_kbps, ok_ab = _parse_optional_rtmp_int(data, "audio_bitrate_kbps", 128, 32, 512)
+    keyframe_interval_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", 1, 1, 10)
+    if not (ok_w and ok_h and ok_fps and ok_vb and ok_ab and ok_kf):
+        return jsonify({"status": "error", "message": "송출 해상도/프레임/비트레이트 파라미터가 올바르지 않습니다."}), 400
 
     res = youtube_direct_streamer.start(
         rtmp_url=rtmp_url,
@@ -15608,7 +15571,7 @@ def api_youtube_rtmp_start():
     if res.get("ok"):
         _trigger_youtube_background_onair()
         if is_any_platform_verified_live():
-            mark_live_broadcast_started(title=data.get("title"))
+            mark_live_broadcast_started(title=title or None)
         if ch_input and not youtube_chat_poller.active:
             youtube_chat_poller.connect(ch_input)
 
@@ -15688,9 +15651,17 @@ def api_host_reload():
 @app.route('/api/host/cue', methods=['POST'])
 def api_host_send_cue():
     """PD가 쇼호스트에게 긴급 지시 멘트를 전송합니다."""
-    data = request.get_json(silent=True) or {}
-    cue_text = (data.get("cue_text") or data.get("message") or "").strip()
-    priority = (data.get("priority") or data.get("urgency") or "NORMAL").upper()
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    raw_cue, ok_cue = studio_common.parse_optional_str(data, "cue_text", default="")
+    raw_msg, ok_msg = studio_common.parse_optional_str(data, "message", default="")
+    raw_pri, ok_pri = studio_common.parse_optional_str(data, "priority", default="")
+    raw_urg, ok_urg = studio_common.parse_optional_str(data, "urgency", default="")
+    if not (ok_cue and ok_msg and ok_pri and ok_urg):
+        return jsonify({"status": "error", "message": "지시 멘트 및 우선순위 값은 문자열이어야 합니다."}), 400
+    cue_text = raw_cue or raw_msg
+    priority = (raw_pri or raw_urg or "NORMAL").upper()
     if not cue_text:
         return jsonify({"status": "error", "message": "지시 멘트 내용이 비어있습니다."}), 400
 
@@ -15701,10 +15672,16 @@ def api_host_send_cue():
 @app.route('/api/host/pin-question', methods=['POST'])
 def api_host_pin_question():
     """PD가 특정 시청자 질문을 쇼호스트 프롬프터에 고정 팝업합니다."""
-    data = request.get_json(silent=True) or {}
-    user = data.get("user", "시청자")
-    question = (data.get("question") or data.get("message") or "").strip()
-    platform = data.get("platform", "LIVE")
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    user, ok_u = studio_common.parse_optional_str(data, "user", default="시청자")
+    raw_q, ok_q = studio_common.parse_optional_str(data, "question", default="")
+    raw_msg, ok_msg = studio_common.parse_optional_str(data, "message", default="")
+    platform, ok_p = studio_common.parse_optional_str(data, "platform", default="LIVE")
+    if not (ok_u and ok_q and ok_msg and ok_p):
+        return jsonify({"status": "error", "message": "질문/작성자/플랫폼 값은 문자열이어야 합니다."}), 400
+    question = raw_q or raw_msg
     if not question:
         return jsonify({"status": "error", "message": "질문 내용이 없습니다."}), 400
     database.pin_host_question(user, question, platform)
@@ -15721,10 +15698,16 @@ def api_host_clear_question():
 @app.route('/api/host/timer', methods=['POST'])
 def api_host_timer():
     """쇼호스트 화면의 세그먼트 카운트다운 타이머를 제어합니다."""
-    data = request.get_json(silent=True) or {}
-    action = data.get("action", "start")
-    minutes = float(data.get("minutes", 3))
-    label = data.get("label", "⚡ 코너 진행")
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    action, ok_act = studio_common.parse_optional_str(data, "action", default="start")
+    label, ok_lbl = studio_common.parse_optional_str(data, "label", default="⚡ 코너 진행")
+    if not ok_act or not ok_lbl:
+        return jsonify({"status": "error", "message": "action/label 값은 문자열이어야 합니다."}), 400
+    minutes = studio_common.parse_strict_float(data.get("minutes", 3), min_val=0.0, max_val=1440.0)
+    if minutes is None:
+        return jsonify({"status": "error", "message": "타이머 시간(minutes)은 0~1440 사이의 유한한 숫자여야 합니다."}), 400
     database.set_host_timer(action, minutes, label)
     return jsonify({"status": "ok", "message": f"쇼호스트 타이머 ({action}) 적용 완료"}), 200
 
@@ -15752,7 +15735,9 @@ def api_get_customers():
 @app.route('/api/customers/toggle-flag', methods=['POST'])
 def api_toggle_customer_flag():
     """VIP 또는 블랙리스트 상태를 토글합니다."""
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     platform = data.get("platform", "LIVE")
     buyer_name = data.get("buyer_name", "")
     flag_type = data.get("flag_type", "vip")
@@ -15779,54 +15764,817 @@ def api_update_order_payment_status():
             "message": "🔒 한번 저장된 이전 방송 데이터는 수정할 수 없습니다. [🆕 새로운 방송 시작]으로 초기화한 후 이용해 주세요."
         }), 403
 
-    data = request.get_json(silent=True) or {}
-    order_id = data.get("order_id")
-    status_val = data.get("status", "CONFIRMED")
-    memo = data.get("memo")
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    order_id = studio_common.parse_strict_int(data.get("order_id"), min_val=1)
+    status_val, ok_status = studio_common.parse_optional_str(data, "status", default="CONFIRMED")
+    if not ok_status:
+        return jsonify({"status": "error", "message": "status 값은 문자열이어야 합니다."}), 400
+    if "memo" in data and data["memo"] is not None:
+        if not isinstance(data["memo"], str):
+            return jsonify({"status": "error", "message": "memo 값은 문자열이어야 합니다."}), 400
+        memo = data["memo"]
+    else:
+        memo = None
 
-    if not order_id:
-        return jsonify({"status": "error", "message": "주문 ID가 필요합니다."}), 400
+    if order_id is None:
+        return jsonify({"status": "error", "message": "유효한 주문 ID가 필요합니다."}), 400
 
-    database.update_order_payment_status(int(order_id), status_val, memo)
+    database.update_order_payment_status(order_id, status_val, memo)
     return jsonify({"status": "ok", "message": f"주문 #{order_id} 상태가 {status_val}로 변경되었습니다."}), 200
 
 
 @app.route('/api/orders/bundle', methods=['POST'])
 def api_bundle_orders():
     """동일 고객의 주문들을 합배송 묶음 처리합니다."""
-    data = request.get_json(silent=True) or {}
-    buyer_name = data.get("buyer_name", "")
-    platform = data.get("platform", "LIVE")
-    order_ids = data.get("order_ids", [])
-
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    buyer_name, ok_buyer = studio_common.parse_optional_str(data, "buyer_name", default="")
+    platform, ok_plat = studio_common.parse_optional_str(data, "platform", default="LIVE")
+    if not ok_buyer or not ok_plat:
+        return jsonify({"status": "error", "message": "buyer_name/platform 값은 문자열이어야 합니다."}), 400
     if not buyer_name:
         return jsonify({"status": "error", "message": "고객 닉네임이 필요합니다."}), 400
+
+    raw_order_ids = data.get("order_ids", [])
+    if raw_order_ids is None:
+        order_ids = []
+    elif not isinstance(raw_order_ids, list):
+        return jsonify({"status": "error", "message": "order_ids는 정수 배열(list)이어야 합니다."}), 400
+    else:
+        order_ids = []
+        for oid in raw_order_ids:
+            parsed_oid = studio_common.parse_strict_int(oid, min_val=1)
+            if parsed_oid is None:
+                return jsonify({"status": "error", "message": "order_ids 항목은 양의 정수여야 합니다."}), 400
+            order_ids.append(parsed_oid)
 
     res = database.bundle_orders_by_buyer(buyer_name, platform, order_ids)
     return jsonify({"status": "ok", "result": res}), 200
 
 
+def _render_payment_template_str(raw_val, default_tmpl: str) -> str:
+    if isinstance(raw_val, dict):
+        formatted = str(raw_val.get("formatted_text") or "").strip()
+        if formatted:
+            return formatted
+        bank = str(raw_val.get("bank_name") or "").strip()
+        acct = str(raw_val.get("account_number") or "").strip()
+        holder = str(raw_val.get("account_holder") or "").strip()
+        guide = str(raw_val.get("guide_text") or "").strip() or "입금 후 성함을 채팅으로 남겨주세요."
+        if bank and acct:
+            acct_line = f"{bank} {acct}" + (f" (예금주: {holder})" if holder else "")
+        else:
+            acct_line = "입금 계좌 미설정 (스튜디오 입금 계좌 설정에서 등록해 주세요)"
+        return (
+            "[@{buyer_name}님 실시간 라이브 주문 안내]\n"
+            "- 주문 상품: {item_name} ({color}/{size}) {quantity}개\n"
+            "- 총 결제 금액: {total_price}원\n"
+            f"- 입금 계좌: {acct_line}\n"
+            f"* {guide}"
+        )
+    if isinstance(raw_val, str) and raw_val.strip():
+        return raw_val
+    return default_tmpl
+
+
 @app.route('/api/payment-template', methods=['GET', 'POST'])
 def api_payment_template():
-    """결제/입금 안내 메시지 템플릿 조회 및 저장"""
-    if request.method == 'POST':
-        data = request.get_json(silent=True) or {}
-        tmpl = data.get("template", "").strip()
-        database.set_overlay_state('payment_template', tmpl)
-        return jsonify({"status": "ok", "template": tmpl}), 200
-
-    # GET
+    """결제/입금 안내 메시지 템플릿 조회, 렌더링 및 저장"""
     default_tmpl = """[@{buyer_name}님 실시간 라이브 주문 안내]
 - 주문 상품: {item_name} ({color}/{size}) {quantity}개
 - 총 결제 금액: {total_price}원 (택배비 4,000원 별도)
 - 입금 계좌: 카카오뱅크 3333 233 094904 (예금주: 박창현)
 - 배송지 작성 양식: https://forms.gle/liveorder
 * 30분 이내 입금 확인 시 오늘 즉시 당일 발송됩니다! 감사합니다."""
-    tmpl = database.get_overlay_state('payment_template', default_tmpl)
-    if tmpl and '3333-12-3456789' in tmpl:
-        tmpl = tmpl.replace('카카오뱅크 3333-12-3456789 (예금주: 라이브커머스)', '카카오뱅크 3333 233 094904 (예금주: 박창현)')
-        database.set_overlay_state('payment_template', tmpl)
-    return jsonify({"status": "ok", "template": tmpl}), 200
+
+    def _resolve_current_template_str() -> str:
+        raw_acct = database.get_overlay_state('payment_account', None)
+        raw_tmpl = database.get_overlay_state('payment_template', None)
+        if isinstance(raw_tmpl, str) and raw_tmpl.strip():
+            tmpl_str = raw_tmpl
+            if '3333-12-3456789' in tmpl_str:
+                tmpl_str = tmpl_str.replace('카카오뱅크 3333-12-3456789 (예금주: 라이브커머스)', '카카오뱅크 3333 233 094904 (예금주: 박창현)')
+                database.set_overlay_state('payment_template', tmpl_str)
+            return tmpl_str
+        if isinstance(raw_acct, dict) and studio_assist_core._is_payment_account_configured(raw_acct):
+            return _render_payment_template_str(raw_acct, default_tmpl)
+        if isinstance(raw_tmpl, dict):
+            return _render_payment_template_str(raw_tmpl, default_tmpl)
+        if isinstance(raw_acct, dict):
+            return _render_payment_template_str(raw_acct, default_tmpl)
+        return default_tmpl
+
+    if request.method == 'POST':
+        data, err = studio_common.read_json_dict()
+        if err:
+            return err
+        if "template" in data:
+            tmpl = str(data.get("template") or "").strip()
+            database.set_overlay_state('payment_template', tmpl)
+            return jsonify({"status": "ok", "template": tmpl}), 200
+
+        # copyPaymentGuide() 등 주문 정보 기반 안내문 렌더링 요청: 기존 계좌/템플릿 덮어쓰기 금지
+        base_tmpl = _resolve_current_template_str()
+        buyer_name = str(data.get("buyer_name") or data.get("buyer") or "고객").strip()
+        item_name = str(data.get("item_name") or "주문 상품").strip()
+        color = str(data.get("color") or "-").strip()
+        size = str(data.get("size") or "-").strip()
+        qty_val = data.get("quantity")
+        quantity = str(qty_val if qty_val not in (None, "") else 1)
+        raw_total = data.get("total_price", 0)
+        try:
+            total_price = f"{int(float(raw_total)):,}"
+        except Exception:
+            total_price = str(raw_total or 0)
+
+        rendered = (
+            base_tmpl
+            .replace("{buyer_name}", buyer_name)
+            .replace("{buyer}", buyer_name)
+            .replace("{item_name}", item_name)
+            .replace("{color}", color)
+            .replace("{size}", size)
+            .replace("{quantity}", quantity)
+            .replace("{total_price}", total_price)
+        )
+        return jsonify({"status": "ok", "template": rendered}), 200
+
+    # GET
+    tmpl_str = _resolve_current_template_str()
+    return jsonify({"status": "ok", "template": tmpl_str}), 200
+
+
+# ==========================================
+# 🛡️ R1~R4 스튜디오 호스트 보조 API (/api/studio/*)
+# ==========================================
+
+def _resolve_media_base_dir():
+    """테넌트 레코드의 archive_dir이 별도 임시 루트에 있는 경우 해당 루트를 반환하고, 아니면 None(PROJECT_ROOT 폴백)을 반환합니다."""
+    t_row = getattr(g, "tenant", None) if has_request_context() else None
+    if isinstance(t_row, dict):
+        arch = str(t_row.get("archive_dir") or "").strip()
+        if arch:
+            arch_abs = os.path.abspath(arch)
+            slug_dir = os.path.dirname(arch_abs)
+            tenants_dir = os.path.dirname(slug_dir)
+            data_dir = os.path.dirname(tenants_dir)
+            if (
+                os.path.basename(arch_abs).lower() == "archives"
+                and os.path.basename(tenants_dir).lower() == "tenants"
+                and os.path.basename(data_dir).lower() == "data"
+            ):
+                root_dir = os.path.dirname(data_dir)
+                if root_dir:
+                    return root_dir
+    return None
+
+
+def _current_studio_preflight_snapshot(client_cam: bool = False, client_mic: bool = False, client_mic_db: float = -100.0):
+    cam_dict = dict(camera_channels.items()) if hasattr(camera_channels, "items") else {}
+    vdo_state = vdo_ninja_receiver.get_state() if "vdo_ninja_receiver" in globals() else {}
+    audio_diag = (
+        youtube_direct_streamer.get_audio_diagnostics(include_history=False)
+        if "youtube_direct_streamer" in globals()
+        else {}
+    )
+    return studio_assist_core.evaluate_preflight(
+        camera_channels=cam_dict,
+        vdo_state=vdo_state,
+        audio_diagnostics=audio_diag,
+        client_cam=client_cam,
+        client_mic=client_mic,
+        client_mic_db=client_mic_db,
+    )
+
+
+@app.route('/api/studio/preflight', methods=['GET'])
+def api_studio_preflight():
+    """R1: 방송 시작 전 4대 항목(카메라, 마이크, 핀 상품, 입금 계좌) 자동 점검"""
+    client_cam = str(request.args.get("client_cam") or "").strip().lower() in ("1", "true", "yes")
+    client_mic = str(request.args.get("client_mic") or "").strip().lower() in ("1", "true", "yes")
+    try:
+        client_mic_db = float(request.args.get("client_mic_db", -100.0))
+        if not math.isfinite(client_mic_db):
+            client_mic_db = -100.0
+    except (TypeError, ValueError):
+        client_mic_db = -100.0
+    result = _current_studio_preflight_snapshot(
+        client_cam=client_cam,
+        client_mic=client_mic,
+        client_mic_db=client_mic_db,
+    )
+    return jsonify(result), 200
+
+
+@app.route('/api/studio/preflight/payment-account', methods=['POST'])
+def api_studio_preflight_payment_account():
+    """R1: 입금 계좌 구조화 저장 및 Pre-flight 재점검"""
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    saved = studio_assist_core.save_payment_account(
+        bank_name=data.get("bank_name", ""),
+        account_number=data.get("account_number", ""),
+        account_holder=data.get("account_holder", ""),
+        guide_text=data.get("guide_text", ""),
+    )
+    if not saved.get("ok"):
+        return jsonify({
+            "status": "error",
+            "code": saved.get("code", "INVALID_PAYMENT_ACCOUNT"),
+            "message": saved.get("message", "입금 계좌 정보를 올바르게 입력해 주세요."),
+        }), 400
+    preflight = _current_studio_preflight_snapshot()
+    return jsonify({
+        "status": "ok",
+        "payment_account": saved["payment_account"],
+        "preflight": preflight,
+    }), 200
+
+
+@app.route('/api/studio/scenes', methods=['GET'])
+def api_studio_scenes():
+    """R2: 4종 장면(Scene) 프리셋 목록 및 현재 활성 프리셋 조회"""
+    presets = studio_assist_core.list_scene_presets()
+    active_scene = database.get_overlay_state("active_scene_preset", None)
+    return jsonify({
+        "status": "ok",
+        "presets": presets,
+        "active_scene": active_scene,
+    }), 200
+
+
+@app.route('/api/studio/scene', methods=['POST'])
+def api_studio_apply_scene():
+    """R2: 장면 프리셋 원자적 일괄 전환 (오버레이 설정·자막·타이머·활성 장면)"""
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    scene_id = str(data.get("scene_id") or "").strip().lower()
+    res = studio_assist_core.apply_scene_preset(
+        scene_id=scene_id,
+        default_overlay_settings=DEFAULT_OVERLAY_SETTINGS,
+        ticker_writer=set_custom_live_ticker_message,
+    )
+    if not res.get("ok"):
+        return jsonify({
+            "status": "error",
+            "code": res.get("code", "INVALID_SCENE"),
+            "message": res.get("message", "지원하지 않는 장면 프리셋입니다."),
+        }), 400
+    return jsonify({
+        "status": "ok",
+        "active_scene": res["active_scene"],
+        "settings": res["settings"],
+        "timer": res["timer"],
+        "ticker_message": res["ticker_message"],
+    }), 200
+
+
+@app.route('/api/studio/audio', methods=['GET'])
+def api_studio_audio_list():
+    """R3: 내장 효과음/BGM 및 테넌트 커스텀 음원 목록 + 덕킹 설정 조회"""
+    obs_base = str(getattr(g, "obs_base_url", "") or "").rstrip("/")
+    db_rows = database.list_studio_sounds()
+    by_slot = {row["slot_key"]: row for row in db_rows if row.get("slot_key")}
+
+    sfx_list = []
+    bgm_list = []
+
+    for bslot in studio_assist_core.BUILTIN_SOUND_SLOTS:
+        skey = bslot["slot_key"]
+        db_row = by_slot.get(skey)
+        if db_row and db_row.get("file_name"):
+            item = {
+                "id": db_row["id"],
+                "slot_key": skey,
+                "kind": bslot["kind"],
+                "label": db_row.get("label") or bslot["label"],
+                "emoji": db_row.get("emoji") or bslot["emoji"],
+                "is_builtin": True,
+                "is_custom": True,
+                "original_filename": db_row.get("original_filename") or "",
+                "file_size": int(db_row.get("file_size") or 0),
+                "duration_sec": float(db_row.get("duration_sec") or bslot.get("duration_sec", 0.0)),
+                "audio_url": f"{obs_base}/api/studio/audio/{db_row['id']}/file",
+            }
+        else:
+            item = {
+                "id": db_row["id"] if db_row else None,
+                "slot_key": skey,
+                "kind": bslot["kind"],
+                "label": bslot["label"],
+                "emoji": bslot["emoji"],
+                "is_builtin": True,
+                "is_custom": False,
+                "original_filename": "",
+                "file_size": 0,
+                "duration_sec": float(bslot.get("duration_sec", 0.0)),
+                "audio_url": f"{obs_base}/api/studio/audio/builtin/{skey}",
+            }
+        if item["kind"] == "BGM":
+            bgm_list.append(item)
+        else:
+            sfx_list.append(item)
+
+    for row in db_rows:
+        skey = row.get("slot_key") or ""
+        if skey in studio_assist_core.BUILTIN_SOUND_MAP:
+            continue
+        item = {
+            "id": row["id"],
+            "slot_key": skey,
+            "kind": row["kind"],
+            "label": row["label"],
+            "emoji": row.get("emoji") or ("🎵" if row["kind"] == "BGM" else "🔊"),
+            "is_builtin": False,
+            "is_custom": True,
+            "original_filename": row.get("original_filename") or "",
+            "file_size": int(row.get("file_size") or 0),
+            "duration_sec": float(row.get("duration_sec") or 0.0),
+            "audio_url": f"{obs_base}/api/studio/audio/{row['id']}/file",
+        }
+        if item["kind"] == "BGM":
+            bgm_list.append(item)
+        else:
+            sfx_list.append(item)
+
+    saved_settings = database.get_overlay_state("audio_mixer_settings", None)
+    mixer_settings = {
+        **studio_assist_core.DEFAULT_AUDIO_MIXER_SETTINGS,
+        **(saved_settings if isinstance(saved_settings, dict) else {}),
+    }
+    return jsonify({
+        "status": "ok",
+        "sfx": sfx_list,
+        "bgm": bgm_list,
+        "settings": mixer_settings,
+    }), 200
+
+
+@app.route('/api/studio/audio/builtin/<slot_key>', methods=['GET'])
+def api_studio_audio_builtin(slot_key):
+    """R3: 내장 효과음(5종) 및 BGM(2종) WAV 스트리밍"""
+    key = str(slot_key or "").strip()
+    if key not in studio_assist_core.BUILTIN_SOUND_MAP:
+        return jsonify({
+            "status": "error",
+            "code": "NOT_FOUND",
+            "message": "요청한 내장 음원을 찾을 수 없습니다.",
+        }), 404
+    wav_bytes = studio_assist_core.generate_builtin_wav_bytes(key)
+    return Response(
+        wav_bytes,
+        status=200,
+        mimetype="audio/wav",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "public, max-age=3600",
+        },
+    )
+
+
+@app.route('/api/studio/audio/upload', methods=['POST'])
+def api_studio_audio_upload():
+    """R3: 테넌트 전용 SFX/BGM 사용자 음원 업로드 및 교체"""
+    if 'file' not in request.files:
+        return jsonify({
+            "status": "error",
+            "code": "MISSING_FILE",
+            "message": "업로드할 음원 파일을 선택해 주세요.",
+        }), 400
+
+    up_file = request.files['file']
+    orig_filename = str(up_file.filename or "").strip()
+    kind = str(request.form.get("kind") or "SFX").strip().upper()
+    raw_label = str(request.form.get("label") or "").strip()
+    raw_emoji = str(request.form.get("emoji") or "").strip()
+    raw_slot_key = str(request.form.get("slot_key") or "").strip()
+    raw_replace_id = str(request.form.get("replace_id") or "").strip()
+
+    existing_by_id = None
+    existing_by_slot = None
+    rid = None
+    effective_kind = kind
+
+    if raw_replace_id:
+        try:
+            rid = int(raw_replace_id)
+        except (TypeError, ValueError):
+            return jsonify({"status": "error", "code": "INVALID_ID", "message": "교체할 음원 ID가 올바르지 않습니다."}), 400
+        existing_by_id = database.get_studio_sound(rid)
+        if not existing_by_id:
+            return jsonify({"status": "error", "code": "NOT_FOUND", "message": "교체 대상 음원을 찾을 수 없습니다."}), 404
+        effective_kind = str(existing_by_id.get("kind") or kind).strip().upper()
+    elif raw_slot_key:
+        if raw_slot_key in studio_assist_core.BUILTIN_SOUND_MAP:
+            effective_kind = studio_assist_core.BUILTIN_SOUND_MAP[raw_slot_key]["kind"]
+        else:
+            existing_by_slot = database.get_studio_sound_by_slot(raw_slot_key)
+            if existing_by_slot:
+                effective_kind = str(existing_by_slot.get("kind") or kind).strip().upper()
+
+    raw_bytes = up_file.read()
+    val = studio_assist_core.validate_audio_upload(orig_filename, raw_bytes, effective_kind)
+    if not val.get("ok"):
+        return jsonify({
+            "status": "error",
+            "code": val.get("code", "INVALID_AUDIO"),
+            "message": val.get("message", "올바르지 않은 음원 파일입니다."),
+        }), int(val.get("status_code", 400))
+
+    norm_kind = val["kind"]
+    ext = val["ext"]
+    mime_type = val["mime_type"]
+    file_size = int(val["file_size"])
+    safe_orig = os.path.basename(orig_filename)
+    fallback_label = os.path.splitext(safe_orig)[0] or "사용자 음원"
+    norm_label = raw_label or fallback_label
+    norm_emoji = raw_emoji or ("🎵" if norm_kind == "BGM" else "🔊")
+
+    tenant_slug = _current_tenant_slug()
+    base_dir = _resolve_media_base_dir()
+    new_fname = f"{uuid.uuid4().hex}{ext}"
+    save_path = studio_assist_core.resolve_safe_media_path(
+        "audio",
+        new_fname,
+        tenant_slug=tenant_slug,
+        base_dir=base_dir,
+    )
+    with open(save_path, "wb") as f:
+        f.write(raw_bytes)
+
+    old_file_name = ""
+    is_replace = False
+    sound_row = None
+
+    try:
+        if existing_by_id is not None and rid is not None:
+            old_file_name = existing_by_id.get("file_name") or ""
+            is_replace = True
+            sound_row = database.update_studio_sound_by_id(
+                rid,
+                label=raw_label if raw_label else None,
+                emoji=raw_emoji if raw_emoji else None,
+                file_name=new_fname,
+                original_filename=safe_orig,
+                mime_type=mime_type,
+                file_size=file_size,
+            )
+        else:
+            clean_slot = raw_slot_key
+            if clean_slot:
+                if clean_slot in studio_assist_core.BUILTIN_SOUND_MAP:
+                    bmeta = studio_assist_core.BUILTIN_SOUND_MAP[clean_slot]
+                    norm_kind = bmeta["kind"]
+                    norm_label = raw_label or bmeta["label"]
+                    norm_emoji = raw_emoji or bmeta["emoji"]
+                    is_builtin_flag = True
+                else:
+                    is_builtin_flag = False
+                existing_slot = existing_by_slot or database.get_studio_sound_by_slot(clean_slot)
+                if existing_slot:
+                    old_file_name = existing_slot.get("file_name") or ""
+                    is_replace = True
+            else:
+                clean_slot = f"custom_{norm_kind.lower()}_{uuid.uuid4().hex[:10]}"
+                is_builtin_flag = False
+
+            sound_row = database.upsert_studio_sound(
+                slot_key=clean_slot,
+                kind=norm_kind,
+                label=norm_label,
+                emoji=norm_emoji,
+                is_builtin=is_builtin_flag,
+                file_name=new_fname,
+                original_filename=safe_orig,
+                mime_type=mime_type,
+                file_size=file_size,
+            )
+    except Exception:
+        if os.path.isfile(save_path):
+            try:
+                os.remove(save_path)
+            except OSError:
+                pass
+        raise
+
+    if old_file_name and old_file_name != new_fname:
+        try:
+            old_path = studio_assist_core.resolve_safe_media_path(
+                "audio",
+                old_file_name,
+                tenant_slug=tenant_slug,
+                base_dir=base_dir,
+            )
+            if os.path.isfile(old_path):
+                os.remove(old_path)
+        except Exception:
+            pass
+
+    obs_base = str(getattr(g, "obs_base_url", "") or "").rstrip("/")
+    payload = {
+        **(sound_row or {}),
+        "is_custom": True,
+        "audio_url": f"{obs_base}/api/studio/audio/{sound_row['id']}/file",
+    }
+    return jsonify({"status": "ok", "sound": payload}), (200 if is_replace else 201)
+
+
+@app.route('/api/studio/audio/<int:sound_id>', methods=['DELETE'])
+def api_studio_audio_delete(sound_id):
+    """R3: 테넌트 커스텀 음원 또는 내장 슬롯 오버라이드 삭제"""
+    row = database.get_studio_sound(sound_id)
+    if not row:
+        return jsonify({"status": "error", "code": "NOT_FOUND", "message": "삭제할 음원을 찾을 수 없습니다."}), 404
+    if row.get("is_builtin") and not row.get("file_name"):
+        return jsonify({"status": "error", "code": "BUILTIN_PROTECTED", "message": "기본 내장 음원은 삭제할 수 없습니다."}), 400
+
+    deleted = database.delete_studio_sound(sound_id)
+    if deleted and deleted.get("file_name"):
+        try:
+            old_path = studio_assist_core.resolve_safe_media_path(
+                "audio",
+                deleted["file_name"],
+                tenant_slug=_current_tenant_slug(),
+                base_dir=_resolve_media_base_dir(),
+            )
+            if os.path.isfile(old_path):
+                os.remove(old_path)
+        except Exception:
+            pass
+    return jsonify({
+        "status": "ok",
+        "deleted_id": sound_id,
+        "restored_builtin": bool(deleted and deleted.get("is_builtin")),
+    }), 200
+
+
+@app.route('/api/studio/audio/<int:sound_id>/file', methods=['GET'])
+def api_studio_audio_file(sound_id):
+    """R3: 테넌트 격리된 커스텀 음원 안전 스트리밍"""
+    row = database.get_studio_sound(sound_id)
+    if not row or not row.get("file_name"):
+        return jsonify({"status": "error", "code": "NOT_FOUND", "message": "요청한 음원 파일을 찾을 수 없습니다."}), 404
+    try:
+        file_path = studio_assist_core.resolve_safe_media_path(
+            "audio",
+            row["file_name"],
+            tenant_slug=_current_tenant_slug(),
+            base_dir=_resolve_media_base_dir(),
+        )
+    except ValueError:
+        return jsonify({"status": "error", "code": "NOT_FOUND", "message": "유효하지 않은 음원 파일 경로입니다."}), 404
+
+    if not os.path.isfile(file_path):
+        return jsonify({"status": "error", "code": "NOT_FOUND", "message": "저장된 음원 파일이 존재하지 않습니다."}), 404
+
+    resp = send_file(
+        file_path,
+        mimetype=row.get("mime_type") or "application/octet-stream",
+        conditional=True,
+    )
+    resp.headers["Accept-Ranges"] = "bytes"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
+@app.route('/api/studio/audio/settings', methods=['POST'])
+def api_studio_audio_settings():
+    """R3: BGM/SFX 볼륨 및 자동 덕킹(Ducking) 설정 저장"""
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    saved = database.get_overlay_state("audio_mixer_settings", None)
+    cur_cfg = {
+        **studio_assist_core.DEFAULT_AUDIO_MIXER_SETTINGS,
+        **(saved if isinstance(saved, dict) else {}),
+    }
+
+    for field_name, lo, hi, round_digits in (
+        ("bgm_volume", 0.0, 1.0, 3),
+        ("sfx_volume", 0.0, 1.0, 3),
+        ("duck_ratio", 0.05, 1.0, 3),
+        ("speech_threshold_db", -80.0, 0.0, 1),
+    ):
+        if field_name in data and data[field_name] is not None:
+            parsed_f = studio_common.parse_strict_float(data[field_name], min_val=lo, max_val=hi, clamp=True)
+            if parsed_f is None:
+                return jsonify({"status": "error", "code": "INVALID_PARAMETER", "message": f"{field_name} 값이 올바른 유한 숫자가 아닙니다."}), 400
+            cur_cfg[field_name] = round(parsed_f, round_digits)
+
+    if "ducking_enabled" in data:
+        raw_de = data["ducking_enabled"]
+        if isinstance(raw_de, str):
+            cur_cfg["ducking_enabled"] = raw_de.strip().lower() in ("1", "true", "yes")
+        elif isinstance(raw_de, bool):
+            cur_cfg["ducking_enabled"] = raw_de
+        else:
+            cur_cfg["ducking_enabled"] = bool(raw_de)
+
+    for int_field, lo, hi in (
+        ("attack_ms", 10, 2000),
+        ("hold_ms", 50, 5000),
+        ("release_ms", 50, 5000),
+    ):
+        if int_field in data and data[int_field] is not None:
+            parsed_i = studio_common.parse_strict_int(data[int_field], min_val=lo, max_val=hi, clamp=True)
+            if parsed_i is None:
+                return jsonify({"status": "error", "code": "INVALID_PARAMETER", "message": f"{int_field} 값이 올바른 정수가 아닙니다."}), 400
+            cur_cfg[int_field] = parsed_i
+
+    database.set_overlay_state("audio_mixer_settings", cur_cfg)
+    return jsonify({"status": "ok", "settings": cur_cfg}), 200
+
+
+@app.route('/api/studio/clips', methods=['GET', 'POST'])
+def api_studio_clips():
+    """R4: 테넌트별 9:16 하이라이트 클립 목록 조회 및 신규 업로드·저장"""
+    obs_base = str(getattr(g, "obs_base_url", "") or "").rstrip("/")
+
+    if request.method == 'GET':
+        limit = studio_common.parse_strict_int(request.args.get("limit"), min_val=1, max_val=500, default=100, clamp=True)
+        clips = database.list_highlight_clips(limit=limit)
+        enriched = [
+            {**c, "download_url": f"{obs_base}/api/studio/clips/{c['id']}/download"}
+            for c in clips
+        ]
+        return jsonify({
+            "status": "ok",
+            "clips": enriched,
+            "total_count": len(enriched),
+        }), 200
+
+    # POST
+    if 'file' not in request.files:
+        return jsonify({
+            "status": "error",
+            "code": "MISSING_FILE",
+            "message": "저장할 클립 영상 파일이 없습니다.",
+        }), 400
+
+    up_file = request.files['file']
+    orig_filename = str(up_file.filename or "").strip()
+    raw_bytes = up_file.read()
+    val = studio_assist_core.validate_clip_upload(orig_filename, raw_bytes)
+    if not val.get("ok"):
+        return jsonify({
+            "status": "error",
+            "code": val.get("code", "INVALID_CLIP"),
+            "message": val.get("message", "올바르지 않은 영상 파일입니다."),
+        }), int(val.get("status_code", 400))
+
+    title = str(request.form.get("title") or "").strip()
+    product_name = str(request.form.get("product_name") or "").strip()
+    session_title = str(request.form.get("session_title") or "").strip()
+    normalize = str(request.form.get("normalize") or "").strip().lower() in ("1", "true", "yes")
+
+    raw_window = request.form.get("clip_window_sec")
+    if raw_window not in (None, ""):
+        clip_window_sec = studio_common.parse_strict_int(raw_window, min_val=1, max_val=3600)
+        if clip_window_sec is None:
+            return jsonify({"status": "error", "code": "INVALID_PARAMETER", "message": "clip_window_sec 값이 올바르지 않습니다."}), 400
+    else:
+        clip_window_sec = 30
+
+    raw_dur = request.form.get("duration_sec")
+    if raw_dur not in (None, ""):
+        duration_sec = studio_common.parse_strict_float(raw_dur, min_val=0.0, max_val=86400.0)
+        if duration_sec is None:
+            return jsonify({"status": "error", "code": "INVALID_PARAMETER", "message": "duration_sec 값이 올바르지 않습니다."}), 400
+    else:
+        duration_sec = 0.0
+
+    raw_w = request.form.get("width")
+    if raw_w not in (None, ""):
+        req_w = studio_common.parse_strict_int(raw_w, min_val=1, max_val=7680)
+        if req_w is None:
+            return jsonify({"status": "error", "code": "INVALID_PARAMETER", "message": "width 값이 올바르지 않습니다."}), 400
+    else:
+        req_w = 720
+
+    raw_h = request.form.get("height")
+    if raw_h not in (None, ""):
+        req_h = studio_common.parse_strict_int(raw_h, min_val=1, max_val=7680)
+        if req_h is None:
+            return jsonify({"status": "error", "code": "INVALID_PARAMETER", "message": "height 값이 올바르지 않습니다."}), 400
+    else:
+        req_h = 1280
+
+    tenant_slug = _current_tenant_slug()
+    base_dir = _resolve_media_base_dir()
+    new_fname = f"{uuid.uuid4().hex}{val['ext']}"
+    save_path = studio_assist_core.resolve_safe_media_path(
+        "clips",
+        new_fname,
+        tenant_slug=tenant_slug,
+        base_dir=base_dir,
+    )
+    with open(save_path, "wb") as f:
+        f.write(raw_bytes)
+
+    ffmpeg_getter = (
+        youtube_direct_streamer.get_ffmpeg_exe
+        if "youtube_direct_streamer" in globals() and hasattr(youtube_direct_streamer, "get_ffmpeg_exe")
+        else None
+    )
+    try:
+        norm_res = studio_assist_core.ensure_vertical_9_16_clip(
+            input_path=save_path,
+            clip_window_sec=clip_window_sec,
+            normalize=normalize,
+            requested_width=req_w,
+            requested_height=req_h,
+            requested_duration=duration_sec,
+            ffmpeg_exe=studio_assist_core.resolve_ffmpeg_exe(ffmpeg_getter),
+        )
+        final_title = title or f"하이라이트 클립 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+        clip_row = database.create_highlight_clip(
+            title=final_title,
+            file_name=norm_res["file_name"],
+            mime_type=val["mime_type"],
+            file_size=int(norm_res["file_size"]),
+            duration_sec=float(norm_res["duration_sec"]),
+            width=int(norm_res["width"]),
+            height=int(norm_res["height"]),
+            aspect_ratio=norm_res["aspect_ratio"],
+            product_name=product_name,
+            session_title=session_title,
+        )
+    except Exception:
+        if os.path.isfile(save_path):
+            try:
+                os.remove(save_path)
+            except OSError:
+                pass
+        raise
+
+    clip_payload = {
+        **clip_row,
+        "download_url": f"{obs_base}/api/studio/clips/{clip_row['id']}/download",
+    }
+    return jsonify({
+        "status": "ok",
+        "clip": clip_payload,
+        "ffmpeg_applied": bool(norm_res.get("ffmpeg_applied")),
+    }), 201
+
+
+@app.route('/api/studio/clips/<int:clip_id>/download', methods=['GET'])
+def api_studio_clip_download(clip_id):
+    """R4: 테넌트 격리된 9:16 하이라이트 클립 안전 다운로드/미리보기 스트리밍"""
+    clip = database.get_highlight_clip(clip_id)
+    if not clip or not clip.get("file_name"):
+        return jsonify({"status": "error", "code": "NOT_FOUND", "message": "요청한 클립을 찾을 수 없습니다."}), 404
+    try:
+        file_path = studio_assist_core.resolve_safe_media_path(
+            "clips",
+            clip["file_name"],
+            tenant_slug=_current_tenant_slug(),
+            base_dir=_resolve_media_base_dir(),
+        )
+    except ValueError:
+        return jsonify({"status": "error", "code": "NOT_FOUND", "message": "유효하지 않은 클립 경로입니다."}), 404
+
+    if not os.path.isfile(file_path):
+        return jsonify({"status": "error", "code": "NOT_FOUND", "message": "저장된 클립 파일이 존재하지 않습니다."}), 404
+
+    inline = request.args.get("inline") == "1"
+    ext = os.path.splitext(clip["file_name"])[1].lower() or ".webm"
+    dl_name = f"golabang_clip_{clip['id']}{ext}"
+    resp = send_file(
+        file_path,
+        mimetype=clip.get("mime_type") or "video/webm",
+        as_attachment=(not inline),
+        download_name=dl_name,
+        conditional=True,
+    )
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
+@app.route('/api/studio/clips/<int:clip_id>', methods=['DELETE'])
+def api_studio_clip_delete(clip_id):
+    """R4: 테넌트 격리된 9:16 하이라이트 클립 삭제"""
+    deleted = database.delete_highlight_clip(clip_id)
+    if not deleted:
+        return jsonify({"status": "error", "code": "NOT_FOUND", "message": "삭제할 클립을 찾을 수 없습니다."}), 404
+    if deleted.get("file_name"):
+        try:
+            file_path = studio_assist_core.resolve_safe_media_path(
+                "clips",
+                deleted["file_name"],
+                tenant_slug=_current_tenant_slug(),
+                base_dir=_resolve_media_base_dir(),
+            )
+            if os.path.isfile(file_path):
+                os.remove(file_path)
+        except Exception:
+            pass
+    return jsonify({"status": "ok", "deleted_id": clip_id}), 200
 
 
 # ==========================================
@@ -15879,13 +16627,17 @@ def api_lottery_candidates():
 def api_lottery_draw():
     """후보자 중 무작위 당첨자를 추첨하고 결과를 저장합니다."""
     import random
-    data = request.get_json(silent=True) or {}
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
     title = data.get("title") or data.get("prize_name") or "실시간 라이브 깜짝 이벤트"
     keyword = data.get("keyword", "")
-    winner_count = max(1, int(data.get("winner_count", 1)))
+    winner_count = studio_common.parse_strict_int(data.get("winner_count", 1), min_val=1, max_val=1000)
+    if winner_count is None:
+        return jsonify({"status": "error", "message": "당첨자 수(winner_count)는 1 이상의 정수여야 합니다."}), 400
     candidates = data.get("candidates", [])
 
-    if not candidates:
+    if not isinstance(candidates, list) or not candidates:
         return jsonify({"status": "error", "message": "추첨 대상 응모자가 없습니다."}), 400
 
     # 당첨자 무작위 선정
@@ -16472,8 +17224,11 @@ def run_local_to_cloud_camera_bridge():
                     resp = c.getresponse()
                     raw = resp.read()
                     if resp.status == 200 and raw:
-                        d = json.loads(raw.decode("utf-8", errors="ignore"))
-                        if d.get("cam_token"):
+                        try:
+                            d = json.loads(raw.decode("utf-8", errors="ignore"))
+                        except (ValueError, TypeError):
+                            d = None
+                        if isinstance(d, dict) and d.get("cam_token"):
                             cloud_cam_tok = str(d["cam_token"]).strip()
                 except Exception:
                     reset_conn()
@@ -16514,61 +17269,78 @@ def run_local_to_cloud_camera_bridge():
 
 
 def _teardown_live_server_runtime_for_tenant(tenant_slug: str, reason: str = "") -> dict:
-    """SUSPENDED / TERMINATED 전환 시 활성 FFmpeg/Playwright/채팅폴러/에이전트/토큰을 즉시 종료·무효화합니다."""
+    """SUSPENDED / TERMINATED 전환 시 해당 테넌트의 FFmpeg/Playwright/채팅폴러/에이전트/토큰만 격리 종료·무효화합니다."""
     stopped = []
     slug = tenant_core.normalize_tenant_slug(tenant_slug)
-    _cached_tenant_cam_tokens.pop(slug, None)
-    _cached_tenant_ov_tokens.pop(slug, None)
+    if not slug:
+        return {"stopped": stopped}
+
+    with _token_cache_lock:
+        _cached_tenant_cam_tokens.pop(slug, None)
+        _cached_tenant_ov_tokens.pop(slug, None)
     stopped.append("tenant_token_caches")
 
-    for streamer_name in ("youtube_direct_streamer", "tiktok_direct_streamer", "instagram_direct_streamer"):
-        obj = globals().get(streamer_name)
-        if obj is not None:
+    rt_state = tenant_runtime.get_tenant_runtime_state(slug)
+    services = tenant_runtime.snapshot_tenant_services(slug)
+
+    with _bind_tenant_runtime_context(slug):
+        for streamer_name in ("youtube_direct_streamer", "tiktok_direct_streamer", "instagram_direct_streamer"):
+            obj = services.get(streamer_name)
+            if obj is None:
+                continue
+            obj_slug = tenant_core.normalize_tenant_slug(getattr(obj, "tenant_slug", "") or slug)
+            if obj_slug != slug:
+                continue
             try:
-                st = obj.get_state() if hasattr(obj, "get_state") else {}
-                obj_slug = tenant_core.normalize_tenant_slug((st or {}).get("tenant_slug") or "")
-                if not obj_slug or obj_slug == slug:
-                    if hasattr(obj, "stop"):
-                        obj.stop()
-                        stopped.append(streamer_name)
-            except Exception:
-                pass
+                if hasattr(obj, "stop"):
+                    obj.stop()
+                    stopped.append(streamer_name)
+            except Exception as exc:
+                _logger.warning("Failed to stop streamer %s for tenant %s: %s", streamer_name, slug, exc)
 
-    for poller_name in ("youtube_chat_poller", "tiktok_chat_poller", "instagram_chat_poller"):
-        obj = globals().get(poller_name)
-        if obj is not None and getattr(obj, "active", False):
-            try:
-                obj.disconnect()
-                stopped.append(poller_name)
-            except Exception:
-                pass
+        for poller_name in ("youtube_chat_poller", "tiktok_chat_poller", "instagram_chat_poller"):
+            obj = services.get(poller_name)
+            if obj is None:
+                continue
+            obj_slug = tenant_core.normalize_tenant_slug(getattr(obj, "tenant_slug", "") or slug)
+            if obj_slug != slug:
+                continue
+            if getattr(obj, "active", False):
+                try:
+                    obj.disconnect()
+                    stopped.append(poller_name)
+                except Exception as exc:
+                    _logger.warning("Failed to disconnect poller %s for tenant %s: %s", poller_name, slug, exc)
 
-    bridge_obj = globals().get("simulcast_automation_bridge")
-    if bridge_obj is not None:
-        try:
-            bridge_obj.stop_all(close_browsers=True)
-            stopped.append("simulcast_automation_bridge")
-        except Exception:
-            pass
+        bridge_obj = services.get("simulcast_automation_bridge")
+        if bridge_obj is not None:
+            bridge_slug = tenant_core.normalize_tenant_slug(getattr(bridge_obj, "tenant_slug", "") or slug)
+            if bridge_slug == slug:
+                try:
+                    bridge_obj.stop_all(close_browsers=True)
+                    stopped.append("simulcast_automation_bridge")
+                except Exception as exc:
+                    _logger.warning("Failed to stop simulcast_automation_bridge for tenant %s: %s", slug, exc)
 
-    try:
-        rt_state = tenant_runtime.get_tenant_runtime_state(slug)
-        mirror_obj = (rt_state.get("services") or {}).get("host_site_mirror")
+        mirror_obj = services.get("host_site_mirror")
         if mirror_obj is not None:
-            mirror_obj.stop()
-            stopped.append("host_site_mirror")
-    except Exception:
-        pass
+            try:
+                mirror_obj.stop()
+                stopped.append("host_site_mirror")
+            except Exception as exc:
+                _logger.warning("Failed to stop host_site_mirror for tenant %s: %s", slug, exc)
 
     try:
-        if remote_bridged_local_host_info.get("local_ip"):
-            remote_bridged_local_host_info["local_ip"] = ""
-            remote_bridged_local_host_info["pc_ip"] = ""
-            remote_bridged_local_host_info["cameras"] = {}
-            remote_bridged_local_host_info["updated_at"] = 0.0
-            stopped.append("remote_bridged_local_host_info")
-    except Exception:
-        pass
+        bridge_info = rt_state.get("remote_bridged_local_host_info")
+        with _bridge_info_lock:
+            if isinstance(bridge_info, dict) and bridge_info.get("local_ip"):
+                bridge_info["local_ip"] = ""
+                bridge_info["pc_ip"] = ""
+                bridge_info["cameras"] = {}
+                bridge_info["updated_at"] = 0.0
+                stopped.append("remote_bridged_local_host_info")
+    except Exception as exc:
+        _logger.warning("Failed to reset bridged host info for tenant %s: %s", slug, exc)
 
     return {"stopped": stopped}
 

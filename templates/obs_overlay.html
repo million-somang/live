@@ -1021,6 +1021,91 @@
             min-width: 58px;
             text-align: right;
         }
+
+        /* 6-4. 🎬 장면(Scene) 원클릭 프리셋 배지 & 상태 스타일 (R2) */
+        .scene-preset-pill {
+            position: absolute;
+            bottom: 24px;
+            left: 35px;
+            z-index: 825;
+            pointer-events: none;
+            display: none;
+            align-items: center;
+            gap: 8px;
+            padding: 8px 16px;
+            border-radius: 999px;
+            background: rgba(15, 23, 42, 0.9);
+            border: 1.5px solid rgba(129, 140, 248, 0.7);
+            color: #f8fafc;
+            font-size: 0.92rem;
+            font-weight: 900;
+            letter-spacing: -0.2px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+            backdrop-filter: blur(12px);
+        }
+
+        body.aspect-9-16 .scene-preset-pill {
+            left: 24px;
+            bottom: 24px;
+        }
+
+        .scene-preset-pill-dot {
+            width: 9px;
+            height: 9px;
+            border-radius: 50%;
+            background: #818cf8;
+            flex-shrink: 0;
+        }
+
+        body.scene-waiting {
+            box-shadow: inset 0 0 0 4px rgba(79, 70, 229, 0.45);
+        }
+
+        body.bg-dark.scene-waiting:not(.monitor-mode) {
+            background: radial-gradient(circle at 50% 35%, #1e1b4b 0%, #020617 100%) !important;
+        }
+
+        body.scene-waiting .scene-preset-pill {
+            border-color: #818cf8;
+            background: rgba(30, 27, 75, 0.92);
+        }
+
+        body.scene-waiting .scene-preset-pill-dot {
+            background: #a5b4fc;
+            animation: pulseGlow 1.5s infinite alternate;
+        }
+
+        body.scene-opening .scene-preset-pill {
+            border-color: #34d399;
+            background: rgba(6, 78, 59, 0.9);
+        }
+
+        body.scene-opening .scene-preset-pill-dot {
+            background: #34d399;
+        }
+
+        body.scene-showcase .scene-preset-pill {
+            border-color: #60a5fa;
+            background: rgba(15, 23, 42, 0.92);
+        }
+
+        body.scene-showcase .scene-preset-pill-dot {
+            background: #60a5fa;
+        }
+
+        body.scene-closing {
+            box-shadow: inset 0 0 0 4px rgba(225, 29, 72, 0.45);
+        }
+
+        body.scene-closing .scene-preset-pill {
+            border-color: #fb7185;
+            background: rgba(136, 19, 55, 0.92);
+        }
+
+        body.scene-closing .scene-preset-pill-dot {
+            background: #fb7185;
+            animation: pulseGlow 1s infinite alternate;
+        }
     </style>
 </head>
 <body id="overlayBody" class="bg-transparent">
@@ -1123,6 +1208,12 @@
         <span class="ov-tel-audio-txt" id="ovTelAudioText">🎤 0%</span>
     </div>
 
+    <!-- 6-4. 🎬 현재 방송 장면 프리셋 배지 (R2) -->
+    <div class="scene-preset-pill" id="scenePresetPill" aria-live="polite">
+        <span class="scene-preset-pill-dot"></span>
+        <span id="scenePresetPillText">방송 대기</span>
+    </div>
+
     <!-- 7. 스마트폰 QR 코드 안내 모달 -->
     <div id="qrModal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.75); z-index:9999; justify-content:center; align-items:center;">
         <div style="background:#0f172a; border:1px solid rgba(56,189,248,0.4); border-radius:20px; padding:24px; width:340px; text-align:center; color:#fff; display:flex; flex-direction:column; gap:12px; align-items:center;">
@@ -1139,6 +1230,7 @@
         </div>
     </div>
 
+    <script src="/static/js/studio_common.js"></script>
     <script>
         const processedOrderIds = new Set();
         let lastLotteryId = null;
@@ -1285,6 +1377,7 @@
                 renderPinnedProduct(data.pinned_product);
                 renderTimer(data.timer);
                 renderTicker(data.latest_reply);
+                applyScenePresetState(data.active_scene, data.settings);
                 handleNewOrders(data.recent_orders);
                 handleLottery(data.latest_lottery);
                 updateTopWidgetsLayout();
@@ -1523,7 +1616,7 @@
                             <span style="color:#94a3b8; font-size:0.75rem;">방금 전</span>
                         </div>
                         <div class="toast-desc">
-                            <strong>@${safeBuyer}</strong>님이 <strong>${safeItem} ${optStr}</strong> ${ord.quantity}개를 주문하셨습니다!
+                            <strong>@${safeBuyer}</strong>님이 <strong>${safeItem} ${optStr}</strong> ${Number(ord.quantity || 0)}개를 주문하셨습니다!
                         </div>
                     </div>
                 `;
@@ -1568,9 +1661,7 @@
         }
 
         function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
+            return window.StudioCommon.escapeHtml(text);
         }
 
         // 루프 시작
@@ -1732,6 +1823,19 @@
                 case 'CAMERA_SWITCHER_UPDATE':
                     applyOverlayCameraSwitcher(data.switcher);
                     break;
+                case 'SCENE_PRESET_UPDATE':
+                    applyScenePresetState(data.active_scene || data.scene, data.settings);
+                    if (data.settings) {
+                        applyOverlaySettings(data.settings, true);
+                    }
+                    if (data.ticker_message) {
+                        renderTicker(data.ticker_message);
+                    }
+                    if (data.timer) {
+                        renderTimer(data.timer);
+                    }
+                    fetchOverlayData();
+                    break;
             }
         };
 
@@ -1757,8 +1861,53 @@
                 if (data.rtmp) updateOverlayTelemetryData(data.rtmp);
             } else if (data.type === 'VDO_NINJA_EMBED') {
                 handleVdoNinjaEmbed(data.embed_active, data.view_url);
+            } else if (data.type === 'SCENE_PRESET_UPDATE') {
+                applyScenePresetState(data.active_scene || data.scene, data.settings);
+                if (data.settings) applyOverlaySettings(data.settings, true);
+                if (data.ticker_message) renderTicker(data.ticker_message);
+                if (data.timer) renderTimer(data.timer);
+                fetchOverlayData();
             }
         });
+
+        const SCENE_PRESET_LABELS = {
+            waiting: '⏳ 방송 대기',
+            opening: '🎉 오프닝',
+            showcase: '📌 상품 소개',
+            closing: '🔥 마감 임박'
+        };
+
+        function applyScenePresetState(activeScene, settings) {
+            const body = document.getElementById('overlayBody');
+            const pill = document.getElementById('scenePresetPill');
+            const pillText = document.getElementById('scenePresetPillText');
+            if (!body) return;
+
+            const rawId = (activeScene && activeScene.scene_id) || (settings && settings.scene_preset) || '';
+            const sceneId = ['waiting', 'opening', 'showcase', 'closing'].includes(String(rawId)) ? String(rawId) : '';
+            body.classList.remove('scene-waiting', 'scene-opening', 'scene-showcase', 'scene-closing');
+
+            if (!sceneId) {
+                if (pill) pill.style.display = 'none';
+                return;
+            }
+
+            body.classList.add('scene-' + sceneId);
+            if (pill && pillText) {
+                const customLabel = (activeScene && activeScene.label) || (settings && settings.scene_label) || '';
+                pillText.textContent = customLabel ? (SCENE_PRESET_LABELS[sceneId] || customLabel) : SCENE_PRESET_LABELS[sceneId];
+                pill.style.display = 'inline-flex';
+                const card = document.getElementById('pinnedCard');
+                const isBottomLeft = card && card.style.display !== 'none' && card.classList.contains('pos-bottom-left') && !body.classList.contains('aspect-9-16');
+                if (isBottomLeft) {
+                    pill.style.left = 'auto';
+                    pill.style.right = '35px';
+                } else {
+                    pill.style.right = 'auto';
+                    pill.style.left = body.classList.contains('aspect-9-16') ? '24px' : '35px';
+                }
+            }
+        }
 
         function resetOverlayForNewBroadcast(welcomeTicker, shouldRefetch = true) {
             processedOrderIds.clear();
@@ -2180,23 +2329,11 @@
         }
 
         async function openQrModal() {
-            try {
-                const res = await fetch('/api/camera/host-info');
-                const data = await res.json();
-                const urlEl = document.getElementById('qrUrl');
-                const imgEl = document.getElementById('qrImg');
-                const modalEl = document.getElementById('qrModal');
-                if (urlEl) urlEl.innerText = data.cam_url;
-                if (imgEl) imgEl.src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(data.cam_url)}`;
-                if (modalEl) modalEl.style.display = 'flex';
-            } catch (e) {
-                console.warn('QR 코드 로드 실패:', e);
-            }
+            return window.StudioCommon.openQrModal();
         }
 
         function closeQrModal() {
-            const modalEl = document.getElementById('qrModal');
-            if (modalEl) modalEl.style.display = 'none';
+            return window.StudioCommon.closeQrModal();
         }
 
         function handleVdoNinjaEmbed(active, viewUrl) {

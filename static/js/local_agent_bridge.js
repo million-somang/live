@@ -11,7 +11,22 @@
     const LOCAL_AGENT_HTTP = 'http://127.0.0.1:5000';
     const LOCAL_AGENT_HTTPS = 'https://127.0.0.1:5443';
 
+    function escapeHtml(str) {
+        if (window.StudioCommon && typeof window.StudioCommon.escapeHtml === 'function') {
+            return window.StudioCommon.escapeHtml(str);
+        }
+        return String(str == null ? '' : str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
     function getObsBaseUrl() {
+        if (window.StudioCommon && typeof window.StudioCommon.getObsBaseUrl === 'function') {
+            return window.StudioCommon.getObsBaseUrl();
+        }
         if (typeof window.__OBS_BASE_URL__ === 'string' && window.__OBS_BASE_URL__) {
             return window.__OBS_BASE_URL__.replace(/\/+$/, '');
         }
@@ -369,12 +384,12 @@
         const modalStatus = document.getElementById('localAgentModalStatusBox');
         if (btn) {
             if (bridgeState.connected || bridgeState.cloudBridgeActive) {
-                const ipTxt = (bridgeState.health && bridgeState.health.local_ip) ? ` · ${bridgeState.health.local_ip}` : '';
+                const ipTxt = (bridgeState.health && bridgeState.health.local_ip) ? ` · ${escapeHtml(bridgeState.health.local_ip)}` : '';
                 btn.style.background = '#ecfdf5';
                 btn.style.borderColor = '#10b981';
                 btn.style.color = '#047857';
                 btn.innerHTML = `<span class="agent-badge-short">🟢 로컬 직결</span><span class="header-badge-text-full"> (서버트래픽 0B${ipTxt})</span>`;
-                btn.title = `로컬 PC 에이전트 연결됨 · 서버 영상트래픽 0B${ipTxt}`;
+                btn.title = `로컬 PC 에이전트 연결됨 · 서버 영상트래픽 0B${(bridgeState.health && bridgeState.health.local_ip) ? ' · ' + bridgeState.health.local_ip : ''}`;
             } else {
                 btn.style.background = '#fff1f2';
                 btn.style.borderColor = '#f43f5e';
@@ -390,9 +405,9 @@
                 modalStatus.style.borderColor = '#10b981';
                 modalStatus.style.color = '#065f46';
                 modalStatus.innerHTML = `
-                    <div style="font-weight:900; font-size:0.92rem;">✅ 로컬 PC 에이전트 연결 완료 (${bridgeState.agentBaseUrl})</div>
+                    <div style="font-weight:900; font-size:0.92rem;">✅ 로컬 PC 에이전트 연결 완료 (${escapeHtml(bridgeState.agentBaseUrl)})</div>
                     <div style="font-size:0.8rem; margin-top:4px;">
-                        • 로컬 Wi-Fi 카메라 IP: <strong>${h.local_ip || '127.0.0.1'}:${h.https_port || 5443}</strong><br>
+                        • 로컬 Wi-Fi 카메라 IP: <strong>${escapeHtml(h.local_ip || '127.0.0.1')}:${escapeHtml(h.https_port || 5443)}</strong><br>
                         • FFmpeg 인코더: <strong>${h.ffmpeg_available ? '정상 감지됨' : '확인 필요'}</strong> · 클라우드 서버 영상 트래픽: <strong>0 Byte</strong>
                     </div>
                 `;

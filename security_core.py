@@ -12,6 +12,7 @@
 import os
 import re
 import json
+import logging
 import time
 import hmac
 import base64
@@ -261,8 +262,8 @@ def inject_csrf_into_html_response(response, csrf_token: str):
         else:
             body = snippet + "\n" + body
         response.set_data(body)
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Failed to inject CSRF bootstrap into HTML response: %s", exc)
     return response
 
 

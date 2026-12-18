@@ -23,6 +23,7 @@ from typing import Any, Optional
 
 from flask import Blueprint, current_app, has_app_context, has_request_context, jsonify, request, send_file, session
 
+import mall_common
 import mall_database
 
 ops_bp = Blueprint("ops_bp", __name__)
@@ -60,8 +61,7 @@ _SCHEDULER_STOP_EVENT: Optional[threading.Event] = None
 _SCHEDULER_THREAD: Optional[threading.Thread] = None
 
 
-def _now_str() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+_now_str = mall_common.now_str
 
 
 def ensure_ops_schema(conn: sqlite3.Connection) -> None:
@@ -212,8 +212,8 @@ def _resolve_request_admin_user() -> Optional[dict[str, Any]]:
                 u = mall_database.get_mall_user_by_id(uid)
                 if isinstance(u, dict):
                     return u
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[ShoppingMall] 관리자 컨텍스트 조회 경고: {exc}")
     return None
 
 
@@ -240,8 +240,7 @@ def log_current_admin_action(
         return 0
 
 
-def _escape_like_pattern(val: str) -> str:
-    return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+_escape_like_pattern = mall_common.escape_like_pattern
 
 
 def list_admin_audit_logs(
@@ -257,10 +256,10 @@ def list_admin_audit_logs(
     clean_target = str(target_type or "").strip().lower()
     clean_q = str(query or "").strip().lower()
 
-    eff_page = mall_database._parse_clamped_query_int(page, 1, 1, 1_000_000)
-    eff_per_page = mall_database._parse_clamped_query_int(per_page, 20, 1, 500)
+    eff_page = mall_common.parse_clamped_query_int(page, 1, 1, 1_000_000)
+    eff_per_page = mall_common.parse_clamped_query_int(per_page, 20, 1, 500)
     if limit is not None and str(limit).strip() != "":
-        eff_per_page = mall_database._parse_clamped_query_int(limit, eff_per_page, 1, 500)
+        eff_per_page = mall_common.parse_clamped_query_int(limit, eff_per_page, 1, 500)
 
     where: list[str] = []
     params: list[Any] = []
@@ -322,7 +321,7 @@ def list_admin_audit_logs(
                 raw_dj = str(d.get("detail_json") or "{}")
                 try:
                     parsed_detail = json.loads(raw_dj)
-                except Exception:
+                except (ValueError, TypeError):
                     parsed_detail = {}
                 d["detail"] = parsed_detail if isinstance(parsed_detail, dict) else {"value": parsed_detail}
                 logs.append(d)
@@ -408,10 +407,10 @@ def backup_mall_database(
                 try:
                     os.remove(old_path)
                     deleted_old_count += 1
-                except Exception:
-                    pass
-        except Exception:
-            pass
+                except OSError as exc:
+                    print(f"[ShoppingMall] 오래된 백업 삭제 경고({old_path}): {exc}")
+        except OSError as exc:
+            print(f"[ShoppingMall] 백업 디렉토리 정리 경고({target_dir}): {exc}")
 
     created_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     return {
@@ -449,7 +448,8 @@ def list_mall_backups(backup_dir: Optional[str] = None) -> list[dict[str, Any]]:
                     },
                 )
             )
-    except Exception:
+    except OSError as exc:
+        print(f"[ShoppingMall] 백업 목록 조회 경고({target_dir}): {exc}")
         return []
     rows.sort(key=lambda item: (item[0], item[1]["filename"]), reverse=True)
     return [item[1] for item in rows]
@@ -508,9 +508,11 @@ def cancel_expired_unpaid_orders(
     if expire_hours is None:
         store_info = mall_database.get_mall_store_info()
         raw_hours = store_info.get("unpaid_cancel_hours")
-        hours = int(raw_hours) if raw_hours is not None else 72
+        parsed_h = mall_common.parse_strict_int(raw_hours, min_val=0, allow_integral_float=True)
+        hours = parsed_h if parsed_h is not None else 72
     else:
-        hours = int(expire_hours)
+        parsed_h = mall_common.parse_strict_int(expire_hours, allow_integral_float=True)
+        hours = parsed_h if parsed_h is not None else 72
 
     if hours <= 0:
         return {
@@ -558,56 +560,12 @@ def cancel_expired_unpaid_orders(
                     oid = int(row["id"])
                     ocode = str(row["order_code"] or "").strip()
                     already_restored = int(row["stock_restored"] or 0) if "stock_restored" in row.keys() else 0
-                    affected_products: dict[int, tuple[int, str, dict[tuple[str, str], int], int]] = {}
-
                     if already_restored == 0:
-                        cur.execute(
-                            "SELECT product_num, color, size, quantity FROM mall_order_items WHERE order_id = ? ORDER BY id ASC",
-                            (oid,),
+                        restored_for_order, new_restock_events = mall_database.restore_order_items_stock_tx(
+                            cur, oid, now_str
                         )
-                        for it in cur.fetchall():
-                            p_num = int(it["product_num"])
-                            color = str(it["color"] or "-")
-                            size = str(it["size"] or "-")
-                            qty = max(0, int(it["quantity"] or 0))
-                            if qty <= 0:
-                                continue
-                            cur.execute("SELECT id, name FROM mall_products WHERE num = ? LIMIT 1", (p_num,))
-                            p_row = cur.fetchone()
-                            if p_row:
-                                mall_pid = int(p_row["id"])
-                                if mall_pid not in affected_products:
-                                    ps, pt = mall_database._snapshot_product_option_stocks(cur, mall_pid)
-                                    affected_products[mall_pid] = (p_num, str(p_row["name"] or ""), ps, pt)
-                                cur.execute(
-                                    "UPDATE mall_product_options SET stock = stock + ? WHERE product_id = ? AND color = ? AND size = ?",
-                                    (qty, mall_pid, color, size),
-                                )
-                                if cur.rowcount == 0:
-                                    cur.execute(
-                                        "SELECT id FROM mall_product_options WHERE product_id = ? ORDER BY id ASC LIMIT 1",
-                                        (mall_pid,),
-                                    )
-                                    fallback_opt = cur.fetchone()
-                                    if fallback_opt:
-                                        cur.execute(
-                                            "UPDATE mall_product_options SET stock = stock + ? WHERE id = ?",
-                                            (qty, int(fallback_opt["id"])),
-                                        )
-                            all_restored_items.append(
-                                {
-                                    "product_num": p_num,
-                                    "color": color,
-                                    "size": size,
-                                    "quantity": qty,
-                                }
-                            )
-                        for mall_pid, (p_num, p_name, ps, pt) in affected_products.items():
-                            restock_events.extend(
-                                mall_database._collect_restock_notifications_tx(
-                                    cur, mall_pid, p_num, p_name, ps, pt, now_str
-                                )
-                            )
+                        all_restored_items.extend(restored_for_order)
+                        restock_events.extend(new_restock_events)
 
                     cur.execute(
                         """
@@ -652,8 +610,8 @@ def cancel_expired_unpaid_orders(
                     mall_notifications.notify_order_auto_cancelled(ord_obj, expire_hours=hours)
                 except Exception as notify_err:
                     print(f"[ShoppingMall] ORDER_AUTO_CANCELLED 알림 경고: {notify_err}")
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"[ShoppingMall] ORDER_AUTO_CANCELLED 알림 모듈 경고: {exc}")
 
     if cancelled_codes:
         log_admin_action(
@@ -693,8 +651,8 @@ def _iter_tenant_mall_dbs() -> list[tuple[str, str]]:
                 mdb = os.path.join(entry.path, "mall.db")
                 if os.path.isfile(mdb):
                     out.append((entry.name, mdb))
-    except Exception:
-        pass
+    except OSError as exc:
+        print(f"[ShoppingMall] 테넌트 DB 탐색 경고: {exc}")
     return out
 
 
@@ -729,13 +687,13 @@ def _maintenance_loop(stop_event: threading.Event, interval_sec: float, backup_i
 def _resolve_scheduler_intervals() -> tuple[float, float]:
     try:
         interval_sec = float(os.getenv("MALL_MAINTENANCE_INTERVAL_SEC", "300") or 300)
-    except Exception:
+    except (ValueError, TypeError):
         interval_sec = 300.0
     interval_sec = max(5.0, interval_sec)
 
     try:
         backup_hours = float(os.getenv("MALL_BACKUP_INTERVAL_HOURS", "24") or 24)
-    except Exception:
+    except (ValueError, TypeError):
         backup_hours = 24.0
     backup_interval_sec = max(60.0, backup_hours * 3600.0)
     return interval_sec, backup_interval_sec
@@ -887,22 +845,9 @@ def _parse_valid_backdate_hours(raw_val: Any) -> Optional[float]:
 
 @ops_bp.route("/api/admin/system/run-maintenance", methods=["POST"])
 def api_admin_system_run_maintenance():
-    if request.is_json:
-        raw_payload = request.get_json(silent=True)
-        if raw_payload is None:
-            raw_bytes = request.get_data() or b""
-            if raw_bytes.strip():
-                return jsonify({"status": "error", "ok": False, "message": "유효한 JSON 객체 형식이 아닙니다."}), 400
-            data = {}
-        elif not isinstance(raw_payload, dict):
-            return jsonify({"status": "error", "ok": False, "message": "요청 본문은 JSON 객체(dict)여야 합니다."}), 400
-        else:
-            data = raw_payload
-    else:
-        raw_payload = request.get_json(silent=True)
-        if raw_payload is not None and not isinstance(raw_payload, dict):
-            return jsonify({"status": "error", "ok": False, "message": "요청 본문은 JSON 객체(dict)여야 합니다."}), 400
-        data = raw_payload if isinstance(raw_payload, dict) else {}
+    data, err_resp = mall_common.read_json_dict()
+    if err_resp:
+        return err_resp
 
     raw_backdate_orders = data.get("backdate_orders")
     raw_backdate_code = str(data.get("backdate_order_code") or "").strip()

@@ -297,14 +297,15 @@
         <span id="statusInfoText" style="color:#38bdf8; font-weight:700;">연결됨</span>
     </footer>
 
+    <div id="siteControllerBootstrap" hidden data-obs-base="{{ (obs_base_url or '') | forceescape }}"></div>
+    <script src="/static/js/studio_common.js"></script>
     <script>
-        window.__OBS_BASE_URL__ = window.__OBS_BASE_URL__ || {{ (obs_base_url or '') | tojson }};
+        (function () {
+            const boot = document.getElementById('siteControllerBootstrap');
+            window.__OBS_BASE_URL__ = window.__OBS_BASE_URL__ || (boot && boot.dataset.obsBase) || '';
+        })();
         function obsUrl(path) {
-            const base = String(window.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
-            const cleanPath = String(path || '').startsWith('/') ? String(path || '') : ('/' + String(path || ''));
-            if (!base) return cleanPath;
-            if (cleanPath === base || cleanPath.startsWith(base + '/')) return cleanPath;
-            return base + cleanPath;
+            return window.StudioCommon.obsUrl(path);
         }
         const stage = document.getElementById('screenStage');
         const screenImg = document.getElementById('siteScreenImg');

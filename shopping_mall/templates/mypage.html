@@ -259,8 +259,8 @@
 <script>
     (function initMallMyPage() {
         const bootEl = document.getElementById('mallMyPageBootstrap');
-        let mpAddresses = bootEl ? JSON.parse(bootEl.dataset.addresses || '[]') : [];
-        let mpUser = bootEl ? JSON.parse(bootEl.dataset.user || '{}') : {};
+        let mpAddresses = mallParseDataset(bootEl, 'addresses', []);
+        let mpUser = mallParseDataset(bootEl, 'user', {}) || {};
         const esc = window.mallEscapeHtml || ((s) => String(s || ''));
 
         function switchMyPageTab(tabKey) {
@@ -288,9 +288,8 @@
             const box = document.getElementById('mypageCouponsList');
             if (!box) return;
             try {
-                const res = await fetch('/api/mypage/coupons', { cache: 'no-store' });
-                const data = await res.json();
-                if (!res.ok || data.status !== 'ok') {
+                const { ok, data } = await mallFetchJson('/api/mypage/coupons', { cache: 'no-store' });
+                if (!ok || data.status !== 'ok') {
                     box.innerHTML = '<div class="ax-detail-empty-box">쿠폰 목록을 불러오지 못했습니다.</div>';
                     return;
                 }
@@ -338,9 +337,8 @@
             const panelBal = document.getElementById('mypagePointsPanelBal');
             if (!tbody) return;
             try {
-                const res = await fetch('/api/mypage/points', { cache: 'no-store' });
-                const data = await res.json();
-                if (!res.ok || data.status !== 'ok') {
+                const { ok, data } = await mallFetchJson('/api/mypage/points', { cache: 'no-store' });
+                if (!ok || data.status !== 'ok') {
                     tbody.innerHTML = '<tr><td colspan="5">포인트 내역을 불러오지 못했습니다.</td></tr>';
                     return;
                 }
@@ -463,51 +461,57 @@
                 return;
             }
             if (action === 'default') {
-                const res = await fetch('/api/mypage/addresses/default', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id: addrId })
-                });
-                const data = await res.json();
-                if (!res.ok || data.status !== 'ok') {
-                    showMallToast((data && data.message) || '기본 배송지 설정에 실패했습니다.');
-                    return;
+                try {
+                    const { ok, data } = await mallFetchJson('/api/mypage/addresses/default', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ id: addrId })
+                    });
+                    if (!ok || data.status !== 'ok') {
+                        showMallToast((data && data.message) || '기본 배송지 설정에 실패했습니다.');
+                        return;
+                    }
+                    mpAddresses = data.addresses || [];
+                    const def = mpAddresses.find((x) => x.is_default);
+                    if (def) {
+                        mpUser.zipcode = def.zipcode || '';
+                        mpUser.address = def.address || '';
+                        mpUser.address_detail = def.address_detail || '';
+                        syncProfileAddressFieldsFromUser(mpUser);
+                    }
+                    renderAddressList();
+                    showMallToast('기본 배송지가 변경되었습니다.');
+                } catch (err) {
+                    showMallToast('기본 배송지 설정 중 오류가 발생했습니다.');
                 }
-                mpAddresses = data.addresses || [];
-                const def = mpAddresses.find((x) => x.is_default);
-                if (def) {
-                    mpUser.zipcode = def.zipcode || '';
-                    mpUser.address = def.address || '';
-                    mpUser.address_detail = def.address_detail || '';
-                    syncProfileAddressFieldsFromUser(mpUser);
-                }
-                renderAddressList();
-                showMallToast('기본 배송지가 변경되었습니다.');
                 return;
             }
             if (action === 'delete') {
                 if (!confirm('선택한 배송지를 삭제하시겠습니까?')) return;
-                const res = await fetch('/api/mypage/addresses/delete', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id: addrId })
-                });
-                const data = await res.json();
-                if (!res.ok || data.status !== 'ok') {
-                    showMallToast((data && data.message) || '배송지 삭제에 실패했습니다.');
-                    return;
+                try {
+                    const { ok, data } = await mallFetchJson('/api/mypage/addresses/delete', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ id: addrId })
+                    });
+                    if (!ok || data.status !== 'ok') {
+                        showMallToast((data && data.message) || '배송지 삭제에 실패했습니다.');
+                        return;
+                    }
+                    mpAddresses = data.addresses || [];
+                    const def = mpAddresses.find((x) => x.is_default);
+                    mpUser.zipcode = def ? (def.zipcode || '') : '';
+                    mpUser.address = def ? (def.address || '') : '';
+                    mpUser.address_detail = def ? (def.address_detail || '') : '';
+                    syncProfileAddressFieldsFromUser(mpUser);
+                    renderAddressList();
+                    if (Number(document.getElementById('addrEditId')?.value || 0) === Number(addrId)) {
+                        resetAddressForm();
+                    }
+                    showMallToast('배송지가 삭제되었습니다.');
+                } catch (err) {
+                    showMallToast('배송지 삭제 중 오류가 발생했습니다.');
                 }
-                mpAddresses = data.addresses || [];
-                const def = mpAddresses.find((x) => x.is_default);
-                mpUser.zipcode = def ? (def.zipcode || '') : '';
-                mpUser.address = def ? (def.address || '') : '';
-                mpUser.address_detail = def ? (def.address_detail || '') : '';
-                syncProfileAddressFieldsFromUser(mpUser);
-                renderAddressList();
-                if (Number(document.getElementById('addrEditId')?.value || 0) === Number(addrId)) {
-                    resetAddressForm();
-                }
-                showMallToast('배송지가 삭제되었습니다.');
             }
         }
 
@@ -536,7 +540,7 @@
                 const btn = document.getElementById('btnSaveMyProfile');
                 if (btn) btn.disabled = true;
                 try {
-                    const res = await fetch('/api/mypage/profile', {
+                    const { ok, data } = await mallFetchJson('/api/mypage/profile', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -547,8 +551,7 @@
                             address_detail: document.getElementById('mpAddressDetail')?.value.trim() || ''
                         })
                     });
-                    const data = await res.json();
-                    if (!res.ok || data.status !== 'ok') {
+                    if (!ok || data.status !== 'ok') {
                         alert((data && data.message) || '내 정보 저장에 실패했습니다.');
                         return;
                     }
@@ -571,7 +574,7 @@
                 if (btn) btn.disabled = true;
                 try {
                     const rawId = document.getElementById('addrEditId')?.value || '';
-                    const res = await fetch('/api/mypage/addresses/save', {
+                    const { ok, data } = await mallFetchJson('/api/mypage/addresses/save', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -585,8 +588,7 @@
                             is_default: Boolean(document.getElementById('addrIsDefault')?.checked)
                         })
                     });
-                    const data = await res.json();
-                    if (!res.ok || data.status !== 'ok') {
+                    if (!ok || data.status !== 'ok') {
                         alert((data && data.message) || '배송지 저장에 실패했습니다.');
                         return;
                     }
@@ -620,7 +622,7 @@
                 const btn = document.getElementById('btnChangeMyPassword');
                 if (btn) btn.disabled = true;
                 try {
-                    const res = await fetch('/api/mypage/password', {
+                    const { ok, data } = await mallFetchJson('/api/mypage/password', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -629,8 +631,7 @@
                             confirm_password: cfmPw
                         })
                     });
-                    const data = await res.json();
-                    if (!res.ok || data.status !== 'ok') {
+                    if (!ok || data.status !== 'ok') {
                         alert((data && data.message) || '비밀번호 변경에 실패했습니다.');
                         return;
                     }
@@ -663,13 +664,12 @@
                 const btn = document.getElementById('btnWithdrawAccount');
                 if (btn) btn.disabled = true;
                 try {
-                    const res = await fetch('/api/mypage/withdraw', {
+                    const { ok, data } = await mallFetchJson('/api/mypage/withdraw', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ password: pw })
                     });
-                    const data = await res.json();
-                    if (!res.ok || data.status !== 'ok') {
+                    if (!ok || data.status !== 'ok') {
                         alert((data && data.message) || '회원 탈퇴 처리에 실패했습니다.');
                         return;
                     }
