@@ -654,6 +654,10 @@
                                 </label>
                             </div>
                         </div>
+                        <button type="button" id="btnQuickProductPicker" class="obs-quick-picker-btn" onclick="openQuickProductPicker()" title="방송에 표시할 상품을 빠르게 검색하고 선택합니다">
+                            <span class="obs-quick-picker-title">🛍️ 제품 선택</span>
+                            <span id="quickSelectedProductLabel" class="obs-quick-picker-label">선택 없음</span>
+                        </button>
                     </div>
 
                     <div id="camQuickControlStrip" class="cam-quick-control-strip">
@@ -2561,6 +2565,29 @@
                 <div class="clip-preview-pane">
                     <video id="clipPreviewVideo" controls playsinline style="width:100%; max-height:420px; border-radius:10px; background:#020617;"></video>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 14. 🛍️ 방송 상품 빠른 선택 모달 (#quickProductPickerModal) -->
+    <div id="quickProductPickerModal" class="unified-modal-backdrop" onclick="if(event.target===this) closeQuickProductPicker()">
+        <div class="unified-modal-card quick-product-modal-card" role="dialog" aria-modal="true" aria-labelledby="quickProductPickerTitle">
+            <div class="quick-product-modal-header">
+                <div>
+                    <strong id="quickProductPickerTitle" style="font-size:1.02rem;">🛍️ 방송 상품 빠른 선택</strong>
+                    <div id="quickProductPickerSubtitle" style="font-size:0.74rem; color:var(--ax-text-secondary);">상품을 클릭하면 방송 화면에 즉시 고정됩니다.</div>
+                </div>
+                <button type="button" id="btnCloseQuickProductPicker" class="btn-header" onclick="closeQuickProductPicker()">✕ 닫기</button>
+            </div>
+            <div class="quick-product-search-wrap">
+                <input type="text" id="quickProductSearchInput" class="quick-product-search-input" placeholder="상품명 또는 번호로 검색..." oninput="renderQuickProductPickerGrid(this.value)" autocomplete="off">
+            </div>
+            <div id="quickProductPickerGrid" class="quick-product-picker-grid">
+                <div class="quick-product-empty">상품 목록을 불러오는 중입니다...</div>
+            </div>
+            <div class="quick-product-modal-footer">
+                <button type="button" class="btn-action" onclick="clearPinProduct(); closeQuickProductPicker();">✕ 상품 고정 해제</button>
+                <button type="button" class="btn-action" onclick="closeQuickProductPicker()">닫기</button>
             </div>
         </div>
     </div>

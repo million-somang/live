@@ -65,6 +65,16 @@ def live_server_url(monkeypatch):
         ],
         "specs": "면 100% / E2E 검증용",
     })
+    database.add_product({
+        "num": 2,
+        "name": "E2E 테스트 데님 팬츠",
+        "price": 49000,
+        "consumer_price": 59000,
+        "options": [
+            {"color": "인디고", "size": "M", "stock": 8},
+        ],
+        "specs": "데님 / E2E 검색 검증용",
+    })
 
     monkeypatch.setattr(mall_database, "MALL_DB_PATH", mall_db_path)
     mall_database.init_mall_db(db_path=mall_db_path, create_default_admin=True)
@@ -394,6 +404,22 @@ def test_unified_studio_interactive_flows_and_error_free(live_server_url):
             assert page.locator("#monTopCardVideo").is_visible()
             page.evaluate("() => window.switchTab('tab-screen')")
             assert page.locator("#youtubeDirectCard").is_visible()
+
+            # 4-2. 상단 빠른 제어 바 퀵 제품 선택 팝업 (#btnQuickProductPicker -> #quickProductPickerModal)
+            assert page.locator("#btnQuickProductPicker").is_visible()
+            page.click("#btnQuickProductPicker")
+            page.wait_for_selector("#quickProductPickerModal", state="visible")
+            assert page.locator("#quickProductSearchInput").is_visible()
+            assert page.locator("#quickProductPickerGrid .quick-product-card").count() >= 2
+
+            # 검색 필터링 ("데님") -> 1건만 남음 -> 클릭 시 선택·고정·모달 닫힘·라벨 동기화
+            page.fill("#quickProductSearchInput", "데님")
+            page.wait_for_timeout(100)
+            assert page.locator("#quickProductPickerGrid .quick-product-card").count() == 1
+            page.locator("#quickProductPickerGrid .quick-product-card").first.click()
+            page.wait_for_selector("#quickProductPickerModal", state="hidden")
+            assert page.locator("#productSelect").input_value() == "2"
+            assert "데님" in page.locator("#quickSelectedProductLabel").inner_text()
 
             # 5. 새 방송 / 이전 기록 / QR 모달 열기·닫기
             page.click("#btnStartNewBroadcast")

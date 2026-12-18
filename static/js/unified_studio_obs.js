@@ -1173,6 +1173,14 @@
         startMultiviewFramePump(img2, 2);
 
         global.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Escape') {
+                const quickModal = document.getElementById('quickProductPickerModal');
+                if (quickModal && quickModal.style.display === 'flex') {
+                    ev.preventDefault();
+                    closeQuickProductPicker();
+                    return;
+                }
+            }
             if (ev.altKey && !ev.ctrlKey && !ev.metaKey) {
                 if (ev.code === 'KeyS') {
                     ev.preventDefault();
@@ -1311,6 +1319,98 @@
         }).join('');
     }
 
+    function updateQuickSelectedProductLabel(num) {
+        const labelEl = document.getElementById('quickSelectedProductLabel');
+        const btnEl = document.getElementById('btnQuickProductPicker');
+        if (!labelEl) return;
+        if (!num) {
+            labelEl.innerText = '선택 없음';
+            if (btnEl) btnEl.classList.remove('has-product');
+            return;
+        }
+        const product = cachedProducts.find((p) => String(p.num) === String(num))
+            || cachedProducts.find((p) => String(p.num || p.db_id) === String(num));
+        if (product) {
+            const actualNum = (product.num !== undefined && product.num !== null) ? product.num : num;
+            labelEl.innerText = `#${actualNum} ${product.name || ''}`.trim();
+        } else {
+            labelEl.innerText = `${num}번`;
+        }
+        if (btnEl) btnEl.classList.add('has-product');
+    }
+
+    async function openQuickProductPicker() {
+        const modal = document.getElementById('quickProductPickerModal');
+        if (!modal) return;
+        modal.style.display = 'flex';
+        const inputEl = document.getElementById('quickProductSearchInput');
+        if (inputEl) inputEl.value = '';
+        if (!cachedProducts || cachedProducts.length === 0) {
+            await loadProductList();
+        }
+        renderQuickProductPickerGrid('');
+        if (inputEl) {
+            setTimeout(() => {
+                try { inputEl.focus(); } catch (e) {}
+            }, 30);
+        }
+    }
+
+    function closeQuickProductPicker() {
+        const modal = document.getElementById('quickProductPickerModal');
+        if (modal) modal.style.display = 'none';
+    }
+
+    function renderQuickProductPickerGrid(query = '') {
+        const gridEl = document.getElementById('quickProductPickerGrid');
+        if (!gridEl) return;
+        const sel = document.getElementById('productSelect');
+        const selectedNum = sel ? sel.value : '';
+        const q = String(query || '').trim().toLowerCase();
+
+        const filtered = (cachedProducts || []).filter((p) => {
+            if (!q) return true;
+            const pNum = String(p.num || p.db_id || '').toLowerCase();
+            const pName = String(p.name || '').toLowerCase();
+            return pName.includes(q) || pNum.includes(q) || `${pNum}번`.includes(q);
+        });
+
+        if (filtered.length === 0) {
+            gridEl.innerHTML = `<div class="quick-product-empty">${q ? '검색 조건에 맞는 상품이 없습니다.' : '등록된 판매 상품이 없습니다.'}</div>`;
+            return;
+        }
+
+        gridEl.innerHTML = filtered.map((p) => {
+            const pNum = p.num || p.db_id;
+            const isSelected = selectedNum && String(pNum) === String(selectedNum);
+            const stock = p.total_stock !== undefined ? Number(p.total_stock) : 0;
+            const priceFormatted = Number(p.live_price || p.price || 0).toLocaleString();
+            const imgUrl = (p.image_url || '').trim();
+            return `
+                <button type="button" class="quick-product-card${isSelected ? ' is-selected' : ''}" data-product-num="${escapeStudioHtml(pNum)}" onclick="selectVisualProduct(this.dataset.productNum); closeQuickProductPicker();">
+                    <div class="quick-product-thumb">
+                        ${imgUrl
+                            ? `<img src="${escapeStudioHtml(imgUrl)}" alt="" onerror="this.style.display='none';" />`
+                            : `<span style="font-size:1.35rem; opacity:0.65;">🛍️</span>`
+                        }
+                    </div>
+                    <div class="quick-product-meta">
+                        <div class="quick-product-title-row">
+                            <span class="quick-product-name">
+                                <span class="quick-product-num">${escapeStudioHtml(pNum)}번</span>${escapeStudioHtml(p.name || '')}
+                            </span>
+                            ${isSelected ? `<span class="quick-product-pinned-badge">📌 고정 중</span>` : ''}
+                        </div>
+                        <div class="quick-product-price-row">
+                            <span class="quick-product-price">${priceFormatted}원</span>
+                            <span class="quick-product-stock${stock <= 5 ? ' is-low' : ''}">${stock === 0 ? '품절' : `잔여 ${stock}개`}</span>
+                        </div>
+                    </div>
+                </button>
+            `;
+        }).join('');
+    }
+
     function selectVisualProduct(num) {
         const sel = document.getElementById('productSelect');
         if (sel) sel.value = String(num);
@@ -1320,6 +1420,7 @@
     function onProductSelectChange(num, autoTrigger = true) {
         const card = document.getElementById('selectedProductStockCard');
         renderVisualProductPicker(num);
+        updateQuickSelectedProductLabel(num);
         if (!num) {
             if (card) card.style.display = 'none';
             if (autoTrigger) clearPinProduct(true);
@@ -1499,6 +1600,7 @@
                 const card = document.getElementById('selectedProductStockCard');
                 if (!isAuto && card) card.style.display = 'none';
                 if (!isAuto) renderVisualProductPicker('');
+                if (!isAuto) updateQuickSelectedProductLabel('');
 
                 syncChannel.postMessage({ type: 'PIN_PRODUCT', product_num: null });
                 const iframe = document.getElementById('overlayIframe');
@@ -2053,6 +2155,8 @@
             const { ok, data } = await safeFetchJson('/api/overlay/settings');
             if (!ok) return;
             const s = data.settings || {};
+            const selForQuick = document.getElementById('productSelect');
+            if (selForQuick) updateQuickSelectedProductLabel(selForQuick.value);
 
             const hasActiveCamNow = !!(isMobileActive || webcamStream || screenStream || (vdoNinjaConfig && vdoNinjaConfig.receiver && vdoNinjaConfig.receiver.connected));
             if (hasActiveCamNow) changeBgMode('screen');
@@ -5663,6 +5767,9 @@
         loadProductList,
         renderVisualProductPicker,
         selectVisualProduct,
+        openQuickProductPicker,
+        closeQuickProductPicker,
+        renderQuickProductPickerGrid,
         onProductSelectChange,
         checkCurrentlyPinnedProduct,
         applyPinProduct,
