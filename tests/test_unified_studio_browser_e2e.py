@@ -456,3 +456,96 @@ def test_unified_studio_interactive_flows_and_error_free(live_server_url):
         finally:
             context.close()
             browser.close()
+
+
+@pytest.mark.parametrize("viewport,max_stats_h,min_visible", [((1280, 800), 44, 7), ((1440, 900), 44, 8)])
+def test_compact_kpi_audio_bar_and_chat_density(live_server_url, viewport, max_stats_h, min_visible):
+    width, height = viewport
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": width, "height": height})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        try:
+            _login_as_admin(page, live_server_url)
+            page.wait_for_timeout(350)
+
+            stats_box = page.locator(".stats-grid").bounding_box()
+            assert stats_box and stats_box["height"] <= max_stats_h, (
+                f"KPI .stats-grid 높이 초과({viewport}): {stats_box}, max={max_stats_h}"
+            )
+
+            audio_box = page.locator("#studioAudioQuickBar").bounding_box()
+            assert audio_box and audio_box["height"] <= 64, (
+                f"#studioAudioQuickBar 높이 초과({viewport}): {audio_box}"
+            )
+
+            overflow = page.evaluate(
+                """() => {
+                    const sg = document.querySelector('.stats-grid');
+                    const ab = document.getElementById('studioAudioQuickBar');
+                    return {
+                        docSw: document.documentElement.scrollWidth,
+                        docIw: window.innerWidth,
+                        sgSw: sg ? sg.scrollWidth : 0,
+                        sgCw: sg ? sg.clientWidth : 0,
+                        abSw: ab ? ab.scrollWidth : 0,
+                        abCw: ab ? ab.clientWidth : 0,
+                    };
+                }"""
+            )
+            assert overflow["docSw"] <= overflow["docIw"], f"문서 가로 넘침: {overflow}"
+            assert overflow["sgSw"] <= overflow["sgCw"] + 1, f"KPI 가로 넘침: {overflow}"
+            assert overflow["abSw"] <= overflow["abCw"] + 1, f"오디오 바 가로 넘침: {overflow}"
+
+            # 12건의 샘플 채팅 주입 후 폰트 크기(13px) 및 한 화면 고밀도 표시 수 확인
+            metrics = page.evaluate(
+                """() => {
+                    const list = document.querySelector('.chat-stream-list');
+                    if (!list) return null;
+                    list.innerHTML = Array.from({ length: 12 }, (_, i) => `
+                        <div class="chat-row">
+                            <div class="chat-row-header">
+                                <div class="chat-row-user">
+                                    <span class="platform-badge badge-youtube">YT</span>
+                                    <span class="chat-username">시청자${i + 1}</span>
+                                    <span class="chat-time">12:0${i % 10}</span>
+                                    <span class="cat-tag cat-chat">채팅</span>
+                                </div>
+                                <button type="button" class="btn-reply-trigger">답장</button>
+                            </div>
+                            <div class="chat-row-message">사이즈 문의드립니다 블랙 M 재고 있나요? (${i + 1})</div>
+                        </div>
+                    `).join('');
+                    const firstMsg = list.querySelector('.chat-row-message');
+                    const firstRow = list.querySelector('.chat-row');
+                    const listRect = list.getBoundingClientRect();
+                    const rowRect = firstRow.getBoundingClientRect();
+                    const gap = parseFloat(getComputedStyle(list).rowGap || getComputedStyle(list).gap || '0') || 0;
+                    const visibleCapacity = Math.floor((list.clientHeight + gap) / (rowRect.height + gap));
+                    return {
+                        fontSize: getComputedStyle(firstMsg).fontSize,
+                        rowHeight: rowRect.height,
+                        listHeight: list.clientHeight,
+                        listTop: listRect.top,
+                        visibleCapacity,
+                        statsCards: Array.from(document.querySelectorAll('.stats-grid .stat-card')).map((el) => {
+                            const r = el.getBoundingClientRect();
+                            return { w: r.width, h: r.height, sw: el.scrollWidth, cw: el.clientWidth };
+                        }),
+                    };
+                }"""
+            )
+            assert metrics is not None, ".chat-stream-list 요소를 찾을 수 없음"
+            assert metrics["fontSize"] == "13px", f"기본 채팅 폰트 크기 불일치: {metrics}"
+            assert metrics["rowHeight"] <= 56, f"채팅 행 높이 과다: {metrics}"
+            assert metrics["visibleCapacity"] >= min_visible, (
+                f"한 화면 표시 가능 채팅 수 부족({viewport}): {metrics}, min={min_visible}"
+            )
+
+            assert page_errors == [], f"pageerror 발생: {page_errors}"
+            assert console_errors == [], f"console.error 발생: {console_errors}"
+            assert bad_responses == [], f"비정상 HTTP 응답: {bad_responses}"
+        finally:
+            context.close()
+            browser.close()
