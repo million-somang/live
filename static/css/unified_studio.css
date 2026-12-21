@@ -166,7 +166,7 @@ body {
 }
 
 .brand-logo-full {
-    height: 22px;
+    height: 29px;
     width: auto;
     display: block;
     object-fit: contain;
@@ -174,8 +174,8 @@ body {
 }
 
 .brand-logo-mark {
-    height: 24px;
-    width: 24px;
+    height: 31px;
+    width: 31px;
     display: none;
     object-fit: contain;
     flex-shrink: 0;
