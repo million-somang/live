@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>통합 관리자 대시보드 (/admin) — Live Bridge</title>
+    <link rel="icon" type="image/png" href="/static/images/livebridge-mark.png">
+    <link rel="shortcut icon" href="/favicon.ico">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
@@ -60,6 +62,23 @@
             font-size: 1.15rem;
             font-weight: 900;
             color: #0f172a;
+        }
+        .admin-brand-logo-link {
+            display: inline-flex;
+            align-items: center;
+            flex-shrink: 0;
+        }
+        .admin-brand-logo-img {
+            height: 26px;
+            width: auto;
+            display: block;
+            object-fit: contain;
+        }
+        .admin-page-title {
+            font-size: 0.92rem;
+            font-weight: 800;
+            color: #334155;
+            white-space: nowrap;
         }
         .admin-badge {
             padding: 3px 9px;
@@ -253,7 +272,10 @@
     <!-- 상단 관리자 바 -->
     <header class="admin-topbar">
         <div class="admin-brand">
-            <span>🛡️ Live Bridge — 통합 관리자 페이지 (/admin)</span>
+            <a href="/" class="admin-brand-logo-link" aria-label="Live Bridge 홈">
+                <img src="/static/images/livebridge-logo.png" alt="Live Bridge | 라이브브릿지" class="admin-brand-logo-img">
+            </a>
+            <span class="admin-page-title">통합 관리자 (/admin)</span>
             <span class="admin-badge">ADMIN: {{ admin_user.username }}</span>
         </div>
         <div class="top-actions">

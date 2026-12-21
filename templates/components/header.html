@@ -82,6 +82,12 @@
         white-space: nowrap !important;
         flex-shrink: 0 !important;
     }
+    .brand-logo-img {
+        height: 24px;
+        width: auto;
+        display: block;
+        object-fit: contain;
+    }
     .nav-links {
         display: flex;
         gap: 4px;
@@ -117,8 +123,8 @@
 </style>
 
 <nav class="gnb">
-    <a href="{{ obs_base_url or '/portal' }}" class="brand-logo">
-        <span>🛍️ Live Bridge</span>
+    <a href="{{ obs_base_url or '/portal' }}" class="brand-logo" aria-label="Live Bridge 홈">
+        <img src="/static/images/livebridge-logo.png" alt="Live Bridge | 라이브브릿지" class="brand-logo-img">
     </a>
     <div class="nav-links">
         <a href="/" class="nav-item">🌐 홍보 홈</a>

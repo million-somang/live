@@ -165,6 +165,32 @@ body {
     letter-spacing: -0.4px;
 }
 
+.brand-logo-full {
+    height: 22px;
+    width: auto;
+    display: block;
+    object-fit: contain;
+    flex-shrink: 0;
+}
+
+.brand-logo-mark {
+    height: 24px;
+    width: 24px;
+    display: none;
+    object-fit: contain;
+    flex-shrink: 0;
+}
+
+@media (max-width: 767px) {
+    .brand-logo-full {
+        display: none;
+    }
+
+    .brand-logo-mark {
+        display: block;
+    }
+}
+
 .studio-badge {
     background: var(--ax-accent-primary);
     color: #ffffff;
@@ -352,6 +378,14 @@ body {
     .unified-header {
         padding: 5px 8px;
         gap: 6px;
+    }
+
+    .brand-logo-full {
+        display: none;
+    }
+
+    .brand-logo-mark {
+        display: block;
     }
 
     .unified-header .header-left,

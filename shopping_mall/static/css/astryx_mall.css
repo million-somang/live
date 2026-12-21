@@ -5407,6 +5407,28 @@ body.ax-promo-page {
     flex-shrink: 0;
 }
 
+.ax-promo-page .ax-brand .ax-logo-mark.ax-promo-logo-wrap {
+    width: auto;
+    height: auto;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    display: inline-flex;
+    align-items: center;
+}
+
+.ax-promo-logo-img {
+    height: 28px;
+    width: auto;
+    display: block;
+    object-fit: contain;
+}
+
+.ax-promo-footer .ax-promo-logo-img {
+    height: 24px;
+}
+
 .ax-promo-nav {
     gap: 6px;
 }
@@ -6713,6 +6735,9 @@ body.ax-promo-page {
     .ax-promo-brand-badge {
         display: none;
     }
+    .ax-promo-logo-img {
+        height: 24px;
+    }
     .ax-promo-header .ax-nav {
         overflow-x: visible;
         flex-shrink: 0;
@@ -6965,6 +6990,22 @@ body.ax-promo-page {
     font-size: 16px;
     letter-spacing: -0.02em;
     min-height: 44px;
+}
+
+.lb-mobile-shell .lb-m-logo-img {
+    height: 22px;
+    width: auto;
+    max-width: 170px;
+    display: block;
+    object-fit: contain;
+}
+
+.lb-mobile-shell .lb-m-footer-logo {
+    height: 20px;
+    width: auto;
+    display: block;
+    object-fit: contain;
+    margin-bottom: 6px;
 }
 
 .lb-mobile-shell .lb-m-logo-mark {

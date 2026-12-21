@@ -4,11 +4,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>웹방송 관제탑 · OBS 스튜디오 | Live Bridge</title>
+    <link rel="icon" type="image/png" href="/static/images/livebridge-mark.png">
+    <link rel="shortcut icon" href="/favicon.ico">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/css/light_theme.css">
-    <link rel="stylesheet" href="/static/css/unified_studio.css">
+    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261221b">
     <script src="/static/js/studio_common.js"></script>
     <script src="/static/js/local_agent_bridge.js"></script>
 </head>
@@ -18,9 +20,10 @@
         <!-- 1. 상단 통합 헤더 -->
         <header id="unifiedHeader" class="unified-header studio-header">
             <div class="header-left">
-                <a href="{{ obs_base_url or '/portal' }}" class="brand-logo" title="포털 메인으로 이동">
+                <a href="{{ obs_base_url or '/portal' }}" class="brand-logo" title="포털 메인으로 이동" aria-label="Live Bridge 통합 방송실">
+                    <img src="/static/images/livebridge-logo.png" alt="Live Bridge | 라이브브릿지" class="brand-logo-full">
+                    <img src="/static/images/livebridge-mark.png" alt="Live Bridge" class="brand-logo-mark">
                     <span class="studio-badge">통합 방송실</span>
-                    <span>🔴 Live Bridge</span>
                 </a>
                 <div class="live-indicator" id="headerLiveIndicatorBox">
                     <span class="live-dot" id="headerLiveIndicatorDot"></span>

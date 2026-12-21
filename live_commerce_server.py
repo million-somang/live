@@ -2272,6 +2272,13 @@ def serve_astryx_mall_css():
     return send_from_directory(css_dir, 'astryx_mall.css', mimetype='text/css')
 
 
+@app.route('/favicon.ico', methods=['GET'])
+def serve_favicon():
+    """LiveBridge 공식 심볼 파비콘을 서빙합니다."""
+    static_dir = os.path.join(app.root_path, 'static')
+    return send_from_directory(static_dir, 'favicon.ico', mimetype='image/x-icon')
+
+
 @app.route('/portal', methods=['GET'])
 def studio_portal_view():
     """승인된 방송자 전용 내부 비즈니스 관제 포털"""
