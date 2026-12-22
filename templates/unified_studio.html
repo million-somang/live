@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/css/light_theme.css">
-    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261221c">
+    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261222a">
     <script src="/static/js/studio_common.js"></script>
     <script src="/static/js/local_agent_bridge.js"></script>
 </head>
@@ -35,6 +35,11 @@
             </div>
 
             <div class="header-actions">
+                <button type="button" class="btn-header btn-header-wizard" id="btnOpenPrepWizard"
+                        onclick="window.StudioAssist && window.StudioAssist.openPrepWizard({ manual: true })"
+                        title="방송 전 5단계 준비 마법사 열기">
+                    <span>🪄 방송 준비 마법사</span>
+                </button>
                 <button type="button" class="btn-header btn-header-simulcast" id="btnHeaderYouTubeDirect" onclick="scrollToYouTubeDirectCard()" title="유튜브·틱톡·인스타 동시 송출 제어 영역으로 이동">
                     <span id="headerSimulcastBtnLabel">▶️🎵📸 동시송출 대기</span>
                     <span id="headerYtStatusDot" style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#e2e8f0;"></span>
@@ -794,9 +799,6 @@
                             <button type="button" class="yt-tel-pill" id="btnQuickPhoneAudioMonitor" onclick="togglePhoneAudioMonitor()">
                                 🔇 폰 음성 듣기 꺼짐
                             </button>
-                            <button type="button" class="yt-tel-pill" id="btnOpenRehearsalModal" onclick="window.StudioClipRecorder && window.StudioClipRecorder.openRehearsalModal()">
-                                🎬 10초 리허설
-                            </button>
                             <button type="button" class="yt-tel-pill yt-tel-pill-accent" id="btnQuickSaveClip" onclick="window.StudioClipRecorder && window.StudioClipRecorder.saveHighlightClip()">
                                 ✂️ 9:16 클립 저장
                             </button>
@@ -841,54 +843,6 @@
                              탭 1: 🎬 송출·카메라 (#tab-screen)
                              ============================================ -->
                         <div class="tab-content active" id="tab-screen">
-                            <!-- R1: 방송 전 1분 자동 점검 카드 (#preflightCheckCard — #youtubeDirectCard 바로 위) -->
-                            <div class="control-card ax-assist-card" id="preflightCheckCard">
-                                <div class="card-header">
-                                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                                        <span class="card-title">✅ 방송 전 1분 자동 점검</span>
-                                        <span id="pfOverallBadge" class="summary-pill ax-pf-badge-warn" data-pf-summary-badge="true">점검 중...</span>
-                                    </div>
-                                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                                        <button type="button" class="btn-guide-mini" id="btnOpenPaymentAccountModal" onclick="window.StudioAssist && window.StudioAssist.openPreflightPaymentModal()">💳 입금 계좌 설정</button>
-                                        <button type="button" class="btn-guide-mini" id="btnRefreshPreflight">🔄 다시 점검</button>
-                                    </div>
-                                </div>
-                                <div class="pf-checklist-grid">
-                                    <div id="pfItem_camera" class="pf-check-row" data-pf-key="camera">
-                                        <div class="pf-row-main">
-                                            <span class="pf-row-status" data-pf-role="status">⏳</span>
-                                            <span class="pf-row-label">카메라 수신 OK</span>
-                                            <button type="button" class="btn-guide-mini pf-row-action" data-pf-role="fix-btn" onclick="window.StudioAssist && window.StudioAssist.navigateToPreflightFix('camera')">카메라 열기</button>
-                                        </div>
-                                        <div class="pf-row-detail" data-pf-role="message" style="display:none;"></div>
-                                    </div>
-                                    <div id="pfItem_mic" class="pf-check-row" data-pf-key="mic">
-                                        <div class="pf-row-main">
-                                            <span class="pf-row-status" data-pf-role="status">⏳</span>
-                                            <span class="pf-row-label">마이크 음량 감지 OK</span>
-                                            <button type="button" class="btn-guide-mini pf-row-action" data-pf-role="fix-btn" onclick="window.StudioAssist && window.StudioAssist.navigateToPreflightFix('mic')">마이크 켜기</button>
-                                        </div>
-                                        <div class="pf-row-detail" data-pf-role="message" style="display:none;"></div>
-                                    </div>
-                                    <div id="pfItem_pinned_product" class="pf-check-row" data-pf-key="pinned_product">
-                                        <div class="pf-row-main">
-                                            <span class="pf-row-status" data-pf-role="status">⏳</span>
-                                            <span class="pf-row-label">핀 상품 선택 OK</span>
-                                            <button type="button" class="btn-guide-mini pf-row-action" data-pf-role="fix-btn" onclick="window.StudioAssist && window.StudioAssist.navigateToPreflightFix('pinned_product')">상품 선택</button>
-                                        </div>
-                                        <div class="pf-row-detail" data-pf-role="message" style="display:none;"></div>
-                                    </div>
-                                    <div id="pfItem_payment_account" class="pf-check-row" data-pf-key="payment_account">
-                                        <div class="pf-row-main">
-                                            <span class="pf-row-status" data-pf-role="status">⏳</span>
-                                            <span class="pf-row-label">결제/입금 계좌 설정 OK</span>
-                                            <button type="button" class="btn-guide-mini pf-row-action" data-pf-role="fix-btn" onclick="window.StudioAssist && window.StudioAssist.openPreflightPaymentModal()">계좌 설정</button>
-                                        </div>
-                                        <div class="pf-row-detail" data-pf-role="message" style="display:none;"></div>
-                                    </div>
-                                </div>
-                            </div>
-
                             <!-- 동시 송출 원클릭 제어 카드 -->
                             <div class="control-card" id="youtubeDirectCard">
                                 <div class="card-header">
@@ -1032,14 +986,14 @@
                                 </details>
                             </div>
 
-                            <!-- R4: 리허설 10초 녹화 & 9:16 숏폼 하이라이트 클립 카드 (#studioRehearsalClipCard — #youtubeDirectCard 아래) -->
+                            <!-- R4: 9:16 숏폼 하이라이트 클립 카드 (#studioRehearsalClipCard — #youtubeDirectCard 아래) -->
                             <div class="control-card ax-assist-card" id="studioRehearsalClipCard">
                                 <div class="card-header">
-                                    <span class="card-title">🎬 리허설 녹화 · 9:16 하이라이트 클립</span>
+                                    <span class="card-title">✂️ 9:16 하이라이트 클립</span>
                                     <span id="clipBufferStatusBadge" class="summary-pill ax-pill-indigo">9:16 링버퍼 대기</span>
                                 </div>
                                 <p style="font-size:0.75rem; color:#475569; line-height:1.45;">
-                                    방송 시작 전 10초 리허설로 내 목소리와 화면을 바로 점검하고, 방송 중에는 직전 구간을 9:16 릴스·쇼츠 영상으로 즉시 저장할 수 있습니다.
+                                    방송 중 직전 구간을 9:16 릴스·쇼츠 세로 영상으로 즉시 저장하고 클립 보관함에서 다시 볼 수 있습니다.
                                 </p>
                                 <div class="clip-control-row">
                                     <div class="form-row" style="min-width:120px;">
@@ -1050,7 +1004,6 @@
                                         </select>
                                     </div>
                                     <div class="clip-btn-group">
-                                        <button type="button" id="btnStartRehearsalCard" class="btn-action" onclick="window.StudioClipRecorder && window.StudioClipRecorder.openRehearsalModal()">🎬 10초 리허설</button>
                                         <button type="button" id="btnSaveHighlightClip" class="btn-action btn-primary" onclick="window.StudioClipRecorder && window.StudioClipRecorder.saveHighlightClip()">✂️ 9:16 클립 저장</button>
                                         <button type="button" id="btnOpenClipArchiveModal" class="btn-action btn-charcoal" onclick="window.StudioClipRecorder && window.StudioClipRecorder.openClipArchiveModal()">🎞️ 클립 보관함</button>
                                     </div>
@@ -2426,53 +2379,128 @@
         </div>
     </div>
 
-    <!-- 9. ⚠️ 방송 전 자동 점검 미충족 경고 모달 (#preflightWarningModal) -->
-    <div id="preflightWarningModal" class="unified-modal-backdrop" onclick="if(event.target===this) window.StudioAssist && window.StudioAssist.closePreflightWarningModal()">
-        <div class="unified-modal-card" style="width:100%; max-width:540px; padding:20px; gap:14px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
-                <strong style="font-size:1.02rem; color:#be123c;">⚠️ 방송 시작 전 확인이 필요한 항목이 있습니다</strong>
-                <button type="button" class="btn-header" onclick="window.StudioAssist && window.StudioAssist.closePreflightWarningModal()">✕ 닫기</button>
+    <!-- 9. 🪄 방송 전 5단계 준비 마법사 모달 (#broadcastPrepWizardModal) -->
+    <div id="broadcastPrepWizardModal" class="unified-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="prepWizardModalTitle" onclick="if(event.target===this) window.StudioAssist && window.StudioAssist.closePrepWizard()">
+        <div class="unified-modal-card prep-wizard-modal-card">
+            <div class="prep-wizard-header">
+                <div class="prep-wizard-title-wrap">
+                    <strong id="prepWizardModalTitle" class="prep-wizard-title">🪄 방송 준비 마법사</strong>
+                    <span id="prepWizardSummaryBadge" class="summary-pill ax-pill-muted">필수 0/4 완료</span>
+                </div>
+                <button type="button" id="btnClosePrepWizard" class="btn-header" onclick="window.StudioAssist && window.StudioAssist.closePrepWizard()">✕ 닫기</button>
             </div>
-            <div style="font-size:0.8rem; color:#475569; line-height:1.45;">
-                아래 항목이 준비되지 않은 상태로 방송을 시작하면 무음 방송이나 주문 누락이 발생할 수 있습니다.
-            </div>
-            <div id="preflightWarningList" class="pf-warning-list"></div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button type="button" id="btnPreflightResolveIssue" class="btn-action btn-primary" style="flex:1;" onclick="window.StudioAssist && window.StudioAssist.goToFirstPreflightFix()">🛠️ 문제 항목 해결하러 가기</button>
-                <button type="button" id="btnPreflightForceStart" class="btn-action btn-danger" style="flex:1;" onclick="window.StudioAssist && window.StudioAssist.forceStartBroadcastBypassPreflight()">⚠️ 미충족 상태로 강제 방송 시작</button>
-            </div>
-        </div>
-    </div>
 
-    <!-- 10. 💳 입금·결제 계좌 설정 모달 (#preflightPaymentModal) -->
-    <div id="preflightPaymentModal" class="unified-modal-backdrop" onclick="if(event.target===this) window.StudioAssist && window.StudioAssist.closePreflightPaymentModal()">
-        <div class="unified-modal-card" style="width:100%; max-width:480px; padding:20px; gap:12px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
-                <strong style="font-size:1rem;">💳 결제·입금 계좌 설정</strong>
-                <button type="button" class="btn-header" onclick="window.StudioAssist && window.StudioAssist.closePreflightPaymentModal()">✕ 닫기</button>
+            <div id="prepWizardStepper" class="prep-wizard-stepper" role="tablist" aria-label="방송 준비 5단계">
+                <button type="button" id="wizardStepTab_1" class="wizard-step-tab is-active" data-wizard-step="1" onclick="window.StudioAssist && window.StudioAssist.goToWizardStep(1)">① 카메라</button>
+                <button type="button" id="wizardStepTab_2" class="wizard-step-tab" data-wizard-step="2" onclick="window.StudioAssist && window.StudioAssist.goToWizardStep(2)">② 마이크</button>
+                <button type="button" id="wizardStepTab_3" class="wizard-step-tab" data-wizard-step="3" onclick="window.StudioAssist && window.StudioAssist.goToWizardStep(3)">③ 핀 상품</button>
+                <button type="button" id="wizardStepTab_4" class="wizard-step-tab" data-wizard-step="4" onclick="window.StudioAssist && window.StudioAssist.goToWizardStep(4)">④ 입금 계좌</button>
+                <button type="button" id="wizardStepTab_5" class="wizard-step-tab is-optional" data-wizard-step="5" onclick="window.StudioAssist && window.StudioAssist.goToWizardStep(5)">⑤ 10초 리허설</button>
+                <span id="wizardStepBadge_ready" class="wizard-step-ready-pill">→ 바로 방송 시작</span>
             </div>
-            <form id="preflightPaymentForm" style="display:flex; flex-direction:column; gap:10px;">
-                <div class="form-row">
-                    <label class="form-label" for="pfBankNameInput">은행명 *</label>
-                    <input type="text" id="pfBankNameInput" class="form-control" maxlength="40" placeholder="예: 국민은행" required>
+
+            <div class="prep-wizard-body">
+                <!-- Step 1: 카메라 -->
+                <section id="wizardStepPanel_1" class="wizard-step-panel is-active" data-step-key="camera">
+                    <div id="wizardStepStatus_camera" class="wizard-status-box is-fail">카메라 연결 상태를 확인하고 있습니다...</div>
+                    <div class="wizard-meta-row">
+                        <span class="wizard-meta-label">현재 카메라 소스</span>
+                        <strong id="wizardCameraSourceText" class="wizard-meta-value">감지된 카메라 없음</strong>
+                    </div>
+                    <div class="wizard-actions-grid">
+                        <button type="button" id="btnWizardToggleWebcam" class="btn-action" onclick="Promise.resolve(window.toggleWebcam && window.toggleWebcam()).finally(() => window.StudioAssist && window.StudioAssist.evaluatePreflightChecks())">💻 PC 웹캠 켜기</button>
+                        <button type="button" id="btnWizardOpenQrCam" class="btn-action" onclick="window.openQrModal && window.openQrModal(1)">📱 스마트폰 QR 연결</button>
+                        <button type="button" id="btnWizardOpenVdoNinja" class="btn-action" onclick="window.openVdoNinjaModal && window.openVdoNinjaModal()">🥷 VDO.Ninja 연결</button>
+                        <button type="button" id="btnWizardRefreshCamera" class="btn-action btn-primary" onclick="window.StudioAssist && window.StudioAssist.evaluatePreflightChecks({ showToast: true })">🔄 연결 다시 확인</button>
+                    </div>
+                </section>
+
+                <!-- Step 2: 마이크 -->
+                <section id="wizardStepPanel_2" class="wizard-step-panel" data-step-key="mic">
+                    <div id="wizardStepStatus_mic" class="wizard-status-box is-fail">마이크 입력 상태를 확인하고 있습니다...</div>
+                    <div class="wizard-vu-row">
+                        <span class="wizard-meta-label">실시간 음량 미터</span>
+                        <div class="yt-vu-meter-wrap wizard-vu-track" id="wizardMicVuTrack"></div>
+                        <strong id="wizardMicDbText" class="ax-num wizard-db-readout">-60.0 dB (0%)</strong>
+                    </div>
+                    <p class="wizard-helper-text">-55.0 dB 이상 음성이 감지되면 자동으로 통과됩니다.</p>
+                    <div class="wizard-actions-grid">
+                        <button type="button" id="btnWizardTogglePcMic" class="btn-action" onclick="Promise.resolve(window.toggleStudioPcMic && window.toggleStudioPcMic()).finally(() => window.StudioAssist && window.StudioAssist.evaluatePreflightChecks())">🎙️ PC 마이크 켜기</button>
+                        <button type="button" id="btnWizardRefreshMic" class="btn-action btn-primary" onclick="window.StudioAssist && window.StudioAssist.evaluatePreflightChecks({ showToast: true })">🔄 음량 다시 확인</button>
+                    </div>
+                </section>
+
+                <!-- Step 3: 핀 상품 -->
+                <section id="wizardStepPanel_3" class="wizard-step-panel" data-step-key="pinned_product">
+                    <div id="wizardStepStatus_pinned_product" class="wizard-status-box is-fail">고정된 판매 상품을 확인하고 있습니다...</div>
+                    <div class="wizard-meta-row">
+                        <span class="wizard-meta-label">현재 고정 상품</span>
+                        <strong id="wizardPinnedProductText" class="wizard-meta-value">고정된 상품 없음</strong>
+                    </div>
+                    <div class="form-row">
+                        <label class="form-label" for="wizardProductSelect">판매할 상품 선택</label>
+                        <select id="wizardProductSelect" class="form-control"></select>
+                    </div>
+                    <div class="wizard-actions-row">
+                        <button type="button" id="btnWizardPinProduct" class="btn-action btn-primary" onclick="window.StudioAssist && window.StudioAssist.pinWizardProduct()">📌 선택한 상품 고정하기</button>
+                    </div>
+                </section>
+
+                <!-- Step 4: 입금 계좌 -->
+                <section id="wizardStepPanel_4" class="wizard-step-panel" data-step-key="payment_account">
+                    <div id="wizardStepStatus_payment_account" class="wizard-status-box is-fail">입금 계좌 설정 상태를 확인하고 있습니다...</div>
+                    <div id="wizardPaymentConfiguredNote" class="wizard-configured-note" style="display:none;">✅ 입금 계좌가 이미 등록되어 있습니다. 변경이 필요하면 아래에서 수정 후 저장하세요.</div>
+                    <form id="wizardPaymentForm" class="wizard-payment-form">
+                        <div class="btn-grid-2">
+                            <div class="form-row">
+                                <label class="form-label" for="wizardBankNameInput">은행명 *</label>
+                                <input type="text" id="wizardBankNameInput" class="form-control" maxlength="40" placeholder="예: 국민은행" required>
+                            </div>
+                            <div class="form-row">
+                                <label class="form-label" for="wizardAccountHolderInput">예금주 *</label>
+                                <input type="text" id="wizardAccountHolderInput" class="form-control" maxlength="40" placeholder="예: 홍길동" required>
+                            </div>
+                        </div>
+                        <div class="form-row">
+                            <label class="form-label" for="wizardAccountNumberInput">계좌번호 *</label>
+                            <input type="text" id="wizardAccountNumberInput" class="form-control" maxlength="60" placeholder="예: 123456-01-123456" required>
+                        </div>
+                        <div class="form-row">
+                            <label class="form-label" for="wizardGuideTextInput">추가 입금 안내 문구 (선택)</label>
+                            <input type="text" id="wizardGuideTextInput" class="form-control" maxlength="160" placeholder="예: 입금 후 성함을 채팅으로 남겨주세요.">
+                        </div>
+                        <div class="wizard-actions-row">
+                            <button type="submit" id="btnWizardSavePayment" class="btn-action btn-primary">💾 계좌 저장 후 확인</button>
+                        </div>
+                    </form>
+                </section>
+
+                <!-- Step 5: 10초 리허설 -->
+                <section id="wizardStepPanel_5" class="wizard-step-panel" data-step-key="rehearsal">
+                    <div id="wizardStepStatus_rehearsal" class="wizard-status-box is-info">방송 전 최대 10초 동안 화면과 목소리를 녹화해 확인할 수 있습니다. (선택 사항 · 건너뛰고 바로 방송 시작 가능)</div>
+                    <div class="wizard-rehearsal-top">
+                        <span class="wizard-meta-label">녹화 진행 상태</span>
+                        <strong id="rehearsalCountdownText" class="ax-num wizard-rehearsal-countdown">00:00 / 00:10</strong>
+                    </div>
+                    <div class="rehearsal-video-stage">
+                        <video id="rehearsalPlaybackVideo" controls playsinline style="width:100%; max-height:300px; border-radius:10px; background:#020617;"></video>
+                    </div>
+                    <div class="wizard-rehearsal-controls">
+                        <button type="button" id="btnStartRehearsal" class="btn-action btn-primary" onclick="window.StudioClipRecorder && window.StudioClipRecorder.startRehearsalRecording()">🔴 10초 녹화 시작</button>
+                        <button type="button" id="btnStopRehearsal" class="btn-action btn-danger" disabled onclick="window.StudioClipRecorder && window.StudioClipRecorder.stopRehearsalRecording()">⏹️ 녹화 중지</button>
+                        <button type="button" id="btnDownloadRehearsal" class="btn-action btn-charcoal" disabled onclick="window.StudioClipRecorder && window.StudioClipRecorder.downloadRehearsalRecording()">💾 리허설 저장</button>
+                    </div>
+                    <div id="wizardRehearsalStatusText" class="wizard-helper-text">리허설을 생략하고 바로 방송을 시작할 수도 있습니다.</div>
+                </section>
+            </div>
+
+            <div id="prepWizardFooter" class="prep-wizard-footer">
+                <button type="button" id="btnWizardPrev" class="btn-action" disabled onclick="window.StudioAssist && window.StudioAssist.prevWizardStep()">◀ 이전</button>
+                <div class="prep-wizard-footer-right">
+                    <button type="button" id="btnWizardNext" class="btn-action btn-primary" disabled onclick="window.StudioAssist && window.StudioAssist.nextWizardStep()">다음 ▶</button>
+                    <button type="button" id="btnWizardStartBroadcast" class="btn-action btn-primary" style="display:none;" disabled onclick="window.StudioAssist && window.StudioAssist.completeWizardAndStartBroadcast()">🔴 바로 방송 시작</button>
                 </div>
-                <div class="form-row">
-                    <label class="form-label" for="pfAccountNumberInput">계좌번호 *</label>
-                    <input type="text" id="pfAccountNumberInput" class="form-control" maxlength="60" placeholder="예: 123456-01-123456" required>
-                </div>
-                <div class="form-row">
-                    <label class="form-label" for="pfAccountHolderInput">예금주 *</label>
-                    <input type="text" id="pfAccountHolderInput" class="form-control" maxlength="40" placeholder="예: 홍길동" required>
-                </div>
-                <div class="form-row">
-                    <label class="form-label" for="pfGuideTextInput">추가 입금 안내 문구 (선택)</label>
-                    <input type="text" id="pfGuideTextInput" class="form-control" maxlength="160" placeholder="예: 입금 후 성함을 채팅으로 남겨주세요.">
-                </div>
-                <div style="display:flex; gap:8px; justify-content:flex-end;">
-                    <button type="button" class="btn-action" onclick="window.StudioAssist && window.StudioAssist.closePreflightPaymentModal()">취소</button>
-                    <button type="submit" id="btnSavePreflightPayment" class="btn-action btn-primary">💾 계좌 저장 후 재점검</button>
-                </div>
-            </form>
+            </div>
         </div>
     </div>
 
@@ -2525,28 +2553,6 @@
             </form>
             <div id="audioLibraryList" class="audio-library-list">
                 <div style="text-align:center; color:#64748b; padding:18px;">등록된 음원 목록을 불러오는 중입니다...</div>
-            </div>
-        </div>
-    </div>
-
-    <!-- 12. 🎬 10초 리허설 테스트 녹화 모달 (#rehearsalModal) -->
-    <div id="rehearsalModal" class="unified-modal-backdrop" onclick="if(event.target===this) window.StudioClipRecorder && window.StudioClipRecorder.closeRehearsalModal()">
-        <div class="unified-modal-card" style="width:100%; max-width:520px; padding:20px; gap:12px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
-                <strong style="font-size:1.02rem;">🎬 방송 전 10초 리허설 테스트 녹화</strong>
-                <button type="button" class="btn-header" onclick="window.StudioClipRecorder && window.StudioClipRecorder.closeRehearsalModal()">✕ 닫기</button>
-            </div>
-            <div style="display:flex; align-items:center; justify-content:space-between; background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:8px 12px;">
-                <span style="font-size:0.8rem; font-weight:700; color:#475569;">녹화 진행 상태</span>
-                <strong id="rehearsalCountdownText" class="ax-num" style="font-size:0.96rem; color:#4f46e5;">00:00 / 00:10</strong>
-            </div>
-            <div class="rehearsal-video-stage">
-                <video id="rehearsalPlaybackVideo" controls playsinline style="width:100%; max-height:360px; border-radius:10px; background:#020617;"></video>
-            </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button type="button" id="btnStartRehearsal" class="btn-action btn-primary" style="flex:1;" onclick="window.StudioClipRecorder && window.StudioClipRecorder.startRehearsalRecording()">🔴 10초 녹화 시작</button>
-                <button type="button" id="btnStopRehearsal" class="btn-action btn-danger" style="flex:1;" disabled onclick="window.StudioClipRecorder && window.StudioClipRecorder.stopRehearsalRecording()">⏹️ 녹화 중지</button>
-                <button type="button" id="btnDownloadRehearsal" class="btn-action btn-charcoal" style="flex:1;" disabled onclick="window.StudioClipRecorder && window.StudioClipRecorder.downloadRehearsalRecording()">💾 리허설 저장</button>
             </div>
         </div>
     </div>
@@ -2609,7 +2615,7 @@
     <script src="/static/js/unified_studio_obs.js"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
-    <script src="/static/js/studio_clip_recorder.js"></script>
-    <script src="/static/js/studio_assist.js"></script>
+    <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>
+    <script src="/static/js/studio_assist.js?v=20261222a"></script>
 </body>
 </html>

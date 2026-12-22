@@ -209,6 +209,15 @@
         drawLoopTimer = setInterval(drawClipVerticalFrame, 33);
     }
 
+    function stopVerticalCanvasLoop() {
+        if (ringBufferActive) return false;
+        if (drawLoopTimer) {
+            clearInterval(drawLoopTimer);
+            drawLoopTimer = null;
+        }
+        return true;
+    }
+
     // ------------------------------------------------------------------
     // 2. 캡처 스트림 & MediaRecorder 유틸리티
     // ------------------------------------------------------------------
@@ -294,7 +303,7 @@
     }
 
     // ------------------------------------------------------------------
-    // 3. 방송 전 10초 리허설 테스트 녹화
+    // 3. 방송 전 10초 리허설 테스트 녹화 (마법사 5단계 임베디드 엔진)
     // ------------------------------------------------------------------
     let rehearsalRecorder = null;
     let rehearsalStream = null;
@@ -302,10 +311,49 @@
     let rehearsalBlob = null;
     let rehearsalBlobUrl = '';
     let rehearsalStartTs = 0;
+    let rehearsalLastElapsedMs = 0;
     let rehearsalTickTimer = null;
     let rehearsalAutoStopTimer = null;
     let rehearsalMime = 'video/webm';
     let rehearsalActive = false;
+    let rehearsalStarting = false;
+    let rehearsalSessionToken = 0;
+    let activeRehearsalToken = 0;
+    const cancelledRehearsalTokens = new Set();
+
+    function markTokenCancelled(token) {
+        if (!token) return;
+        if (cancelledRehearsalTokens.size >= 32) {
+            const first = cancelledRehearsalTokens.values().next().value;
+            if (first !== undefined) cancelledRehearsalTokens.delete(first);
+        }
+        cancelledRehearsalTokens.add(token);
+    }
+
+    function isRehearsalRecording() {
+        const tokenAlive = activeRehearsalToken !== 0 && !cancelledRehearsalTokens.has(activeRehearsalToken);
+        if (!tokenAlive) return false;
+        return Boolean(
+            rehearsalStarting
+            || rehearsalActive
+            || (rehearsalRecorder && rehearsalRecorder.state === 'recording')
+        );
+    }
+
+    function hasRehearsalRecording() {
+        return Boolean(rehearsalBlob && rehearsalBlobUrl);
+    }
+
+    function notifyRehearsalState(recording, hasResult) {
+        if (global.StudioAssist && typeof global.StudioAssist.onRehearsalStateChange === 'function') {
+            try {
+                global.StudioAssist.onRehearsalStateChange({
+                    recording: Boolean(recording),
+                    hasResult: Boolean(hasResult)
+                });
+            } catch (e) {}
+        }
+    }
 
     function updateRehearsalCountdownUI(elapsedMs) {
         const el = document.getElementById('rehearsalCountdownText');
@@ -330,23 +378,22 @@
         }
     }
 
-    function openRehearsalModal() {
+    function prepareRehearsalStepUI() {
         hasUserGesture = true;
-        const modal = document.getElementById('rehearsalModal');
-        if (modal) modal.style.display = 'flex';
         startVerticalCanvasLoop();
-        if (!rehearsalRecorder) {
-            updateRehearsalCountdownUI(0);
-            setRehearsalButtonsState(false, !!rehearsalBlobUrl);
+        const recording = isRehearsalRecording();
+        const hasResult = hasRehearsalRecording();
+        if (!recording) {
+            updateRehearsalCountdownUI(hasResult ? rehearsalLastElapsedMs : 0);
+            setRehearsalButtonsState(false, hasResult);
+            const playVid = document.getElementById('rehearsalPlaybackVideo');
+            if (playVid && !hasResult) {
+                playVid.pause();
+                playVid.removeAttribute('src');
+                try { playVid.load(); } catch (e) {}
+            }
         }
-    }
-
-    function closeRehearsalModal() {
-        if (rehearsalRecorder && rehearsalRecorder.state === 'recording') {
-            stopRehearsalRecording();
-        }
-        const modal = document.getElementById('rehearsalModal');
-        if (modal) modal.style.display = 'none';
+        notifyRehearsalState(recording, hasResult);
     }
 
     async function startRehearsalRecording() {
@@ -355,10 +402,13 @@
             toast('현재 브라우저에서 녹화 기능을 지원하지 않습니다.');
             return;
         }
-        openRehearsalModal();
-        if (rehearsalRecorder && rehearsalRecorder.state === 'recording') {
+        if (isRehearsalRecording()) {
             return;
         }
+
+        const myToken = ++rehearsalSessionToken;
+        activeRehearsalToken = myToken;
+        rehearsalStarting = true;
 
         const hadActiveSlots = Boolean(
             (slots.A.recorder && slots.A.recorder.state === 'recording')
@@ -370,6 +420,23 @@
                 await new Promise((r) => setTimeout(r, 160));
             }
         }
+
+        if (myToken !== activeRehearsalToken || cancelledRehearsalTokens.has(myToken)) {
+            cancelledRehearsalTokens.delete(myToken);
+            if (activeRehearsalToken === 0) {
+                rehearsalStarting = false;
+                rehearsalActive = false;
+                stopVerticalCanvasLoop();
+                setRehearsalButtonsState(false, hasRehearsalRecording());
+                notifyRehearsalState(false, hasRehearsalRecording());
+            }
+            return;
+        }
+
+        rehearsalStarting = false;
+
+        // 방송 시작 전에도 30fps 캔버스 합성 루프가 반드시 동작해야 정지 프레임 1장만 녹화되지 않음
+        startVerticalCanvasLoop();
         rehearsalActive = true;
 
         if (rehearsalBlobUrl) {
@@ -378,28 +445,74 @@
         }
         rehearsalBlob = null;
         rehearsalChunks = [];
+        rehearsalLastElapsedMs = 0;
 
         const vid = document.getElementById('rehearsalPlaybackVideo');
         if (vid) {
             vid.pause();
             vid.removeAttribute('src');
-            vid.load();
+            try { vid.load(); } catch (e) {}
         }
 
-        try {
-            rehearsalStream = buildCombinedCaptureStream();
-            const created = createConfiguredRecorder(rehearsalStream);
-            rehearsalRecorder = created.recorder;
-            rehearsalMime = created.mimeType;
+        let localStream = null;
+        let localRecorder = null;
+        const localChunks = [];
+        let localMime = 'video/webm';
 
-            rehearsalRecorder.ondataavailable = (ev) => {
-                if (ev && ev.data && ev.data.size > 0) {
-                    rehearsalChunks.push(ev.data);
+        try {
+            localStream = buildCombinedCaptureStream();
+            const created = createConfiguredRecorder(localStream);
+            localRecorder = created.recorder;
+            localMime = created.mimeType;
+
+            rehearsalStream = localStream;
+            rehearsalRecorder = localRecorder;
+            rehearsalChunks = localChunks;
+            rehearsalMime = localMime;
+
+            localRecorder.ondataavailable = (ev) => {
+                if (ev && ev.data && ev.data.size > 0 && myToken === activeRehearsalToken && !cancelledRehearsalTokens.has(myToken)) {
+                    localChunks.push(ev.data);
                 }
             };
 
-            rehearsalRecorder.onstop = () => {
+            localRecorder.onstop = () => {
+                if (localStream) {
+                    localStream.getVideoTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
+                }
+
+                const wasCancelled = cancelledRehearsalTokens.has(myToken);
+                cancelledRehearsalTokens.delete(myToken);
+                const isCurrentRun = (myToken === activeRehearsalToken) && !wasCancelled;
+
+                if (!isCurrentRun) {
+                    // 다른 새 녹화(rec2)가 이미 시작되었으면 현재 전역 상태/타이머/스트림을 건드리지 않음
+                    if (activeRehearsalToken === 0) {
+                        rehearsalActive = false;
+                        rehearsalStarting = false;
+                        if (rehearsalTickTimer) {
+                            clearInterval(rehearsalTickTimer);
+                            rehearsalTickTimer = null;
+                        }
+                        if (rehearsalAutoStopTimer) {
+                            clearTimeout(rehearsalAutoStopTimer);
+                            rehearsalAutoStopTimer = null;
+                        }
+                        rehearsalStream = null;
+                        rehearsalRecorder = null;
+                        rehearsalChunks = [];
+                        rehearsalLastElapsedMs = 0;
+                        updateRehearsalCountdownUI(0);
+                        setRehearsalButtonsState(false, hasRehearsalRecording());
+                        stopVerticalCanvasLoop();
+                        notifyRehearsalState(false, hasRehearsalRecording());
+                    }
+                    return;
+                }
+
                 rehearsalActive = false;
+                rehearsalStarting = false;
+                activeRehearsalToken = 0;
                 if (rehearsalTickTimer) {
                     clearInterval(rehearsalTickTimer);
                     rehearsalTickTimer = null;
@@ -408,15 +521,14 @@
                     clearTimeout(rehearsalAutoStopTimer);
                     rehearsalAutoStopTimer = null;
                 }
+                rehearsalStream = null;
+                rehearsalRecorder = null;
+
                 const elapsed = Date.now() - rehearsalStartTs;
-                updateRehearsalCountdownUI(Math.min(REHEARSAL_DURATION_MS, Math.max(elapsed, 1000)));
+                rehearsalLastElapsedMs = Math.min(REHEARSAL_DURATION_MS, Math.max(elapsed, 1000));
+                updateRehearsalCountdownUI(rehearsalLastElapsedMs);
 
-                if (rehearsalStream) {
-                    rehearsalStream.getVideoTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
-                    rehearsalStream = null;
-                }
-
-                rehearsalBlob = new Blob(rehearsalChunks, { type: rehearsalMime || 'video/webm' });
+                rehearsalBlob = new Blob(localChunks, { type: localMime || 'video/webm' });
                 rehearsalBlobUrl = URL.createObjectURL(rehearsalBlob);
                 const playVid = document.getElementById('rehearsalPlaybackVideo');
                 if (playVid) {
@@ -424,36 +536,46 @@
                     playVid.controls = true;
                     playVid.playsInline = true;
                 }
-                rehearsalRecorder = null;
                 setRehearsalButtonsState(false, true);
+                notifyRehearsalState(false, true);
                 toast('✅ 10초 리허설 녹화가 완료되었습니다. 아래에서 화면과 목소리를 확인하세요.');
             };
 
             rehearsalStartTs = Date.now();
             updateRehearsalCountdownUI(0);
             setRehearsalButtonsState(true, false);
-            rehearsalRecorder.start(250);
+            notifyRehearsalState(true, false);
+            localRecorder.start(250);
 
             rehearsalTickTimer = setInterval(() => {
+                if (myToken !== activeRehearsalToken) return;
                 updateRehearsalCountdownUI(Date.now() - rehearsalStartTs);
             }, 200);
 
             rehearsalAutoStopTimer = setTimeout(() => {
+                if (myToken !== activeRehearsalToken) return;
                 stopRehearsalRecording();
             }, REHEARSAL_DURATION_MS);
         } catch (err) {
-            rehearsalActive = false;
-            if (rehearsalStream) {
-                rehearsalStream.getVideoTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
-                rehearsalStream = null;
+            if (localStream) {
+                localStream.getVideoTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
             }
-            rehearsalRecorder = null;
-            setRehearsalButtonsState(false, false);
+            if (myToken === activeRehearsalToken) {
+                rehearsalActive = false;
+                rehearsalStarting = false;
+                activeRehearsalToken = 0;
+                rehearsalStream = null;
+                rehearsalRecorder = null;
+                setRehearsalButtonsState(false, hasRehearsalRecording());
+                stopVerticalCanvasLoop();
+                notifyRehearsalState(false, hasRehearsalRecording());
+            }
             toast('리허설 녹화를 시작할 수 없습니다: ' + (err && err.message ? err.message : '오류'));
         }
     }
 
-    function stopRehearsalRecording() {
+    function stopRehearsalRecording(options = {}) {
+        const isCancel = Boolean(options && (options.cancel || options.silent));
         if (rehearsalTickTimer) {
             clearInterval(rehearsalTickTimer);
             rehearsalTickTimer = null;
@@ -462,6 +584,38 @@
             clearTimeout(rehearsalAutoStopTimer);
             rehearsalAutoStopTimer = null;
         }
+
+        if (isCancel) {
+            const tokenToCancel = activeRehearsalToken;
+            markTokenCancelled(tokenToCancel);
+            activeRehearsalToken = 0;
+            rehearsalStarting = false;
+            rehearsalActive = false;
+
+            const recToStop = rehearsalRecorder;
+            const streamToStop = rehearsalStream;
+            rehearsalRecorder = null;
+            rehearsalStream = null;
+            rehearsalChunks = [];
+
+            if (recToStop && recToStop.state === 'recording') {
+                try {
+                    recToStop.stop();
+                } catch (e) {}
+            } else if (streamToStop) {
+                streamToStop.getVideoTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
+            }
+
+            if (!hasRehearsalRecording()) {
+                rehearsalLastElapsedMs = 0;
+                updateRehearsalCountdownUI(0);
+            }
+            setRehearsalButtonsState(false, hasRehearsalRecording());
+            stopVerticalCanvasLoop();
+            notifyRehearsalState(false, hasRehearsalRecording());
+            return;
+        }
+
         if (rehearsalRecorder && rehearsalRecorder.state === 'recording') {
             try {
                 rehearsalRecorder.stop();
@@ -901,12 +1055,15 @@
 
     const StudioClipRecorder = {
         startVerticalCanvasLoop,
-        openRehearsalModal,
-        closeRehearsalModal,
+        stopVerticalCanvasLoop,
+        prepareRehearsalStepUI,
         startRehearsalRecording,
         stopRehearsalRecording,
         downloadRehearsalRecording,
+        isRehearsalRecording,
+        hasRehearsalRecording,
         startRollingClipRingBuffer,
+        stopRollingClipRingBuffer,
         saveHighlightClip,
         openClipArchiveModal,
         closeClipArchiveModal,
@@ -917,8 +1074,8 @@
 
     global.StudioClipRecorder = StudioClipRecorder;
     Object.assign(global, {
-        openRehearsalModal,
-        closeRehearsalModal,
+        startVerticalCanvasLoop,
+        stopVerticalCanvasLoop,
         startRehearsalRecording,
         stopRehearsalRecording,
         downloadRehearsalRecording,

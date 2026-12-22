@@ -458,3 +458,397 @@ def test_r1_second_payment_account_update_refreshes_auto_template_but_preserves_
     assert r3.get_json()["payment_account"]["bank_name"] == "하나은행"
     t3 = client.get("/acct2-shop/obs/api/payment-template").get_json()["template"]
     assert t3 == custom_tmpl
+
+
+# ---------------------------------------------------------------------
+# 8. R4/R1 JS: 리허설 비동기 취소·재시작 레이스 및 5개 진입점·스텝 정규화 회귀 검증
+# ---------------------------------------------------------------------
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js runtime required for JS wizard/rehearsal VM check")
+def test_r4_js_rehearsal_async_cancel_and_restart_races():
+    clip_js_path = os.path.join(ROOT_DIR, "static", "js", "studio_clip_recorder.js")
+    assist_js_path = os.path.join(ROOT_DIR, "static", "js", "studio_assist.js")
+    js_probe = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const clipJs = fs.readFileSync(process.env.CLIP_JS_PATH, 'utf8');
+const assistJs = fs.readFileSync(process.env.ASSIST_JS_PATH, 'utf8');
+
+function makeElement(id = '', tag = 'div') {
+    return {
+        id,
+        tagName: tag.toUpperCase(),
+        style: {},
+        dataset: {},
+        children: [],
+        value: '',
+        innerText: '',
+        textContent: '',
+        disabled: false,
+        hidden: false,
+        options: [],
+        selectedIndex: -1,
+        listeners: {},
+        attrs: {},
+        classList: {
+            _set: new Set(),
+            add(...c) { c.forEach((x) => this._set.add(x)); },
+            remove(...c) { c.forEach((x) => this._set.delete(x)); },
+            contains(c) { return this._set.has(c); },
+            toggle(c, f) {
+                if (f === undefined) {
+                    if (this._set.has(c)) { this._set.delete(c); return false; }
+                    this._set.add(c); return true;
+                }
+                if (f) { this._set.add(c); return true; }
+                this._set.delete(c); return false;
+            }
+        },
+        appendChild(ch) { this.children.push(ch); return ch; },
+        addEventListener(evt, fn) { (this.listeners[evt] = this.listeners[evt] || []).push(fn); },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return this.attrs[k] ?? null; },
+        removeAttribute(k) { delete this.attrs[k]; },
+        pause() {}, load() {}, remove() {}, click() {}, focus() {},
+        getContext() {
+            return {
+                createLinearGradient() { return { addColorStop() {} }; },
+                fillRect() {}, strokeRect() {}, beginPath() {}, roundRect() {}, rect() {},
+                fill() {}, fillText() {}, drawImage() {}
+            };
+        },
+        captureStream() {
+            const track = { readyState: 'live', stopped: false, stop() { this.stopped = true; this.readyState = 'ended'; } };
+            return { _track: track, getVideoTracks() { return [track]; }, getAudioTracks() { return []; } };
+        }
+    };
+}
+
+function createHarness() {
+    const dom = new Map();
+    const getEl = (id) => {
+        if (!dom.has(id)) dom.set(id, makeElement(id, id.includes('Video') ? 'video' : (id.includes('Canvas') ? 'canvas' : 'div')));
+        return dom.get(id);
+    };
+    [
+        'clipVerticalCanvas', 'rehearsalPlaybackVideo', 'rehearsalCountdownText',
+        'btnStartRehearsal', 'btnStopRehearsal', 'btnDownloadRehearsal',
+        'clipBufferStatusBadge', 'clipWindowSecSelect',
+        'broadcastPrepWizardModal', 'prepWizardSummaryBadge', 'wizardStepBadge_ready',
+        'wizardStepTab_1', 'wizardStepTab_2', 'wizardStepTab_3', 'wizardStepTab_4', 'wizardStepTab_5',
+        'wizardStepPanel_1', 'wizardStepPanel_2', 'wizardStepPanel_3', 'wizardStepPanel_4', 'wizardStepPanel_5',
+        'btnWizardPrev', 'btnWizardNext', 'btnWizardStartBroadcast',
+        'wizardStepStatus_camera', 'wizardStepStatus_mic', 'wizardStepStatus_pinned_product', 'wizardStepStatus_payment_account',
+        'wizardCameraSourceText', 'wizardMicVuTrack', 'wizardMicDbText', 'wizardPinnedProductText',
+        'wizardRehearsalStatusText', 'wizardProductSelect', 'productSelect'
+    ].forEach(getEl);
+
+    const toasts = [];
+    const createdRecorders = [];
+    const activeIntervals = new Set();
+    const activeTimeouts = new Set();
+
+    class FakeMediaRecorder {
+        constructor(stream, opts) {
+            this.stream = stream;
+            this.opts = opts;
+            this.state = 'inactive';
+            this.ondataavailable = null;
+            this.onstop = null;
+            createdRecorders.push(this);
+        }
+        static isTypeSupported() { return true; }
+        start() { this.state = 'recording'; }
+        stop() {
+            this.state = 'inactive';
+            setTimeout(() => {
+                if (this.ondataavailable) this.ondataavailable({ data: { size: 128 } });
+                if (this.onstop) this.onstop();
+            }, 25);
+        }
+    }
+
+    const docListeners = {};
+    const sandbox = {
+        console, Date, Math, Number, String, Boolean, Array, Object, Map, Set, Promise, Error, URLSearchParams,
+        Blob: class FakeBlob { constructor(parts, opts) { this.parts = parts; this.type = opts?.type; this.size = 128; } },
+        URL: { _n: 0, createObjectURL() { return `blob:fake-${++this._n}`; }, revokeObjectURL() {} },
+        MediaStream: class FakeMediaStream {
+            constructor(tracks) { this._tracks = tracks; }
+            getVideoTracks() { return this._tracks; }
+            getAudioTracks() { return []; }
+        },
+        MediaRecorder: FakeMediaRecorder,
+        BroadcastChannel: class FakeBC { postMessage() {} addEventListener() {} },
+        showToast(msg) { toasts.push(msg); },
+        setTimeout(fn, ms) {
+            const id = globalThis.setTimeout(() => { activeTimeouts.delete(id); fn(); }, ms);
+            activeTimeouts.add(id);
+            return id;
+        },
+        clearTimeout(id) { activeTimeouts.delete(id); globalThis.clearTimeout(id); },
+        setInterval(fn, ms) {
+            const id = globalThis.setInterval(fn, ms);
+            activeIntervals.add(id);
+            return id;
+        },
+        clearInterval(id) { activeIntervals.delete(id); globalThis.clearInterval(id); },
+        fetch: async () => ({
+            ok: true,
+            json: async () => ({
+                status: 'ok', all_ready: true, ready_count: 4, total_count: 4,
+                checks: [
+                    { id: 'camera', ok: true },
+                    { id: 'mic', ok: true },
+                    { id: 'pinned_product', ok: true },
+                    { id: 'payment_account', ok: true }
+                ]
+            })
+        }),
+        document: {
+            body: makeElement('body', 'body'),
+            createElement: (t) => makeElement('', t),
+            getElementById: (id) => dom.get(id) || null,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            addEventListener(evt, fn) { (docListeners[evt] = docListeners[evt] || []).push(fn); }
+        }
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(clipJs, sandbox);
+    vm.runInNewContext(assistJs, sandbox);
+    (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
+    return {
+        sandbox, toasts, createdRecorders, getEl,
+        cleanup() {
+            for (const id of activeIntervals) globalThis.clearInterval(id);
+            for (const id of activeTimeouts) globalThis.clearTimeout(id);
+        }
+    };
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Case A: Cancel during 160ms ring-buffer-stop await must NOT start recording after closePrepWizard()
+{
+    const h = createHarness();
+    try {
+        h.sandbox.StudioClipRecorder.startRollingClipRingBuffer();
+        await wait(25);
+        const startPromise = h.sandbox.StudioClipRecorder.startRehearsalRecording();
+        await wait(20);
+        h.sandbox.StudioAssist.closePrepWizard();
+        await startPromise;
+        await wait(50);
+        assert.equal(h.sandbox.StudioClipRecorder.isRehearsalRecording(), false, 'must not start recording after closePrepWizard during 160ms wait');
+        assert.equal(h.createdRecorders.some((r) => r.state === 'recording'), false, 'no recorder should remain recording after close');
+    } finally {
+        h.cleanup();
+    }
+}
+
+// Case B: Normal stopRehearsalRecording() followed immediately by closePrepWizard() before onstop fires
+{
+    const h = createHarness();
+    try {
+        await h.sandbox.StudioClipRecorder.startRehearsalRecording();
+        await wait(10);
+        h.sandbox.StudioClipRecorder.stopRehearsalRecording();
+        h.sandbox.StudioAssist.closePrepWizard();
+        await wait(60);
+        const vid = h.getEl('rehearsalPlaybackVideo');
+        assert.equal(vid.src || '', '', 'cancelled close before onstop must not mutate #rehearsalPlaybackVideo.src');
+        assert.equal(h.sandbox.StudioClipRecorder.hasRehearsalRecording(), false, 'hasRehearsalRecording must remain false');
+        assert.equal(h.toasts.some((t) => t.includes('리허설 녹화가 완료')), false, 'must not emit completion toast after closePrepWizard');
+    } finally {
+        h.cleanup();
+    }
+}
+
+// Case C: Cancel rec1 then immediately start rec2 before rec1.onstop fires must not clobber rec2
+{
+    const h = createHarness();
+    try {
+        await h.sandbox.StudioClipRecorder.startRehearsalRecording();
+        const rec1 = h.createdRecorders[0];
+        h.sandbox.StudioClipRecorder.stopRehearsalRecording({ cancel: true });
+        await h.sandbox.StudioClipRecorder.startRehearsalRecording();
+        const rec2 = h.createdRecorders[1];
+        await wait(60);
+        assert.equal(h.sandbox.StudioClipRecorder.isRehearsalRecording(), true, 'rec2 must stay recording when stale rec1.onstop fires');
+        assert.equal(rec1.stream.getVideoTracks()[0].stopped, true, 'rec1 capture stream track must be stopped');
+        assert.equal(rec2.stream.getVideoTracks()[0].stopped, false, 'rec2 capture stream track must not be stopped by rec1.onstop');
+        assert.equal(h.toasts.some((t) => t.includes('리허설 녹화가 완료')), false, 'stale rec1.onstop must not fire completion toast');
+    } finally {
+        h.cleanup();
+    }
+}
+console.log('REHEARSAL_RACE_CHECKS_OK');
+"""
+    env = dict(os.environ, CLIP_JS_PATH=clip_js_path, ASSIST_JS_PATH=assist_js_path)
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", js_probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"Rehearsal race probe failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "REHEARSAL_RACE_CHECKS_OK" in proc.stdout
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js runtime required for JS wizard VM check")
+def test_r1_js_wizard_5_entrypoints_gating_and_step_normalization():
+    assist_js_path = os.path.join(ROOT_DIR, "static", "js", "studio_assist.js")
+    js_probe = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const assistJs = fs.readFileSync(process.env.ASSIST_JS_PATH, 'utf8');
+
+function makeEl(id) {
+    return {
+        id, style: {}, dataset: {}, children: [], value: '', innerText: '', textContent: '',
+        disabled: false, hidden: false, options: [], selectedIndex: -1, attrs: {},
+        classList: {
+            _s: new Set(),
+            add(...c) { c.forEach((x) => this._s.add(x)); },
+            remove(...c) { c.forEach((x) => this._s.delete(x)); },
+            contains(c) { return this._s.has(c); },
+            toggle(c, f) { if (f === undefined) { this._s.has(c) ? this._s.delete(c) : this._s.add(c); } else if (f) { this._s.add(c); } else { this._s.delete(c); } }
+        },
+        appendChild(ch) { this.children.push(ch); return ch; },
+        addEventListener() {}, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k] ?? null; },
+        focus() {}
+    };
+}
+
+const dom = new Map();
+[
+    'broadcastPrepWizardModal', 'prepWizardSummaryBadge', 'wizardStepBadge_ready',
+    'wizardStepTab_1', 'wizardStepTab_2', 'wizardStepTab_3', 'wizardStepTab_4', 'wizardStepTab_5',
+    'wizardStepPanel_1', 'wizardStepPanel_2', 'wizardStepPanel_3', 'wizardStepPanel_4', 'wizardStepPanel_5',
+    'btnWizardPrev', 'btnWizardNext', 'btnWizardStartBroadcast',
+    'wizardStepStatus_camera', 'wizardStepStatus_mic', 'wizardStepStatus_pinned_product', 'wizardStepStatus_payment_account',
+    'wizardCameraSourceText', 'wizardMicVuTrack', 'wizardMicDbText', 'wizardPinnedProductText',
+    'wizardRehearsalStatusText', 'wizardProductSelect', 'productSelect'
+].forEach((id) => dom.set(id, makeEl(id)));
+
+let currentPf = {
+    status: 'ok', all_ready: true, ready_count: 4, total_count: 4,
+    checks: [
+        { id: 'camera', ok: true },
+        { id: 'mic', ok: true },
+        { id: 'pinned_product', ok: true },
+        { id: 'payment_account', ok: true }
+    ]
+};
+const calledOrig = [];
+const activeIntervals = new Set();
+const docListeners = {};
+
+const sandbox = {
+    console, Date, Math, Number, String, Boolean, Array, Object, Map, Set, Promise, Error, URLSearchParams,
+    BroadcastChannel: class FakeBC { postMessage() {} addEventListener() {} },
+    showToast() {},
+    setInterval(fn, ms) { const id = globalThis.setInterval(fn, ms); activeIntervals.add(id); return id; },
+    clearInterval(id) { activeIntervals.delete(id); globalThis.clearInterval(id); },
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    fetch: async () => ({ ok: true, json: async () => currentPf }),
+    startSimulcastDirectRtmp() { calledOrig.push('simulcast'); return 'started'; },
+    startOneClickAutoSimulcast() { calledOrig.push('auto'); return 'started'; },
+    startYouTubeDirectRtmp() { calledOrig.push('yt'); return 'started'; },
+    startTikTokDirectRtmp() { calledOrig.push('tt'); return 'started'; },
+    startInstagramDirectRtmp() { calledOrig.push('ig'); return 'started'; },
+    document: {
+        createElement: (t) => makeEl(t),
+        getElementById: (id) => dom.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener(evt, fn) { (docListeners[evt] = docListeners[evt] || []).push(fn); }
+    }
+};
+sandbox.window = sandbox;
+
+try {
+    vm.runInNewContext(assistJs, sandbox);
+    (docListeners.DOMContentLoaded || []).forEach((fn) => fn());
+    await sandbox.StudioAssist.evaluatePreflightChecks();
+
+    // 1) Fractional step input must normalize to an integer 1..5 so a panel remains active
+    sandbox.StudioAssist.goToWizardStep(2.5);
+    const stFrac = sandbox.StudioAssist.getWizardState();
+    assert.equal(Number.isInteger(stFrac.currentStep), true, `currentStep must be integer, got ${stFrac.currentStep}`);
+    const activePanels = [1, 2, 3, 4, 5].filter((n) => dom.get(`wizardStepPanel_${n}`).classList.contains('is-active'));
+    assert.equal(activePanels.length, 1, 'exactly 1 wizard panel must stay active');
+
+    // 2) All 5 broadcast start entrypoints must gate when wizardSessionCompleted === false even if all 4 checks are ok
+    for (const fn of [
+        'startSimulcastDirectRtmp',
+        'startOneClickAutoSimulcast',
+        'startYouTubeDirectRtmp',
+        'startTikTokDirectRtmp',
+        'startInstagramDirectRtmp'
+    ]) {
+        const ret = await sandbox[fn]();
+        assert.equal(ret, null, `${fn} must return null when wizardSessionCompleted === false`);
+        assert.equal(sandbox.StudioAssist.getWizardState().open, true, `${fn} must open wizard`);
+        sandbox.StudioAssist.closePrepWizard();
+    }
+    assert.equal(calledOrig.length, 0, 'no original broadcast start function may run before wizard completion');
+
+    // 3) Complete wizard via Step 5 -> all 5 entrypoints execute when all_ready === true
+    await sandbox.StudioAssist.openPrepWizard({ initialStep: 5 });
+    const done = await sandbox.StudioAssist.completeWizardAndStartBroadcast();
+    assert.equal(done, 'started');
+    assert.equal(sandbox.StudioAssist.isWizardSessionCompleted(), true);
+    calledOrig.length = 0;
+    for (const fn of [
+        'startSimulcastDirectRtmp',
+        'startOneClickAutoSimulcast',
+        'startYouTubeDirectRtmp',
+        'startTikTokDirectRtmp',
+        'startInstagramDirectRtmp'
+    ]) {
+        const ret = await sandbox[fn]();
+        assert.equal(ret, 'started', `${fn} should run immediately after session completion`);
+    }
+    assert.deepEqual(calledOrig, ['simulcast', 'auto', 'yt', 'tt', 'ig']);
+
+    // 4) Mid-session degradation (Step 4 payment_account unmet) must re-block and jump to Step 4
+    currentPf = {
+        status: 'ok', all_ready: false, ready_count: 3, total_count: 4,
+        checks: [
+            { id: 'camera', ok: true },
+            { id: 'mic', ok: true },
+            { id: 'pinned_product', ok: true },
+            { id: 'payment_account', ok: false, cause: '미설정' }
+        ]
+    };
+    calledOrig.length = 0;
+    const blockedRet = await sandbox.startInstagramDirectRtmp();
+    assert.equal(blockedRet, null);
+    assert.equal(calledOrig.length, 0);
+    assert.equal(sandbox.StudioAssist.getWizardState().open, true);
+    assert.equal(sandbox.StudioAssist.getWizardState().currentStep, 4);
+    console.log('WIZARD_GATING_5_ENTRYPOINTS_OK');
+} finally {
+    for (const id of activeIntervals) globalThis.clearInterval(id);
+}
+"""
+    env = dict(os.environ, ASSIST_JS_PATH=assist_js_path)
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", js_probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"Wizard gating probe failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "WIZARD_GATING_5_ENTRYPOINTS_OK" in proc.stdout

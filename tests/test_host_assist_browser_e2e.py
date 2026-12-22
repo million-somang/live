@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """
-라이브 커머스 호스트 보조 기능(R1~R6) Playwright 실제 브라우저 E2E 테스트 (Milestone 5):
-- R1: /<slug>/obs/live-studio #preflightCheckCard 한국어 렌더링, 미충족 시 #preflightWarningModal 차단, #preflightPaymentModal 저장 반영
+라이브 커머스 호스트 보조 기능(R1~R6) Playwright 실제 브라우저 E2E 테스트 (5단계 방송 준비 마법사 포함):
+- R1: 레거시 pre-broadcast UI 완전 제거, #studioRehearsalClipCard(9:16 하이라이트 클립) 보존,
+      상단 '방송 준비 마법사'(#btnOpenPrepWizard) + 5단계 마법사(#broadcastPrepWizardModal)
+      단계별 엄격 게이팅(①~④ 미충족 시 다음/탭 이동/방송 시작 차단, 강제 우회 없음),
+      각 단계 인라인 조치(카메라/마이크/핀 상품/입금 계좌), 세션 완료 추적 & 재게이팅 검증
 - R2: 4종 장면 프리셋 버튼(대기/오프닝/상품 소개/마감 임박) 전환 및 /<slug>/obs/overlay?ov_token=... 반영 검증
-- R3: #sfxPadGrid 1클릭 재생, #chkAutoDucking / #bgmVolumeSlider 조작, AutoDuckingEngine 감쇠/복귀, #audioManagerModal 업로드·삭제
-- R4: #rehearsalModal 녹화/재생 및 9:16 하이라이트 클립 저장(브라우저 다운로드 + 서버 업로드 + #clipArchiveModal 목록/재다운로드)
+- R3: #sfxPadGrid 1클릭 재생, #chkAutoDucking / #bgmVolumeSlider 조작, AutoDuckingEngine 감쇠/복귀, #audioManagerModal 업로드·교체·삭제
+- R4: 마법사 Step 5 내장 10초 리허설 녹화/재생/다운로드 및 9:16 하이라이트 클립 저장(브라우저 다운로드 + 서버 업로드 + #clipArchiveModal)
 - R5: /<slug>/obs/host/mobile(390x844) #mobileHostChatTipBadge 1줄 팁 표시, #mobileHostCamHint 비중첩, 2/3:1/3 비율, #mobilePromptChatTipBox, 닫기
-- R6: 콘솔/페이지 오류 0건, 한국어 UI, /live-studio 신규 본문 카드 고정 max-height + overflow-y 내부 스크롤 금지 준수
+- R6: 콘솔/페이지 오류 0건, 한국어 UI, /live-studio 본문 카드 고정 max-height + overflow-y 내부 스크롤 금지, 1280px 헤더 비중첩·비잘림 준수
 """
 
 import logging
@@ -185,14 +188,48 @@ def _login_and_open_studio(page, env: dict):
         page.click('button[type="submit"]')
     page.goto(f"{base_url}/{slug}/obs/live-studio", wait_until="domcontentloaded")
     page.wait_for_selector("#unifiedWorkspace")
-    page.wait_for_selector("#preflightCheckCard")
+    page.wait_for_selector("#btnOpenPrepWizard")
+    page.wait_for_selector("#studioRehearsalClipCard")
+
+
+def _satisfy_step1_camera(page):
+    page.click("#btnWizardToggleWebcam")
+    page.wait_for_function(
+        """() => {
+            const tab = document.getElementById('wizardStepTab_1');
+            const next = document.getElementById('btnWizardNext');
+            return tab && tab.classList.contains('is-ok') && next && !next.disabled;
+        }""",
+        timeout=10000,
+    )
+
+
+def _satisfy_step2_mic(page):
+    page.click("#btnWizardTogglePcMic")
+    page.wait_for_function(
+        """() => {
+            const btn = document.getElementById('btnWizardTogglePcMic');
+            return btn && btn.classList.contains('active');
+        }""",
+        timeout=10000,
+    )
+    page.wait_for_timeout(400)
+    page.click("#btnWizardRefreshMic")
+    page.wait_for_function(
+        """() => {
+            const tab = document.getElementById('wizardStepTab_2');
+            const next = document.getElementById('btnWizardNext');
+            return tab && tab.classList.contains('is-ok') && next && !next.disabled;
+        }""",
+        timeout=10000,
+    )
 
 
 # =====================================================================
-# R1 + R6: Pre-flight Check 카드, 경고 모달 가드, 입금 계좌 설정 & 본문 스크롤 금지
+# R1 + R6: 레거시 UI 제거, 9:16 하이라이트 클립 카드, 본문 스크롤 금지 & 1280px 헤더
 # =====================================================================
 
-def test_r1_r6_preflight_guard_payment_modal_and_no_body_scroll(tenant_server):
+def test_r1_r6_removed_legacy_ui_clip_card_and_no_body_scroll(tenant_server):
     with sync_playwright() as p:
         browser = _launch_e2e_browser(p)
         context = browser.new_context(viewport={"width": 1440, "height": 900}, accept_downloads=True)
@@ -200,60 +237,97 @@ def test_r1_r6_preflight_guard_payment_modal_and_no_body_scroll(tenant_server):
         errs = _attach_error_collectors(page)
         try:
             _login_and_open_studio(page, tenant_server)
-            page.wait_for_function(
-                """() => {
-                    const cam = document.getElementById('pfItem_camera');
-                    const mic = document.getElementById('pfItem_mic');
-                    const pay = document.getElementById('pfItem_payment_account');
-                    return cam && cam.classList.contains('is-fail')
-                        && mic && mic.classList.contains('is-fail')
-                        && pay && pay.classList.contains('is-fail');
-                }"""
+
+            # 1) 상단 '방송 준비 마법사' 버튼 존재 확인
+            wizard_btn = page.locator("#unifiedHeader .header-actions #btnOpenPrepWizard")
+            assert wizard_btn.count() == 1
+            assert wizard_btn.is_visible()
+            assert "방송 준비 마법사" in wizard_btn.inner_text()
+
+            # 2) 제거된 레거시 Pre-flight / 리허설 모달 DOM & JS 전역 완전 부재 확인
+            legacy_ids = [
+                "preflightCheckCard",
+                "preflightWarningModal",
+                "preflightPaymentModal",
+                "btnOpenRehearsalModal",
+                "btnStartRehearsalCard",
+                "rehearsalModal",
+                "btnPreflightForceStart",
+                "pfOverallBadge",
+                "btnOpenPaymentAccountModal",
+                "btnRefreshPreflight",
+                "pfItem_camera",
+                "pfItem_mic",
+                "pfItem_pinned_product",
+                "pfItem_payment_account",
+                "preflightWarningList",
+                "btnPreflightResolveIssue",
+                "preflightPaymentForm",
+                "pfBankNameInput",
+                "pfAccountNumberInput",
+                "pfAccountHolderInput",
+                "pfGuideTextInput",
+                "btnSavePreflightPayment",
+            ]
+            present_legacy_ids = page.evaluate(
+                "(ids) => ids.filter((id) => document.getElementById(id) !== null)",
+                legacy_ids,
             )
+            assert present_legacy_ids == [], f"제거되어야 할 레거시 DOM ID 잔존: {present_legacy_ids}"
 
-            # 1) #preflightCheckCard 한국어 라벨 및 카메라/마이크/계좌 미충족 안내(플레이스홀더 오탐 없음) 검증
-            card_text = page.locator("#preflightCheckCard").inner_text()
-            for expected_ko in ("방송 전 1분 자동 점검", "카메라 수신 OK", "마이크 음량 감지 OK", "핀 상품 선택 OK", "결제/입금 계좌 설정 OK", "확인 필요"):
-                assert expected_ko in card_text, f"Pre-flight 한국어 문구 누락: {expected_ko}"
-            cam_detail = page.locator("#pfItem_camera [data-pf-role='message']").inner_text().strip()
-            mic_detail = page.locator("#pfItem_mic [data-pf-role='message']").inner_text().strip()
-            assert "카메라" in cam_detail and len(cam_detail) > 5
-            assert "마이크" in mic_detail and len(mic_detail) > 5
-
-            # 2) 미준비 상태에서 방송 시작 버튼 클릭 시 #preflightWarningModal 열림 + #btnPreflightForceStart 강제 시작 검증
-            page.evaluate("() => { window.StudioAssist.evaluatePreflightChecks(); }")
-            page.click("#btnStartSimulcastRtmp")
-            page.wait_for_selector("#preflightWarningModal", state="visible")
-            warn_text = page.locator("#preflightWarningModal").inner_text()
-            assert "카메라 수신 OK" in warn_text
-            assert "결제/입금 계좌 설정 OK" in warn_text
-            page.click("#btnPreflightForceStart")
-            page.wait_for_selector("#preflightWarningModal", state="hidden")
-            page.wait_for_function(
-                "() => (document.getElementById('toastMsg')?.innerText || '').includes('스트림 키')"
+            legacy_globals = [
+                "renderPreflightCard",
+                "navigateToPreflightFix",
+                "openPreflightPaymentModal",
+                "closePreflightPaymentModal",
+                "savePreflightPaymentAccount",
+                "openPreflightWarningModal",
+                "closePreflightWarningModal",
+                "goToFirstPreflightFix",
+                "forceStartBroadcastBypassPreflight",
+                "openRehearsalModal",
+                "closeRehearsalModal",
+            ]
+            present_legacy_globals = page.evaluate(
+                """(names) => {
+                    const found = [];
+                    for (const n of names) {
+                        if (typeof window[n] !== 'undefined') found.push('window.' + n);
+                        if (window.StudioAssist && typeof window.StudioAssist[n] !== 'undefined') {
+                            found.push('StudioAssist.' + n);
+                        }
+                        if (window.StudioClipRecorder && typeof window.StudioClipRecorder[n] !== 'undefined') {
+                            found.push('StudioClipRecorder.' + n);
+                        }
+                    }
+                    return found;
+                }""",
+                legacy_globals,
             )
+            assert present_legacy_globals == [], f"제거되어야 할 레거시 JS 전역 잔존: {present_legacy_globals}"
 
-            # 3) #preflightPaymentModal 통해 입금 계좌 저장 -> #pfItem_payment_account is-ok 전환
-            page.click("#btnOpenPaymentAccountModal")
-            page.wait_for_selector("#preflightPaymentModal", state="visible")
-            page.fill("#pfBankNameInput", "국민은행")
-            page.fill("#pfAccountNumberInput", "123456-01-789012")
-            page.fill("#pfAccountHolderInput", "홍길동")
-            with page.expect_response(
-                lambda r: r.url.endswith("/api/studio/preflight/payment-account") and r.request.method == "POST"
-            ) as acct_resp:
-                page.click("#btnSavePreflightPayment")
-            assert acct_resp.value.status == 200
-            page.wait_for_selector("#preflightPaymentModal", state="hidden")
-            page.wait_for_function(
-                "() => { const el = document.getElementById('pfItem_payment_account'); return el && el.classList.contains('is-ok'); }"
-            )
+            # 3) #studioRehearsalClipCard 는 순수 9:16 하이라이트 클립 카드로만 유지
+            clip_card = page.locator("#studioRehearsalClipCard")
+            assert clip_card.is_visible()
+            clip_card_text = clip_card.inner_text()
+            for expected_ko in ("9:16 하이라이트 클립", "저장 구간", "9:16 클립 저장", "클립 보관함"):
+                assert expected_ko in clip_card_text, f"9:16 클립 카드 문구 누락: {expected_ko}"
+            assert "10초 리허설" not in clip_card_text, "#studioRehearsalClipCard 에 '10초 리허설' 문구 잔존"
+            for kept_id in (
+                "clipBufferStatusBadge",
+                "clipWindowSecSelect",
+                "btnSaveHighlightClip",
+                "btnOpenClipArchiveModal",
+                "btnQuickSaveClip",
+                "clipArchiveModal",
+                "clipVerticalCanvas",
+            ):
+                assert page.locator(f"#{kept_id}").count() == 1, f"보존 대상 ID 누락: #{kept_id}"
 
-            # 4) R6: /live-studio 신규 본문 카드들에 고정 max-height + overflow-y: auto/scroll 금지 검증
+            # 4) R6: /live-studio 본문 카드들에 고정 max-height + overflow-y: auto/scroll 금지 검증
             body_scroll_violations = page.evaluate(
                 """() => {
                     const ids = [
-                        'preflightCheckCard',
                         'studioRehearsalClipCard',
                         'scenePresetBar',
                         'studioAudioQuickBar',
@@ -277,7 +351,197 @@ def test_r1_r6_preflight_guard_payment_modal_and_no_body_scroll(tenant_server):
             )
             assert body_scroll_violations == [], f"본문 카드 내부 세로 스크롤 위반: {body_scroll_violations}"
 
-            _assert_no_errors(*errs, label="R1-R6")
+            # 5) 1280x720 뷰포트에서 #btnOpenPrepWizard 포함 헤더 버튼 겹침·오른쪽 잘림 0px 검증
+            page.set_viewport_size({"width": 1280, "height": 720})
+            header_layout = page.evaluate(
+                """() => {
+                    const vw = window.innerWidth;
+                    const btns = Array.from(document.querySelectorAll('#unifiedHeader .header-actions > button, #unifiedHeader .header-actions > a'))
+                        .filter((el) => getComputedStyle(el).display !== 'none');
+                    const rects = btns.map((el) => {
+                        const r = el.getBoundingClientRect();
+                        return { id: el.id || el.innerText.trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+                    });
+                    const overlaps = [];
+                    for (let i = 0; i < rects.length; i++) {
+                        for (let j = i + 1; j < rects.length; j++) {
+                            const a = rects[i], b = rects[j];
+                            const xOverlap = !(a.right <= b.left + 0.5 || a.left >= b.right - 0.5);
+                            const yOverlap = !(a.bottom <= b.top + 0.5 || a.top >= b.bottom - 0.5);
+                            if (xOverlap && yOverlap) overlaps.push([a.id, b.id]);
+                        }
+                    }
+                    const clipped = rects.filter((r) => r.right > vw + 0.5 || r.left < -0.5);
+                    return { vw, overlaps, clipped };
+                }"""
+            )
+            assert header_layout["overlaps"] == [], f"1280px 헤더 버튼 겹침 발생: {header_layout}"
+            assert header_layout["clipped"] == [], f"1280px 헤더 오른쪽 잘림 발생: {header_layout}"
+
+            _assert_no_errors(*errs, label="R1-R6-clean")
+        finally:
+            context.close()
+            browser.close()
+
+
+# =====================================================================
+# R1 + R2(Wizard): 5단계 방송 준비 마법사 엄격 게이팅, 인라인 조치 & 세션 가드
+# =====================================================================
+
+def test_r1_r2_5step_wizard_strict_gating_inline_remediation_and_session_guard(tenant_server):
+    # 4가지 필수 항목 모두 미충족 상태에서 시작하도록 핀 상품 초기화
+    with database.tenant_obs_db_context(tenant_server["tenant"]["obs_db_path"], tenant_slug=tenant_server["slug"]):
+        database.set_overlay_state("pinned_product_num", None)
+
+    with sync_playwright() as p:
+        browser = _launch_e2e_browser(p)
+        context = browser.new_context(viewport={"width": 1440, "height": 900}, accept_downloads=True)
+        page = context.new_page()
+        errs = _attach_error_collectors(page)
+        try:
+            _login_and_open_studio(page, tenant_server)
+
+            # 1) 첫 방송 시작 클릭 시 자동 마법사 실행 (스트림 키 토스트 미발생 = 실제 방송 시작 차단)
+            page.click("#btnStartSimulcastRtmp")
+            page.wait_for_selector("#broadcastPrepWizardModal", state="visible")
+            stepper_text = page.locator("#prepWizardStepper").inner_text()
+            for step_lbl in ("카메라", "마이크", "핀 상품", "입금 계좌", "10초 리허설", "바로 방송 시작"):
+                assert step_lbl in stepper_text, f"마법사 스텝 라벨 누락: {step_lbl}"
+            assert "0/4" in page.locator("#prepWizardSummaryBadge").inner_text()
+            assert "스트림 키" not in (page.locator("#toastMsg").inner_text() or "")
+
+            # 2) Step 1 엄격 게이팅: 미충족 시 #btnWizardNext 비활성 & 탭/JS 점프 차단 (우회 불가)
+            assert page.locator("#wizardStepPanel_1").is_visible()
+            assert page.locator("#btnWizardNext").is_disabled()
+            for locked_step in (2, 3, 4, 5):
+                assert page.locator(f"#wizardStepTab_{locked_step}").is_disabled()
+            jump_res = page.evaluate(
+                """() => ({
+                    to2: window.StudioAssist.goToWizardStep(2),
+                    to5: window.StudioAssist.goToWizardStep(5),
+                    step: window.StudioAssist.getWizardState().currentStep
+                })"""
+            )
+            assert jump_res["to2"] is False
+            assert jump_res["to5"] is False
+            assert jump_res["step"] == 1
+
+            # Step 1 내 QR 모달 z-index 스태킹 확인 후 웹캠 켜기 인라인 조치 -> Step 1 통과
+            page.click("#btnWizardOpenQrCam")
+            page.wait_for_selector("#qrModal", state="visible")
+            z_check = page.evaluate(
+                """() => {
+                    const wizZ = parseInt(getComputedStyle(document.getElementById('broadcastPrepWizardModal')).zIndex || '0', 10);
+                    const qrZ = parseInt(getComputedStyle(document.getElementById('qrModal')).zIndex || '0', 10);
+                    return { wizZ, qrZ };
+                }"""
+            )
+            assert z_check["qrZ"] > z_check["wizZ"], f"#qrModal z-index 가 마법사보다 높아야 함: {z_check}"
+            page.click("#qrModal button:has-text('닫기')")
+            page.wait_for_selector("#qrModal", state="hidden")
+
+            _satisfy_step1_camera(page)
+            assert page.locator("#wizardStepStatus_camera").evaluate("el => el.classList.contains('is-ok')")
+
+            # 3) Step 2 이동 -> 미충족 시 다음/Step3 차단 -> PC 마이크 + 실시간 VU 미터 확인 후 통과
+            page.click("#btnWizardNext")
+            page.wait_for_selector("#wizardStepPanel_2", state="visible")
+            assert page.locator("#btnWizardNext").is_disabled()
+            assert page.evaluate("() => window.StudioAssist.goToWizardStep(3)") is False
+            assert page.locator("#wizardMicVuTrack .yt-vu-seg").count() == 18
+            assert page.locator("#wizardMicDbText").is_visible()
+
+            _satisfy_step2_mic(page)
+            assert page.locator("#wizardStepStatus_mic").evaluate("el => el.classList.contains('is-ok')")
+
+            # 4) Step 3 이동 -> 미충족 시 다음/Step4 차단 -> 상품 드롭다운 선택 + 핀 고정 후 통과
+            page.click("#btnWizardNext")
+            page.wait_for_selector("#wizardStepPanel_3", state="visible")
+            assert page.locator("#btnWizardNext").is_disabled()
+            assert page.evaluate("() => window.StudioAssist.goToWizardStep(4)") is False
+
+            page.select_option("#wizardProductSelect", "1")
+            page.click("#btnWizardPinProduct")
+            page.wait_for_function(
+                """() => {
+                    const tab = document.getElementById('wizardStepTab_3');
+                    const next = document.getElementById('btnWizardNext');
+                    const txt = document.getElementById('wizardPinnedProductText')?.innerText || '';
+                    return tab && tab.classList.contains('is-ok') && next && !next.disabled && txt.includes('니트 가디건');
+                }""",
+                timeout=10000,
+            )
+
+            # 5) Step 4 이동 -> 미충족 시 다음/Step5 차단 -> 인라인 계좌 폼 저장 후 4/4 완료
+            page.click("#btnWizardNext")
+            page.wait_for_selector("#wizardStepPanel_4", state="visible")
+            assert page.locator("#btnWizardNext").is_disabled()
+            assert page.evaluate("() => window.StudioAssist.goToWizardStep(5)") is False
+
+            page.fill("#wizardBankNameInput", "국민은행")
+            page.fill("#wizardAccountNumberInput", "123456-01-789012")
+            page.fill("#wizardAccountHolderInput", "홍길동")
+            page.fill("#wizardGuideTextInput", "입금 후 성함을 채팅에 남겨주세요.")
+            with page.expect_response(
+                lambda r: r.url.endswith("/api/studio/preflight/payment-account") and r.request.method == "POST"
+            ) as acct_resp:
+                page.click("#btnWizardSavePayment")
+            assert acct_resp.value.status == 200
+            page.wait_for_function(
+                """() => {
+                    const tab = document.getElementById('wizardStepTab_4');
+                    const next = document.getElementById('btnWizardNext');
+                    const badge = document.getElementById('prepWizardSummaryBadge')?.innerText || '';
+                    return tab && tab.classList.contains('is-ok') && next && !next.disabled && badge.includes('4/4');
+                }""",
+                timeout=10000,
+            )
+            assert page.locator("#wizardPaymentConfiguredNote").is_visible()
+
+            # 6) Step 5 이동 (선택 사항/건너뛰기 가능) -> 바로 방송 시작 버튼 활성화 및 pending 콜백 실행
+            page.click("#btnWizardNext")
+            page.wait_for_selector("#wizardStepPanel_5", state="visible")
+            for reh_id in ("btnStartRehearsal", "btnStopRehearsal", "btnDownloadRehearsal", "rehearsalPlaybackVideo", "rehearsalCountdownText"):
+                assert page.locator(f"#wizardStepPanel_5 #{reh_id}").count() == 1
+            assert not page.locator("#btnWizardStartBroadcast").is_disabled()
+
+            page.click("#btnWizardStartBroadcast")
+            page.wait_for_selector("#broadcastPrepWizardModal", state="hidden")
+            assert page.evaluate("() => window.StudioAssist.isWizardSessionCompleted()") is True
+            page.wait_for_function(
+                "() => (document.getElementById('toastMsg')?.innerText || '').includes('스트림 키')"
+            )
+
+            # 7) 같은 세션 + ①~④ 충족 상태에서 다시 방송 시작 클릭 시 마법사 재오픈 없이 즉시 방송 시작 실행
+            page.evaluate("() => { const t = document.getElementById('toastMsg'); if (t) t.textContent = ''; }")
+            page.click("#btnStartSimulcastRtmp")
+            page.wait_for_function(
+                "() => (document.getElementById('toastMsg')?.innerText || '').includes('스트림 키')"
+            )
+            assert page.locator("#broadcastPrepWizardModal").is_hidden()
+
+            # 8) 상단 '방송 준비 마법사' 버튼으로 수동 재실행 가능 확인 후 닫기
+            page.click("#btnOpenPrepWizard")
+            page.wait_for_selector("#broadcastPrepWizardModal", state="visible")
+            page.click("#btnClosePrepWizard")
+            page.wait_for_selector("#broadcastPrepWizardModal", state="hidden")
+
+            # 9) 세션 완료 후에도 ①~④ 중 하나(카메라)가 미충족으로 바뀌면 방송 시작 클릭 시 해당 단계로 자동 재진입
+            page.evaluate("() => window.toggleWebcam()")
+            page.wait_for_function("() => !document.getElementById('btnWebcam')?.classList.contains('active')")
+            page.click("#btnStartSimulcastRtmp")
+            page.wait_for_selector("#broadcastPrepWizardModal", state="visible")
+            page.wait_for_selector("#wizardStepPanel_1", state="visible")
+            assert page.locator("#btnWizardNext").is_disabled()
+
+            # 다른 방송 시작 진입점(startYouTubeDirectRtmp)도 동일하게 미충족 시 마법사로 게이팅됨을 확인
+            page.click("#btnClosePrepWizard")
+            page.wait_for_selector("#broadcastPrepWizardModal", state="hidden")
+            page.evaluate("() => window.startYouTubeDirectRtmp()")
+            page.wait_for_selector("#broadcastPrepWizardModal", state="visible")
+            page.wait_for_selector("#wizardStepPanel_1", state="visible")
+
+            _assert_no_errors(*errs, label="R1-R2-wizard")
         finally:
             context.close()
             browser.close()
@@ -471,6 +735,14 @@ def test_r3_sfx_bgm_ducking_and_audio_manager_modal(tenant_server):
 # =====================================================================
 
 def test_r4_rehearsal_recording_and_vertical_clip_archive_e2e(tenant_server):
+    with database.tenant_obs_db_context(tenant_server["tenant"]["obs_db_path"], tenant_slug=tenant_server["slug"]):
+        studio_assist_core.save_payment_account(
+            bank_name="국민은행",
+            account_number="123456-01-789012",
+            account_holder="홍길동",
+            guide_text="",
+        )
+
     with sync_playwright() as p:
         browser = _launch_e2e_browser(p)
         context = browser.new_context(viewport={"width": 1440, "height": 900}, accept_downloads=True)
@@ -479,9 +751,17 @@ def test_r4_rehearsal_recording_and_vertical_clip_archive_e2e(tenant_server):
         try:
             _login_and_open_studio(page, tenant_server)
 
-            # 1) 리허설 모달 열기 -> 녹화 시작 -> 조기 중지 -> 재생 영상 src(blob:) & 다운로드 버튼 활성화 확인
-            page.click("#btnStartRehearsalCard")
-            page.wait_for_selector("#rehearsalModal", state="visible")
+            # 1) 마법사 열기 -> Step 1(웹캠)·Step 2(마이크) 통과 -> Step 5 내장 10초 리허설 녹화/재생/다운로드 확인
+            page.click("#btnOpenPrepWizard")
+            page.wait_for_selector("#broadcastPrepWizardModal", state="visible")
+            _satisfy_step1_camera(page)
+            page.click("#btnWizardNext")
+            page.wait_for_selector("#wizardStepPanel_2", state="visible")
+            _satisfy_step2_mic(page)
+            # Step 3(핀 상품) & Step 4(입금 계좌)가 이미 충족되어 있으므로 Step 5로 이동
+            page.click("#wizardStepTab_5")
+            page.wait_for_selector("#wizardStepPanel_5", state="visible")
+
             page.click("#btnStartRehearsal")
             page.wait_for_timeout(1200)
             page.click("#btnStopRehearsal")
@@ -497,8 +777,8 @@ def test_r4_rehearsal_recording_and_vertical_clip_archive_e2e(tenant_server):
                 page.click("#btnDownloadRehearsal")
             assert reh_dl.value.suggested_filename.startswith("golabang_rehearsal_")
             assert os.path.getsize(reh_dl.value.path()) > 0
-            page.click("#rehearsalModal button:has-text('닫기')")
-            page.wait_for_selector("#rehearsalModal", state="hidden")
+            page.click("#btnClosePrepWizard")
+            page.wait_for_selector("#broadcastPrepWizardModal", state="hidden")
 
             # 2) 라이브 9:16 하이라이트 클립 저장 -> 브라우저 즉시 다운로드 + POST /api/studio/clips(201)
             with page.expect_download(timeout=20000) as clip_dl:

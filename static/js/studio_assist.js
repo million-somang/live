@@ -1,8 +1,8 @@
 /**
- * 골라방 LIVE — R1 방송 전 1분 자동 점검(Pre-flight Check) & R2 장면(Scene) 원클릭 프리셋 엔진
- * - R1: GET /api/studio/preflight 연동, #preflightCheckCard 4개 항목 상태 렌더링
- * - R1: #preflightPaymentModal 1클릭 계좌 저장 (POST /api/studio/preflight/payment-account)
- * - R1: 방송 시작 가드 (startSimulcastDirectRtmp 등 5개 함수 래핑 + 재적용 바이패스 + #preflightWarningModal 강제 시작)
+ * 골라방 LIVE — R1 방송 전 5단계 준비 마법사(Pre-Broadcast Prep Wizard) & R2 장면(Scene) 원클릭 프리셋 엔진
+ * - R1: GET /api/studio/preflight 연동, #broadcastPrepWizardModal 5단계(① 카메라 → ② 마이크 → ③ 핀 상품 → ④ 입금 계좌 → ⑤ 10초 리허설) 상태 머신
+ * - R1: 단계 ①~④ 엄격한 게이팅(강제 시작 바이패스 없음) + 인라인 조치(웹캠/QR/VDO, PC 마이크+실시간 VU, 핀 상품 고정, 계좌 저장)
+ * - R1: 방송 시작 가드 (startSimulcastDirectRtmp 등 5개 함수 래핑 + 유튜브 재적용 바이패스 + 페이지 세션 완료 추적)
  * - R2: #scenePresetBar 4종 프리셋 전환 (POST /api/studio/scene) + 스튜디오 미러 토글 + BroadcastChannel + iframe 동기화
  */
 (function (global) {
@@ -42,7 +42,7 @@
     }
 
     function hasLiveVideoElement(videoEl) {
-        if (!videoEl || videoEl.style.display === 'none') return false;
+        if (!videoEl || (videoEl.style && videoEl.style.display === 'none')) return false;
         if (videoEl.readyState < 2 || !(videoEl.videoWidth > 0)) return false;
         const stream = videoEl.srcObject;
         if (!stream || typeof stream.getVideoTracks !== 'function') return false;
@@ -50,11 +50,26 @@
     }
 
     // ------------------------------------------------------------------
-    // 1. R1: 방송 전 1분 자동 점검 (Pre-flight Check)
+    // 1. R1: 방송 전 5단계 준비 마법사 & 실시간 신호 감지
     // ------------------------------------------------------------------
+    const WIZARD_STEP_KEYS = {
+        1: 'camera',
+        2: 'mic',
+        3: 'pinned_product',
+        4: 'payment_account',
+        5: 'rehearsal'
+    };
+
     let latestPreflightResult = null;
     let pendingBroadcastStartCallback = null;
     let preflightPollTimer = null;
+    let preflightPollMs = 0;
+
+    let wizardSessionCompleted = false;
+    let wizardOpen = false;
+    let wizardCurrentStep = 1;
+    let wizardVuTimer = null;
+    let wizardLastRehearsalState = { recording: false, hasResult: false };
 
     function getClientMediaSignals() {
         const monVid = document.getElementById('monitorVideo');
@@ -62,17 +77,19 @@
         const mv2Vid = document.getElementById('cam2MultiviewVideo');
         const vdoIframe = document.getElementById('monitorVdoIframe');
 
-        const camActive = Boolean(
-            hasLiveVideoElement(monVid)
-            || hasLiveVideoElement(mv1Vid)
-            || hasLiveVideoElement(mv2Vid)
-            || (vdoIframe && vdoIframe.style.display !== 'none' && Boolean(vdoIframe.getAttribute('src')))
-        );
-
         let tel = null;
         if (typeof global.getStudioTelemetryState === 'function') {
             tel = global.getStudioTelemetryState();
         }
+
+        const camActive = Boolean(
+            hasLiveVideoElement(monVid)
+            || hasLiveVideoElement(mv1Vid)
+            || hasLiveVideoElement(mv2Vid)
+            || (vdoIframe && (!vdoIframe.style || vdoIframe.style.display !== 'none') && Boolean(vdoIframe.getAttribute('src')))
+            || Boolean(tel && tel.isCameraConnected)
+        );
+
         const micStream = typeof global.getStudioMicStream === 'function' ? global.getStudioMicStream() : null;
         const hasLiveMicTrack = Boolean(
             micStream
@@ -94,85 +111,356 @@
         };
     }
 
-    function navigateToPreflightFix(checkIdOrTarget) {
-        const key = String(checkIdOrTarget || '');
-        if (key === 'camera' || key === 'video') {
-            if (typeof global.switchTab === 'function') global.switchTab('tab-screen');
-            if (typeof global.switchYtSubTab === 'function') global.switchYtSubTab('yt-subtab-video');
-            document.getElementById('btnWebcam')?.focus();
-        } else if (key === 'mic' || key === 'audio') {
-            if (typeof global.switchTab === 'function') global.switchTab('tab-screen');
-            if (typeof global.switchYtSubTab === 'function') global.switchYtSubTab('yt-subtab-audio');
-            document.getElementById('btnStudioPcMic')?.focus();
-        } else if (key === 'pinned_product' || key === 'product') {
-            if (typeof global.switchTab === 'function') global.switchTab('tab-widgets');
-            document.getElementById('productSelect')?.focus();
-        } else if (key === 'payment_account' || key === 'payment') {
-            openPreflightPaymentModal();
+    function getCheckById(checkId, pfData = latestPreflightResult) {
+        const checks = Array.isArray(pfData && pfData.checks) ? pfData.checks : [];
+        return checks.find((c) => c && c.id === checkId) || null;
+    }
+
+    function isStepSatisfied(step, pfData = latestPreflightResult) {
+        const s = Number(step);
+        if (s === 5) return true;
+        const key = WIZARD_STEP_KEYS[s];
+        if (!key) return false;
+        const chk = getCheckById(key, pfData);
+        return Boolean(chk && chk.ok === true);
+    }
+
+    function getFirstUnmetStep(pfData = latestPreflightResult) {
+        for (let s = 1; s <= 4; s += 1) {
+            if (!isStepSatisfied(s, pfData)) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    function areAllRequiredStepsReady(pfData = latestPreflightResult) {
+        return Boolean(pfData && pfData.all_ready === true && getFirstUnmetStep(pfData) === null);
+    }
+
+    function normalizeWizardStep(rawStep, fallback = 1) {
+        const parsed = Number(rawStep);
+        if (!Number.isFinite(parsed)) return fallback;
+        const intStep = Math.trunc(parsed);
+        if (intStep < 1) return 1;
+        if (intStep > 5) return 5;
+        return intStep;
+    }
+
+    function isStepReachable(targetStep, pfData = latestPreflightResult) {
+        const step = normalizeWizardStep(targetStep, 1);
+        const limit = Math.min(4, step - 1);
+        for (let s = 1; s <= limit; s += 1) {
+            if (!isStepSatisfied(s, pfData)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function getCameraSourceSummary() {
+        const monVid = document.getElementById('monitorVideo');
+        const mv1Vid = document.getElementById('cam1MultiviewVideo');
+        const mv2Vid = document.getElementById('cam2MultiviewVideo');
+        const vdoIframe = document.getElementById('monitorVdoIframe');
+        const tel = typeof global.getStudioTelemetryState === 'function' ? global.getStudioTelemetryState() : null;
+
+        if (hasLiveVideoElement(monVid)) {
+            return 'PC 웹캠 / 로컬 화면 캡처 송출 중';
+        }
+        if (hasLiveVideoElement(mv1Vid) || hasLiveVideoElement(mv2Vid)) {
+            return '멀티뷰 로컬 카메라 연결됨';
+        }
+        if (vdoIframe && (!vdoIframe.style || vdoIframe.style.display !== 'none') && Boolean(vdoIframe.getAttribute('src'))) {
+            return 'VDO.Ninja 무선 카메라 연결됨';
+        }
+        if (tel && tel.isCameraConnected) {
+            return '스마트폰 QR 무선 카메라 연결됨';
+        }
+        return '감지된 카메라 없음';
+    }
+
+    function ensureWizardVuSegments() {
+        const track = document.getElementById('wizardMicVuTrack');
+        if (!track || (track.children && track.children.length > 0)) return track;
+        for (let i = 0; i < 18; i += 1) {
+            const seg = document.createElement('span');
+            seg.className = 'yt-vu-seg';
+            track.appendChild(seg);
+        }
+        return track;
+    }
+
+    function updateWizardMicLiveUI() {
+        const track = ensureWizardVuSegments();
+        const tel = typeof global.getStudioTelemetryState === 'function' ? global.getStudioTelemetryState() : null;
+        const micStream = typeof global.getStudioMicStream === 'function' ? global.getStudioMicStream() : null;
+        const hasLiveMicTrack = Boolean(
+            micStream
+            && typeof micStream.getAudioTracks === 'function'
+            && micStream.getAudioTracks().some((t) => t && t.readyState === 'live')
+        );
+
+        const localPcDb = tel ? Number(tel.localPcDb ?? -60.0) : -60.0;
+        const audioDb = tel ? Number(tel.audioDb ?? -60.0) : -60.0;
+        const effDb = Math.max(localPcDb, audioDb);
+        const localPct = tel ? Number(tel.localPcLevelPct ?? 0) : 0;
+        const audioPct = tel ? Number(tel.audioLevelPct ?? 0) : 0;
+        const effPct = Math.max(0, Math.min(100, Math.max(localPct, audioPct)));
+
+        if (track && track.children && track.children.length > 0) {
+            const segs = track.children;
+            const total = segs.length;
+            const activeCount = Math.round((effPct / 100) * total);
+            const greenLimit = Math.floor(total * 0.66);
+            const yellowLimit = Math.floor(total * 0.86);
+            for (let i = 0; i < total; i += 1) {
+                const seg = segs[i];
+                let cls = 'yt-vu-seg';
+                if (i < activeCount) {
+                    if (i >= yellowLimit) cls += ' on-red';
+                    else if (i >= greenLimit) cls += ' on-yellow';
+                    else cls += ' on-green';
+                }
+                if (seg.className !== cls) seg.className = cls;
+            }
+        }
+
+        const dbEl = document.getElementById('wizardMicDbText');
+        if (dbEl) {
+            dbEl.innerText = `${effDb.toFixed(1)} dB (${Math.round(effPct)}%)`;
+        }
+
+        const btnPcMic = document.getElementById('btnWizardTogglePcMic');
+        if (btnPcMic) {
+            const studioPcBtn = document.getElementById('btnStudioPcMic');
+            const isPcMicOn = Boolean(
+                hasLiveMicTrack
+                || (studioPcBtn && studioPcBtn.classList && studioPcBtn.classList.contains('active'))
+                || (tel && tel.micSource === 'pc')
+            );
+            btnPcMic.classList.toggle('active', isPcMicOn);
+            btnPcMic.innerText = isPcMicOn ? '🔴 PC 마이크 송출 중' : '🎙️ PC 마이크 켜기';
         }
     }
 
-    function renderPreflightCard(pfData) {
-        if (!pfData) return;
-        latestPreflightResult = pfData;
+    function syncWizardVuTimer() {
+        if (wizardOpen && wizardCurrentStep === 2) {
+            updateWizardMicLiveUI();
+            if (!wizardVuTimer) {
+                wizardVuTimer = setInterval(updateWizardMicLiveUI, 60);
+            }
+        } else if (wizardVuTimer) {
+            clearInterval(wizardVuTimer);
+            wizardVuTimer = null;
+        }
+    }
 
-        const summaryBadge = document.getElementById('pfOverallBadge')
-            || document.querySelector('[data-pf-summary-badge="true"]');
-        if (summaryBadge) {
-            const readyCount = Number(pfData.ready_count ?? 0);
-            const totalCount = Number(pfData.total_count ?? 4);
-            const missingCount = Math.max(0, totalCount - readyCount);
-            if (pfData.all_ready) {
-                summaryBadge.innerText = `${readyCount}/${totalCount} 준비 완료`;
-                summaryBadge.classList.add('is-ready', 'ax-pf-badge-ok');
-                summaryBadge.classList.remove('is-warn', 'ax-pf-badge-warn');
+    function syncWizardPollTimer() {
+        const desiredMs = wizardOpen ? 1200 : 4000;
+        if (preflightPollTimer && preflightPollMs === desiredMs) return;
+        if (preflightPollTimer) {
+            clearInterval(preflightPollTimer);
+            preflightPollTimer = null;
+        }
+        preflightPollMs = desiredMs;
+        preflightPollTimer = setInterval(() => {
+            evaluatePreflightChecks();
+        }, desiredMs);
+    }
+
+    function setPanelVisibility(panel, isVisible) {
+        if (!panel) return;
+        panel.classList.toggle('is-active', isVisible);
+        panel.hidden = !isVisible;
+        if (!panel.style) return;
+        if (isVisible) {
+            panel.style.display = '';
+            if (typeof global.getComputedStyle === 'function') {
+                try {
+                    if (global.getComputedStyle(panel).display === 'none') {
+                        panel.style.display = 'block';
+                    }
+                } catch (e) {}
             } else {
-                summaryBadge.innerText = `${missingCount}개 확인 필요`;
-                summaryBadge.classList.add('is-warn', 'ax-pf-badge-warn');
-                summaryBadge.classList.remove('is-ready', 'ax-pf-badge-ok');
+                panel.style.display = 'block';
+            }
+        } else {
+            panel.style.display = 'none';
+        }
+    }
+
+    function getCurrentPinnedProductDisplay(pinnedChk) {
+        if (!pinnedChk || !pinnedChk.ok) {
+            return '고정된 상품 없음';
+        }
+        const cardName = document.getElementById('stockCardName');
+        const nameText = cardName && cardName.innerText ? cardName.innerText.trim() : '';
+        const prodSel = document.getElementById('productSelect');
+        let optLabel = '';
+        if (prodSel && prodSel.options && prodSel.selectedIndex >= 0) {
+            const txt = (prodSel.options[prodSel.selectedIndex].text || '').trim();
+            if (txt && !txt.includes('--')) optLabel = txt;
+        }
+        const base = (nameText && nameText !== '-') ? nameText : (optLabel || '고정 상품 활성');
+        return pinnedChk.warning ? `${base} (⚠️ ${pinnedChk.warning})` : base;
+    }
+
+    function renderWizardState() {
+        const pf = latestPreflightResult;
+        const readyCount = pf ? Number(pf.ready_count ?? 0) : 0;
+        const totalCount = pf ? Number(pf.total_count ?? 4) : 4;
+        const allReady = areAllRequiredStepsReady(pf);
+
+        const recState = {
+            recording: Boolean(
+                (global.StudioClipRecorder && typeof global.StudioClipRecorder.isRehearsalRecording === 'function' && global.StudioClipRecorder.isRehearsalRecording())
+                || wizardLastRehearsalState.recording
+            ),
+            hasResult: Boolean(
+                (global.StudioClipRecorder && typeof global.StudioClipRecorder.hasRehearsalRecording === 'function' && global.StudioClipRecorder.hasRehearsalRecording())
+                || wizardLastRehearsalState.hasResult
+            )
+        };
+
+        const summaryBadge = document.getElementById('prepWizardSummaryBadge');
+        if (summaryBadge) {
+            summaryBadge.innerText = allReady
+                ? `필수 ${readyCount}/${totalCount} 준비 완료`
+                : `필수 ${readyCount}/${totalCount} 완료`;
+            summaryBadge.classList.toggle('is-ready', allReady);
+            summaryBadge.classList.toggle('is-warn', !allReady);
+            summaryBadge.classList.toggle('ax-pill-muted', !allReady);
+        }
+
+        const readyPill = document.getElementById('wizardStepBadge_ready');
+        if (readyPill) {
+            readyPill.classList.toggle('is-ready', allReady);
+        }
+
+        for (let step = 1; step <= 5; step += 1) {
+            const tab = document.getElementById(`wizardStepTab_${step}`);
+            const reachable = isStepReachable(step, pf);
+            if (tab) {
+                tab.classList.toggle('is-active', wizardCurrentStep === step);
+                if (step <= 4) {
+                    const ok = isStepSatisfied(step, pf);
+                    tab.classList.toggle('is-ok', ok);
+                    tab.classList.toggle('is-fail', !ok);
+                } else {
+                    tab.classList.add('is-optional');
+                    tab.classList.toggle('is-ok', recState.hasResult);
+                }
+                tab.disabled = !reachable;
+                tab.setAttribute('aria-disabled', reachable ? 'false' : 'true');
+            }
+            const panel = document.getElementById(`wizardStepPanel_${step}`);
+            setPanelVisibility(panel, wizardCurrentStep === step);
+        }
+
+        // Step 1: 카메라
+        const camChk = getCheckById('camera', pf);
+        const camBox = document.getElementById('wizardStepStatus_camera');
+        if (camBox) {
+            const ok = Boolean(camChk && camChk.ok);
+            camBox.classList.toggle('is-ok', ok);
+            camBox.classList.toggle('is-fail', !ok);
+            camBox.innerText = ok
+                ? '✅ 카메라 또는 화면 신호가 정상 수신되고 있습니다.'
+                : ([camChk && camChk.cause, camChk && camChk.resolution].filter(Boolean).join(' ') || '카메라 또는 화면 캡처 신호가 아직 수신되지 않았습니다.');
+        }
+        const camSrcEl = document.getElementById('wizardCameraSourceText');
+        if (camSrcEl) {
+            camSrcEl.innerText = getCameraSourceSummary();
+        }
+        const btnWebcam = document.getElementById('btnWizardToggleWebcam');
+        if (btnWebcam) {
+            const mainWebcamBtn = document.getElementById('btnWebcam');
+            const monVid = document.getElementById('monitorVideo');
+            const isWebcamOn = Boolean((mainWebcamBtn && mainWebcamBtn.classList && mainWebcamBtn.classList.contains('active')) || hasLiveVideoElement(monVid));
+            btnWebcam.classList.toggle('active', isWebcamOn);
+            btnWebcam.innerText = isWebcamOn ? '💻 PC 웹캠 끄기' : '💻 PC 웹캠 켜기';
+        }
+
+        // Step 2: 마이크
+        const micChk = getCheckById('mic', pf);
+        const micBox = document.getElementById('wizardStepStatus_mic');
+        if (micBox) {
+            const ok = Boolean(micChk && micChk.ok);
+            micBox.classList.toggle('is-ok', ok);
+            micBox.classList.toggle('is-fail', !ok);
+            micBox.innerText = ok
+                ? '✅ 마이크 입력 음량이 정상 감지되었습니다.'
+                : ([micChk && micChk.cause, micChk && micChk.resolution].filter(Boolean).join(' ') || '마이크 입력 신호가 감지되지 않았습니다.');
+        }
+        updateWizardMicLiveUI();
+
+        // Step 3: 핀 상품
+        const pinChk = getCheckById('pinned_product', pf);
+        const pinBox = document.getElementById('wizardStepStatus_pinned_product');
+        if (pinBox) {
+            const ok = Boolean(pinChk && pinChk.ok);
+            pinBox.classList.toggle('is-ok', ok);
+            pinBox.classList.toggle('is-fail', !ok);
+            if (ok) {
+                pinBox.innerText = (pinChk && pinChk.warning)
+                    ? `✅ 판매 상품이 화면에 고정되었습니다. ⚠️ ${pinChk.warning}`
+                    : '✅ 판매 상품이 방송 화면에 정상 고정되었습니다.';
+            } else {
+                pinBox.innerText = [pinChk && pinChk.cause, pinChk && pinChk.resolution].filter(Boolean).join(' ') || '방송 화면에 고정(핀)된 판매 상품이 없습니다.';
+            }
+        }
+        const pinnedTextEl = document.getElementById('wizardPinnedProductText');
+        if (pinnedTextEl) {
+            pinnedTextEl.innerText = getCurrentPinnedProductDisplay(pinChk);
+        }
+
+        // Step 4: 입금 계좌
+        const payChk = getCheckById('payment_account', pf);
+        const payBox = document.getElementById('wizardStepStatus_payment_account');
+        if (payBox) {
+            const ok = Boolean(payChk && payChk.ok);
+            payBox.classList.toggle('is-ok', ok);
+            payBox.classList.toggle('is-fail', !ok);
+            payBox.innerText = ok
+                ? '✅ 고객 주문서 안내용 결제·입금 계좌가 등록되었습니다.'
+                : ([payChk && payChk.cause, payChk && payChk.resolution].filter(Boolean).join(' ') || '결제·입금 계좌 정보를 입력해 주세요.');
+        }
+        const payNote = document.getElementById('wizardPaymentConfiguredNote');
+        if (payNote && payNote.style) {
+            payNote.style.display = (payChk && payChk.ok) ? 'block' : 'none';
+        }
+
+        // Step 5: 10초 리허설
+        const rehText = document.getElementById('wizardRehearsalStatusText');
+        if (rehText) {
+            if (recState.recording) {
+                rehText.innerText = '⏺️ 10초 리허설 녹화가 진행 중입니다. 원할 때 중지하거나 10초 후 자동 완료됩니다.';
+            } else if (recState.hasResult) {
+                rehText.innerText = '✅ 리허설 녹화가 완료되었습니다. 재생 영상 확인 후 바로 방송을 시작할 수 있습니다.';
+            } else {
+                rehText.innerText = '리허설을 생략하고 바로 방송을 시작할 수도 있습니다.';
             }
         }
 
-        const checks = Array.isArray(pfData.checks) ? pfData.checks : [];
-        const fixLabelMap = {
-            camera: '카메라 열기',
-            mic: '마이크 켜기',
-            pinned_product: '상품 선택',
-            payment_account: '계좌 설정'
-        };
-
-        checks.forEach((chk) => {
-            const row = document.getElementById(`pfItem_${chk.id}`);
-            if (!row) return;
-            row.classList.toggle('is-ok', !!chk.ok);
-            row.classList.toggle('is-fail', !chk.ok);
-
-            const statusEl = row.querySelector('[data-pf-role="status"]');
-            const msgEl = row.querySelector('[data-pf-role="message"]');
-            const fixBtn = row.querySelector('[data-pf-role="fix-btn"]');
-
-            if (statusEl) {
-                statusEl.innerText = chk.ok ? '✅ 완료' : '⚠️ 확인 필요';
-            }
-            if (msgEl) {
-                if (!chk.ok) {
-                    const parts = [chk.cause, chk.resolution].filter(Boolean);
-                    msgEl.innerText = parts.join(' ');
-                    msgEl.style.display = 'block';
-                } else if (chk.warning) {
-                    msgEl.innerText = `⚠️ ${chk.warning}`;
-                    msgEl.style.display = 'block';
-                } else {
-                    msgEl.innerText = '';
-                    msgEl.style.display = 'none';
-                }
-            }
-            if (fixBtn) {
-                fixBtn.innerText = fixLabelMap[chk.id] || '설정하기';
-                fixBtn.style.display = (!chk.ok || chk.id === 'payment_account') ? 'inline-flex' : 'none';
-                fixBtn.onclick = () => navigateToPreflightFix(chk.id);
-            }
-        });
+        // Footer buttons
+        const btnPrev = document.getElementById('btnWizardPrev');
+        if (btnPrev) {
+            btnPrev.disabled = wizardCurrentStep <= 1;
+        }
+        const btnNext = document.getElementById('btnWizardNext');
+        if (btnNext) {
+            const showNext = wizardCurrentStep < 5;
+            if (btnNext.style) btnNext.style.display = showNext ? 'inline-flex' : 'none';
+            btnNext.disabled = !isStepSatisfied(wizardCurrentStep, pf);
+        }
+        const btnStart = document.getElementById('btnWizardStartBroadcast');
+        if (btnStart) {
+            const showStart = wizardCurrentStep === 5;
+            if (btnStart.style) btnStart.style.display = showStart ? 'inline-flex' : 'none';
+            btnStart.disabled = !allReady;
+            btnStart.innerText = recState.hasResult ? '🔴 바로 방송 시작' : '⏭️ 리허설 건너뛰고 바로 방송 시작';
+        }
     }
 
     async function evaluatePreflightChecks(options = {}) {
@@ -187,7 +475,8 @@
             const res = await fetch(`/api/studio/preflight?${qs}`);
             if (!res.ok) return latestPreflightResult;
             const data = await res.json();
-            renderPreflightCard(data);
+            latestPreflightResult = data;
+            renderWizardState();
             if (options.showToast) {
                 if (data.all_ready) {
                     toast('✅ 방송 전 4가지 필수 점검이 모두 준비 완료되었습니다!');
@@ -202,28 +491,83 @@
         }
     }
 
-    // ------------------------------------------------------------------
-    // 2. R1: 입금 계좌 설정 모달 (#preflightPaymentModal)
-    // ------------------------------------------------------------------
-    function openPreflightPaymentModal() {
-        const modal = document.getElementById('preflightPaymentModal');
-        if (modal) modal.style.display = 'flex';
-        const bankInp = document.getElementById('pfBankNameInput');
-        if (bankInp) setTimeout(() => bankInp.focus(), 40);
+    async function syncWizardProductSelect() {
+        const wizSel = document.getElementById('wizardProductSelect');
+        if (!wizSel) return;
+        const mainSel = document.getElementById('productSelect');
+        const prevWizVal = wizSel.value || (mainSel ? mainSel.value : '');
+
+        if (mainSel && mainSel.options && mainSel.options.length > 1) {
+            wizSel.innerHTML = '';
+            for (let i = 0; i < mainSel.options.length; i += 1) {
+                const srcOpt = mainSel.options[i];
+                const opt = document.createElement('option');
+                opt.value = srcOpt.value;
+                opt.text = srcOpt.text;
+                wizSel.appendChild(opt);
+            }
+            if (prevWizVal) wizSel.value = prevWizVal;
+            if (!wizSel.value && mainSel.value) wizSel.value = mainSel.value;
+            return;
+        }
+
+        try {
+            const res = await fetch('/api/products');
+            if (!res.ok) return;
+            const data = await res.json();
+            const products = data.products || data.items || [];
+            wizSel.innerHTML = '<option value="">-- 소개할 상품을 선택하세요 --</option>';
+            products.forEach((p) => {
+                const opt = document.createElement('option');
+                const pNum = p.num || p.db_id;
+                opt.value = pNum;
+                const stock = p.total_stock !== undefined ? p.total_stock : 0;
+                const priceFormatted = Number(p.price || 0).toLocaleString();
+                opt.text = `${pNum}번: ${p.name} (${priceFormatted}원 | 잔여: ${stock}개)`;
+                wizSel.appendChild(opt);
+            });
+            if (prevWizVal) wizSel.value = prevWizVal;
+        } catch (e) {}
     }
 
-    function closePreflightPaymentModal() {
-        const modal = document.getElementById('preflightPaymentModal');
-        if (modal) modal.style.display = 'none';
+    async function pinWizardProduct() {
+        const wizSel = document.getElementById('wizardProductSelect');
+        const mainSel = document.getElementById('productSelect');
+        const val = wizSel ? wizSel.value : (mainSel ? mainSel.value : '');
+        if (!val) {
+            toast('화면에 고정할 상품을 먼저 선택해 주세요.');
+            if (wizSel && typeof wizSel.focus === 'function') wizSel.focus();
+            return null;
+        }
+
+        if (mainSel) {
+            mainSel.value = val;
+        }
+        if (typeof global.onProductSelectChange === 'function') {
+            global.onProductSelectChange(val, false);
+        }
+        if (typeof global.applyPinProduct === 'function') {
+            await global.applyPinProduct(val, false);
+        } else {
+            const headers = { 'Content-Type': 'application/json' };
+            const csrfTok = getCsrfToken();
+            if (csrfTok) headers['X-CSRF-Token'] = csrfTok;
+            await fetch('/api/overlay/pin-product', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ product_num: val })
+            });
+        }
+        return evaluatePreflightChecks();
     }
 
-    async function savePreflightPaymentAccount(ev) {
-        if (ev) ev.preventDefault();
-        const bankInp = document.getElementById('pfBankNameInput');
-        const numInp = document.getElementById('pfAccountNumberInput');
-        const holderInp = document.getElementById('pfAccountHolderInput');
-        const guideInp = document.getElementById('pfGuideTextInput');
-        const btn = document.getElementById('btnSavePreflightPayment');
+    async function saveWizardPaymentAccount(ev) {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+        const bankInp = document.getElementById('wizardBankNameInput');
+        const numInp = document.getElementById('wizardAccountNumberInput');
+        const holderInp = document.getElementById('wizardAccountHolderInput');
+        const guideInp = document.getElementById('wizardGuideTextInput');
+        const btn = document.getElementById('btnWizardSavePayment');
 
         const bankName = bankInp ? bankInp.value.trim() : '';
         const accountNumber = numInp ? numInp.value.trim() : '';
@@ -232,18 +576,18 @@
 
         if (!bankName || bankName.length < 2) {
             toast('은행명을 2글자 이상 입력해 주세요.');
-            if (bankInp) bankInp.focus();
-            return;
+            if (bankInp && typeof bankInp.focus === 'function') bankInp.focus();
+            return null;
         }
         if (accountNumber.replace(/\D/g, '').length < 6) {
             toast('계좌번호(숫자 6자리 이상)를 정확히 입력해 주세요.');
-            if (numInp) numInp.focus();
-            return;
+            if (numInp && typeof numInp.focus === 'function') numInp.focus();
+            return null;
         }
         if (!accountHolder) {
             toast('예금주명을 입력해 주세요.');
-            if (holderInp) holderInp.focus();
-            return;
+            if (holderInp && typeof holderInp.focus === 'function') holderInp.focus();
+            return null;
         }
 
         const headers = { 'Content-Type': 'application/json' };
@@ -268,91 +612,203 @@
             const data = await res.json();
             if (!res.ok || data.status === 'error') {
                 toast(data.message || '입금 계좌 저장에 실패했습니다.');
-                return;
+                return null;
             }
-            if (data.preflight) {
-                renderPreflightCard(data.preflight);
-            } else {
-                await evaluatePreflightChecks();
-            }
-            closePreflightPaymentModal();
+            await evaluatePreflightChecks();
             toast('💳 결제/입금 계좌 정보가 저장되었습니다.');
+            return data;
         } catch (e) {
             toast('계좌 저장 통신 오류: ' + e.message);
+            return null;
         } finally {
             if (btn) {
                 btn.disabled = false;
-                btn.innerText = '💾 계좌 저장 후 재점검';
+                btn.innerText = '💾 계좌 저장 후 확인';
             }
         }
     }
 
-    // ------------------------------------------------------------------
-    // 3. R1: 방송 시작 전 가드 (#preflightWarningModal)
-    // ------------------------------------------------------------------
-    function openPreflightWarningModal(pfData, proceedCallback) {
-        pendingBroadcastStartCallback = proceedCallback;
-        const modal = document.getElementById('preflightWarningModal');
-        const listEl = document.getElementById('preflightWarningList');
-
-        const checks = Array.isArray(pfData && pfData.checks) ? pfData.checks : [];
-        const failed = checks.filter((c) => !c.ok);
-
-        if (listEl) {
-            if (!listEl.dataset.pfDelegated) {
-                listEl.dataset.pfDelegated = '1';
-                listEl.addEventListener('click', (ev) => {
-                    const btn = ev.target && ev.target.closest ? ev.target.closest('[data-pf-fix-id]') : null;
-                    if (!btn) return;
-                    const fixId = btn.getAttribute('data-pf-fix-id') || '';
-                    closePreflightWarningModal();
-                    if (fixId) navigateToPreflightFix(fixId);
-                });
+    function goToWizardStep(targetStep, options = {}) {
+        const step = normalizeWizardStep(targetStep, 1);
+        const firstUnmet = getFirstUnmetStep();
+        if (step > 1 && firstUnmet !== null && step > firstUnmet) {
+            if (!options.silent) {
+                toast('이전 필수 단계를 먼저 완료해 주세요.');
             }
-            if (failed.length === 0) {
-                listEl.innerHTML = '<div style="font-size:0.82rem; color:#475569;">점검 상태를 다시 확인해 주세요.</div>';
-            } else {
-                listEl.innerHTML = failed.map((c) => `
-                    <div class="ax-pf-warn-row" style="padding:10px 12px; border:1px solid #fecaca; background:#fff1f2; border-radius:10px; display:flex; justify-content:space-between; align-items:flex-start; gap:10px;">
-                        <div style="min-width:0; flex:1;">
-                            <div style="font-size:0.84rem; font-weight:800; color:#be123c;">⚠️ ${escapeHtml(c.label || '')}</div>
-                            <div style="font-size:0.76rem; color:#0f172a; margin-top:3px;">${escapeHtml(c.cause || '')}</div>
-                            <div style="font-size:0.74rem; color:#475569; margin-top:2px;">해결 방법: ${escapeHtml(c.resolution || '')}</div>
-                        </div>
-                        <button type="button" class="btn-guide-mini" data-pf-fix-id="${escapeHtml(c.id)}">해결하기</button>
-                    </div>
-                `).join('');
+            if (wizardCurrentStep > firstUnmet) {
+                wizardCurrentStep = firstUnmet;
+            }
+            renderWizardState();
+            return false;
+        }
+
+        const prevStep = wizardCurrentStep;
+        if (prevStep === 5 && step !== 5) {
+            if (global.StudioClipRecorder) {
+                if (typeof global.StudioClipRecorder.isRehearsalRecording === 'function' && global.StudioClipRecorder.isRehearsalRecording()) {
+                    global.StudioClipRecorder.stopRehearsalRecording({ cancel: true });
+                } else if (typeof global.StudioClipRecorder.stopVerticalCanvasLoop === 'function') {
+                    global.StudioClipRecorder.stopVerticalCanvasLoop();
+                }
             }
         }
 
-        if (modal) {
+        wizardCurrentStep = step;
+
+        if (step === 3) {
+            syncWizardProductSelect();
+        }
+        if (step === 5 && global.StudioClipRecorder) {
+            if (typeof global.StudioClipRecorder.startVerticalCanvasLoop === 'function') {
+                global.StudioClipRecorder.startVerticalCanvasLoop();
+            }
+            if (typeof global.StudioClipRecorder.prepareRehearsalStepUI === 'function') {
+                global.StudioClipRecorder.prepareRehearsalStepUI();
+            }
+        }
+
+        syncWizardVuTimer();
+        renderWizardState();
+        return true;
+    }
+
+    function nextWizardStep() {
+        if (wizardCurrentStep >= 5) return false;
+        if (!isStepSatisfied(wizardCurrentStep)) {
+            toast('현재 단계의 필수 준비 항목을 먼저 완료해 주세요.');
+            renderWizardState();
+            return false;
+        }
+        return goToWizardStep(wizardCurrentStep + 1);
+    }
+
+    function prevWizardStep() {
+        if (wizardCurrentStep <= 1) return false;
+        return goToWizardStep(wizardCurrentStep - 1);
+    }
+
+    async function openPrepWizard(options = {}) {
+        if (typeof options.pendingStartCallback === 'function') {
+            pendingBroadcastStartCallback = options.pendingStartCallback;
+        } else if (options.manual) {
+            pendingBroadcastStartCallback = null;
+        }
+
+        let pf = null;
+        if (options.preflightData) {
+            latestPreflightResult = options.preflightData;
+            pf = options.preflightData;
+        } else {
+            pf = await evaluatePreflightChecks();
+        }
+
+        const firstUnmet = getFirstUnmetStep(pf);
+        let targetStep = 1;
+        if (options.initialStep !== undefined && options.initialStep !== null) {
+            const requested = normalizeWizardStep(options.initialStep, 1);
+            targetStep = (firstUnmet !== null && requested > firstUnmet) ? firstUnmet : requested;
+        } else if (firstUnmet !== null) {
+            targetStep = firstUnmet;
+        } else {
+            targetStep = 1;
+        }
+
+        wizardOpen = true;
+        wizardCurrentStep = targetStep;
+
+        const modal = document.getElementById('broadcastPrepWizardModal');
+        if (modal && modal.style) {
             modal.style.display = 'flex';
         }
-    }
 
-    function closePreflightWarningModal() {
-        const modal = document.getElementById('preflightWarningModal');
-        if (modal) modal.style.display = 'none';
-    }
-
-    function goToFirstPreflightFix() {
-        const checks = Array.isArray(latestPreflightResult && latestPreflightResult.checks) ? latestPreflightResult.checks : [];
-        const firstFailed = checks.find((c) => !c.ok);
-        closePreflightWarningModal();
-        pendingBroadcastStartCallback = null;
-        if (firstFailed) {
-            navigateToPreflightFix(firstFailed.id);
+        await syncWizardProductSelect();
+        if (targetStep === 5 && global.StudioClipRecorder) {
+            if (typeof global.StudioClipRecorder.startVerticalCanvasLoop === 'function') {
+                global.StudioClipRecorder.startVerticalCanvasLoop();
+            }
+            if (typeof global.StudioClipRecorder.prepareRehearsalStepUI === 'function') {
+                global.StudioClipRecorder.prepareRehearsalStepUI();
+            }
         }
+
+        syncWizardPollTimer();
+        syncWizardVuTimer();
+        renderWizardState();
+        return getWizardState();
     }
 
-    function forceStartBroadcastBypassPreflight() {
+    function closePrepWizard(options = {}) {
+        if (global.StudioClipRecorder) {
+            if (typeof global.StudioClipRecorder.stopRehearsalRecording === 'function') {
+                global.StudioClipRecorder.stopRehearsalRecording({ cancel: true });
+            } else if (typeof global.StudioClipRecorder.stopVerticalCanvasLoop === 'function') {
+                global.StudioClipRecorder.stopVerticalCanvasLoop();
+            }
+        }
+
+        wizardOpen = false;
+        if (!options || options.preserveCallback !== true) {
+            pendingBroadcastStartCallback = null;
+        }
+
+        const modal = document.getElementById('broadcastPrepWizardModal');
+        if (modal && modal.style) {
+            modal.style.display = 'none';
+        }
+
+        syncWizardPollTimer();
+        syncWizardVuTimer();
+        renderWizardState();
+    }
+
+    async function completeWizardAndStartBroadcast() {
+        if (
+            global.StudioClipRecorder
+            && typeof global.StudioClipRecorder.isRehearsalRecording === 'function'
+            && global.StudioClipRecorder.isRehearsalRecording()
+        ) {
+            global.StudioClipRecorder.stopRehearsalRecording({ cancel: true });
+        }
+
+        const pf = await evaluatePreflightChecks();
+        if (!areAllRequiredStepsReady(pf)) {
+            const firstUnmet = getFirstUnmetStep(pf) || 1;
+            toast('필수 준비 항목(1~4단계)을 모두 완료해 주세요.');
+            goToWizardStep(firstUnmet, { silent: true });
+            return null;
+        }
+
+        wizardSessionCompleted = true;
         const cb = pendingBroadcastStartCallback;
         pendingBroadcastStartCallback = null;
-        closePreflightWarningModal();
+        closePrepWizard({ preserveCallback: false });
+
         if (typeof cb === 'function') {
             return cb();
         }
-        return null;
+        if (typeof global.startSimulcastDirectRtmp === 'function') {
+            return global.startSimulcastDirectRtmp();
+        }
+        return true;
+    }
+
+    function onRehearsalStateChange(state = {}) {
+        wizardLastRehearsalState = {
+            recording: Boolean(state && state.recording),
+            hasResult: Boolean(state && state.hasResult)
+        };
+        renderWizardState();
+    }
+
+    function getWizardState() {
+        return {
+            open: wizardOpen,
+            currentStep: wizardCurrentStep,
+            sessionCompleted: wizardSessionCompleted,
+            allRequiredReady: areAllRequiredStepsReady(),
+            firstUnmetStep: getFirstUnmetStep(),
+            hasPendingStartCallback: typeof pendingBroadcastStartCallback === 'function'
+        };
     }
 
     function installBroadcastStartGuard() {
@@ -378,11 +834,16 @@
                 }
 
                 const pf = await evaluatePreflightChecks();
-                if (pf && pf.all_ready === true) {
+                const allRequiredReady = areAllRequiredStepsReady(pf);
+                if (wizardSessionCompleted && allRequiredReady) {
                     return origFn.apply(this, args);
                 }
 
-                openPreflightWarningModal(pf, () => origFn.apply(this, args));
+                await openPrepWizard({
+                    manual: false,
+                    pendingStartCallback: () => origFn.apply(this, args),
+                    preflightData: pf
+                });
                 return null;
             };
             wrapped.__preflightGuarded = true;
@@ -392,7 +853,7 @@
     }
 
     // ------------------------------------------------------------------
-    // 4. R2: 장면(Scene) 원클릭 프리셋
+    // 2. R2: 장면(Scene) 원클릭 프리셋
     // ------------------------------------------------------------------
     let activeSceneId = '';
 
@@ -565,32 +1026,74 @@
     }
 
     // ------------------------------------------------------------------
-    // 5. 초기화 & 전역 API 노출
+    // 3. DOM 바인딩 & 전역 API 노출
     // ------------------------------------------------------------------
+    function bindClickIfUnbound(id, handler) {
+        const el = document.getElementById(id);
+        if (!el || (el.dataset && el.dataset.assistBound)) return;
+        if (typeof el.getAttribute === 'function' && el.getAttribute('onclick')) return;
+        if (el.dataset) el.dataset.assistBound = '1';
+        el.addEventListener('click', handler);
+    }
+
+    function bindWizardDomEvents() {
+        const paymentForm = document.getElementById('wizardPaymentForm');
+        if (paymentForm && (!paymentForm.dataset || !paymentForm.dataset.assistBound)) {
+            if (paymentForm.dataset) paymentForm.dataset.assistBound = '1';
+            paymentForm.addEventListener('submit', saveWizardPaymentAccount);
+        }
+
+        bindClickIfUnbound('btnOpenPrepWizard', () => openPrepWizard({ manual: true }));
+        bindClickIfUnbound('btnClosePrepWizard', () => closePrepWizard());
+        bindClickIfUnbound('btnWizardPrev', () => prevWizardStep());
+        bindClickIfUnbound('btnWizardNext', () => nextWizardStep());
+        bindClickIfUnbound('btnWizardStartBroadcast', () => completeWizardAndStartBroadcast());
+        bindClickIfUnbound('btnWizardPinProduct', () => pinWizardProduct());
+        bindClickIfUnbound('btnWizardRefreshCamera', () => evaluatePreflightChecks({ showToast: true }));
+        bindClickIfUnbound('btnWizardRefreshMic', () => evaluatePreflightChecks({ showToast: true }));
+        bindClickIfUnbound('btnWizardOpenQrCam', () => {
+            if (typeof global.openQrModal === 'function') global.openQrModal(1);
+        });
+        bindClickIfUnbound('btnWizardOpenVdoNinja', () => {
+            if (typeof global.openVdoNinjaModal === 'function') global.openVdoNinjaModal();
+        });
+        bindClickIfUnbound('btnWizardToggleWebcam', () => {
+            Promise.resolve(typeof global.toggleWebcam === 'function' && global.toggleWebcam())
+                .finally(() => evaluatePreflightChecks());
+        });
+        bindClickIfUnbound('btnWizardTogglePcMic', () => {
+            Promise.resolve(typeof global.toggleStudioPcMic === 'function' && global.toggleStudioPcMic())
+                .finally(() => evaluatePreflightChecks());
+        });
+
+        for (let step = 1; step <= 5; step += 1) {
+            bindClickIfUnbound(`wizardStepTab_${step}`, () => goToWizardStep(step));
+        }
+    }
+
     const StudioAssist = {
         evaluatePreflightChecks,
-        navigateToPreflightFix,
-        openPreflightPaymentModal,
-        closePreflightPaymentModal,
-        savePreflightPaymentAccount,
-        openPreflightWarningModal,
-        closePreflightWarningModal,
-        goToFirstPreflightFix,
-        forceStartBroadcastBypassPreflight,
+        openPrepWizard,
+        closePrepWizard,
+        goToWizardStep,
+        nextWizardStep,
+        prevWizardStep,
+        saveWizardPaymentAccount,
+        pinWizardProduct,
+        completeWizardAndStartBroadcast,
+        onRehearsalStateChange,
+        isWizardSessionCompleted: () => wizardSessionCompleted,
+        getWizardState,
+        getLatestPreflight: () => latestPreflightResult,
         applyScenePreset,
-        loadScenePresets,
-        getLatestPreflight: () => latestPreflightResult
+        loadScenePresets
     };
 
     global.StudioAssist = StudioAssist;
     Object.assign(global, {
         evaluatePreflightChecks,
-        openPreflightPaymentModal,
-        closePreflightPaymentModal,
-        savePreflightPaymentAccount,
-        closePreflightWarningModal,
-        goToFirstPreflightFix,
-        forceStartBroadcastBypassPreflight,
+        openPrepWizard,
+        closePrepWizard,
         applyScenePreset,
         loadScenePresets
     });
@@ -600,26 +1103,9 @@
 
     document.addEventListener('DOMContentLoaded', () => {
         installBroadcastStartGuard();
-
-        const paymentForm = document.getElementById('preflightPaymentForm');
-        if (paymentForm && !paymentForm.dataset.assistBound) {
-            paymentForm.dataset.assistBound = '1';
-            paymentForm.addEventListener('submit', savePreflightPaymentAccount);
-        }
-
-        const btnRefresh = document.getElementById('btnRefreshPreflight');
-        if (btnRefresh && !btnRefresh.dataset.assistBound) {
-            btnRefresh.dataset.assistBound = '1';
-            btnRefresh.addEventListener('click', () => evaluatePreflightChecks({ showToast: true }));
-        }
-
+        bindWizardDomEvents();
         evaluatePreflightChecks();
         loadScenePresets();
-
-        if (!preflightPollTimer) {
-            preflightPollTimer = setInterval(() => {
-                evaluatePreflightChecks();
-            }, 4000);
-        }
+        syncWizardPollTimer();
     });
 })(window);
