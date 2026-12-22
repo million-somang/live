@@ -2298,7 +2298,8 @@ def studio_portal_view():
     )
 
 
-_MONITOR_LAYOUT_PROGRAMS = ("obs_studio", "broadcast_chat", "host_prompter")
+_MONITOR_LAYOUT_PROGRAMS = ("unified_studio", "host_prompter")
+_LEGACY_MONITOR_LAYOUT_PROGRAMS = ("obs_studio", "broadcast_chat")
 
 
 def _portal_monitor_layout_key(user) -> str:
@@ -2312,11 +2313,42 @@ def _default_portal_monitor_layout() -> dict:
         "configured": False,
         "monitors": [],
         "assignments": {
-            "obs_studio": "unassigned",
-            "broadcast_chat": "unassigned",
+            "unified_studio": "unassigned",
             "host_prompter": "unassigned",
         },
         "updated_at": None,
+    }
+
+
+def _is_assigned_monitor_val(val) -> bool:
+    if val is None or val == "":
+        return False
+    if isinstance(val, str):
+        return val.strip().lower() not in ("", "unassigned")
+    if isinstance(val, dict):
+        mode = str(val.get("mode") or "").strip().lower()
+        key = str(val.get("monitorKey") or val.get("key") or "").strip().lower()
+        if mode == "unassigned" or key in ("", "unassigned"):
+            return False
+        return True
+    return True
+
+
+def _migrate_monitor_assignments(raw_assignments: dict) -> dict:
+    src = raw_assignments if isinstance(raw_assignments, dict) else {}
+    if "unified_studio" in src and src["unified_studio"] is not None:
+        unified_val = src["unified_studio"]
+    elif _is_assigned_monitor_val(src.get("obs_studio")):
+        unified_val = src["obs_studio"]
+    elif _is_assigned_monitor_val(src.get("broadcast_chat")):
+        unified_val = src["broadcast_chat"]
+    else:
+        unified_val = "unassigned"
+
+    host_val = src.get("host_prompter") if src.get("host_prompter") is not None else "unassigned"
+    return {
+        "unified_studio": unified_val,
+        "host_prompter": host_val,
     }
 
 
@@ -2460,14 +2492,32 @@ def api_portal_monitor_layout():
         if not isinstance(saved, dict):
             return jsonify({"status": "ok", "layout": _default_portal_monitor_layout()}), 200
         default_layout = _default_portal_monitor_layout()
+        raw_monitors = saved.get("monitors") if isinstance(saved.get("monitors"), list) else []
+        sanitized_monitors = []
+        for idx, monitor in enumerate(raw_monitors):
+            try:
+                sanitized_monitors.append(_sanitize_monitor_descriptor(monitor, idx))
+            except (ValueError, TypeError):
+                continue
+
         raw_assignments = saved.get("assignments") if isinstance(saved.get("assignments"), dict) else {}
-        merged_assignments = {
-            prog: raw_assignments.get(prog, "unassigned")
-            for prog in _MONITOR_LAYOUT_PROGRAMS
-        }
+        sanitized_candidates = {}
+        for prog in _MONITOR_LAYOUT_PROGRAMS + _LEGACY_MONITOR_LAYOUT_PROGRAMS:
+            if prog not in raw_assignments:
+                continue
+            val = raw_assignments[prog]
+            if prog == "unified_studio" and val is None:
+                sanitized_candidates[prog] = None
+                continue
+            try:
+                sanitized_candidates[prog] = _sanitize_monitor_assignment(val)
+            except (ValueError, TypeError):
+                sanitized_candidates[prog] = "unassigned"
+
+        merged_assignments = _migrate_monitor_assignments(sanitized_candidates)
         layout = {
             "configured": bool(saved.get("configured", True)),
-            "monitors": saved.get("monitors") if isinstance(saved.get("monitors"), list) else [],
+            "monitors": sanitized_monitors,
             "assignments": merged_assignments,
             "updated_at": saved.get("updated_at") or default_layout["updated_at"],
         }
@@ -2483,7 +2533,8 @@ def api_portal_monitor_layout():
     if not isinstance(raw_assignments, dict):
         return jsonify({"status": "error", "message": "assignments 객체가 필요합니다."}), 400
 
-    unknown_programs = [k for k in raw_assignments.keys() if k not in _MONITOR_LAYOUT_PROGRAMS]
+    allowed_programs = _MONITOR_LAYOUT_PROGRAMS + _LEGACY_MONITOR_LAYOUT_PROGRAMS
+    unknown_programs = [k for k in raw_assignments.keys() if k not in allowed_programs]
     if unknown_programs:
         return jsonify({"status": "error", "message": f"허용되지 않은 프로그램 키입니다: {', '.join(unknown_programs)}"}), 400
 
@@ -2493,11 +2544,14 @@ def api_portal_monitor_layout():
 
     try:
         sanitized_monitors = [_sanitize_monitor_descriptor(m, idx) for idx, m in enumerate(raw_monitors)]
-        sanitized_assignments = {
-            prog: _sanitize_monitor_assignment(raw_assignments.get(prog, "unassigned"))
-            for prog in _MONITOR_LAYOUT_PROGRAMS
-        }
-    except ValueError as exc:
+        validated_assignments = {}
+        for prog, val in raw_assignments.items():
+            if prog == "unified_studio" and val is None:
+                validated_assignments[prog] = None
+            else:
+                validated_assignments[prog] = _sanitize_monitor_assignment(val)
+        sanitized_assignments = _migrate_monitor_assignments(validated_assignments)
+    except (ValueError, TypeError) as exc:
         return jsonify({"status": "error", "message": f"잘못된 모니터 배치 설정입니다: {exc}"}), 400
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")

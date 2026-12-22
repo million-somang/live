@@ -597,8 +597,7 @@ class PortalPage:
     """Opaque-box Page Object Model for /portal multi-monitor discovery, assignment, and launch."""
 
     PROGRAM_LABELS = {
-        "obs_studio": re.compile(r"OBS\s*스튜디오"),
-        "broadcast_chat": re.compile(r"채팅\s*관리"),
+        "unified_studio": re.compile(r"통합\s*방송\s*·?\s*OBS\s*스튜디오"),
         "host_prompter": re.compile(r"호스트\s*프롬프트"),
     }
 

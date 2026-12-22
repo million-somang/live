@@ -42,8 +42,8 @@ def test_t2_f1_01_single_monitor(live_server, make_context):
     portal.click_discover()
 
     assert "Built-in Studio Laptop" in portal.monitor_section.inner_text()
-    chosen = portal.select_monitor_matching("broadcast_chat", "Built-in Studio Laptop")
-    assert portal.get_selected_value("broadcast_chat") == chosen["value"]
+    chosen = portal.select_monitor_matching("unified_studio", "Built-in Studio Laptop")
+    assert portal.get_selected_value("unified_studio") == chosen["value"]
     assert portal.pageerrors == []
 
 
@@ -59,7 +59,7 @@ def test_t2_f1_02_many_monitors_five_screens(live_server, make_context):
     for scr in PRESET_FIVE_MONITORS:
         assert scr["label"] in panel_text
 
-    opts_text = "\n".join(o["text"] for o in portal.get_options("obs_studio"))
+    opts_text = "\n".join(o["text"] for o in portal.get_options("unified_studio"))
     for scr in PRESET_FIVE_MONITORS:
         assert scr["label"] in opts_text
     assert portal.pageerrors == []
@@ -81,7 +81,7 @@ def test_t2_f1_03_negative_coordinates(live_server, make_context):
     assert "-1920" in panel_text
     assert "-1080" in panel_text
 
-    portal.select_monitor_matching("obs_studio", "Upper Left Neg")
+    portal.select_monitor_matching("unified_studio", "Upper Left Neg")
     saved = portal.save_layout()
     neg_mon = next(m for m in saved["layout"]["monitors"] if m["label"] == "Upper Left Neg")
     assert neg_mon["left"] == -1920
@@ -184,7 +184,7 @@ def test_t2_f1_07_high_dpi_and_taskbar_inset_avail_bounds(live_server, make_cont
     assert "3840" in panel_text and "2160" in panel_text
     assert "3760" in panel_text and "2060" in panel_text
 
-    portal.select_monitor_matching("obs_studio", "HiDPI Docked 4K")
+    portal.select_monitor_matching("unified_studio", "HiDPI Docked 4K")
     saved = portal.save_layout()
     mon = saved["layout"]["monitors"][0]
     assert mon["devicePixelRatio"] == 2.5
@@ -200,61 +200,57 @@ def test_t2_f1_07_high_dpi_and_taskbar_inset_avail_bounds(live_server, make_cont
 
 
 @pytest.mark.f2
-def test_t2_f2_01_all_three_programs_assigned_to_same_monitor(live_server, make_context):
-    """T2-F2-01: Assigning all 3 programs to the same single monitor succeeds and persists."""
+def test_t2_f2_01_all_two_programs_assigned_to_same_monitor(live_server, make_context):
+    """T2-F2-01: Assigning both programs to the same single monitor succeeds and persists."""
     ctx = make_context(VirtualEnvConfig(screens=PRESET_DUAL_MONITORS))
     portal = PortalPage(ctx.new_page(), live_server.base_url)
     portal.goto()
     portal.click_discover()
 
-    o1 = portal.select_monitor_matching("obs_studio", "Dell 27 QHD")
-    o2 = portal.select_monitor_matching("broadcast_chat", "Dell 27 QHD")
-    o3 = portal.select_monitor_matching("host_prompter", "Dell 27 QHD")
+    o1 = portal.select_monitor_matching("unified_studio", "Dell 27 QHD")
+    o2 = portal.select_monitor_matching("host_prompter", "Dell 27 QHD")
     saved = portal.save_layout()
 
-    assert o1["value"] == o2["value"] == o3["value"]
+    assert o1["value"] == o2["value"]
     assert saved["status"] == "ok"
     assert portal.pageerrors == []
 
 
 @pytest.mark.f2
-def test_t2_f2_02_all_three_programs_set_to_unassigned(live_server, make_context):
-    """T2-F2-02: Switching all 3 programs back to '미배치' saves an all-unassigned configuration."""
+def test_t2_f2_02_all_two_programs_set_to_unassigned(live_server, make_context):
+    """T2-F2-02: Switching both programs back to '미배치' saves an all-unassigned configuration."""
     ctx = make_context(VirtualEnvConfig(screens=PRESET_DUAL_MONITORS))
     portal = PortalPage(ctx.new_page(), live_server.base_url)
     portal.goto()
     portal.click_discover()
 
-    portal.select_monitor_matching("obs_studio", "LG FHD Primary")
-    portal.select_monitor_matching("broadcast_chat", "Dell 27 QHD")
-    portal.select_monitor_matching("host_prompter", "LG FHD Primary")
+    portal.select_monitor_matching("unified_studio", "LG FHD Primary")
+    portal.select_monitor_matching("host_prompter", "Dell 27 QHD")
     portal.save_layout()
 
-    for prog in ("obs_studio", "broadcast_chat", "host_prompter"):
+    for prog in ("unified_studio", "host_prompter"):
         portal.select_unassigned(prog)
     saved = portal.save_layout()
 
-    for prog in ("obs_studio", "broadcast_chat", "host_prompter"):
+    for prog in ("unified_studio", "host_prompter"):
         assert saved["layout"]["assignments"][prog] == "unassigned"
         assert "미배치" in portal.get_selected_text(prog)
 
 
 @pytest.mark.f2
-def test_t2_f2_03_partial_assignment_one_assigned_two_unassigned(live_server, make_context):
-    """T2-F2-03: Assigning only 1 program and leaving 2 as '미배치' preserves exact partial selection."""
+def test_t2_f2_03_partial_assignment_one_assigned_one_unassigned(live_server, make_context):
+    """T2-F2-03: Assigning only 1 program and leaving 1 as '미배치' preserves exact partial selection."""
     ctx = make_context(VirtualEnvConfig(screens=PRESET_DUAL_MONITORS))
     portal = PortalPage(ctx.new_page(), live_server.base_url)
     portal.goto()
     portal.click_discover()
 
-    portal.select_unassigned("obs_studio")
-    portal.select_unassigned("broadcast_chat")
+    portal.select_unassigned("unified_studio")
     host_opt = portal.select_monitor_matching("host_prompter", "Dell 27 QHD")
     portal.save_layout()
 
     portal.page.reload(wait_until="domcontentloaded")
-    assert "미배치" in portal.get_selected_text("obs_studio")
-    assert "미배치" in portal.get_selected_text("broadcast_chat")
+    assert "미배치" in portal.get_selected_text("unified_studio")
     expect(portal.program_select("host_prompter")).to_have_value(host_opt["value"], timeout=8000)
 
 
@@ -267,28 +263,23 @@ def test_t2_f2_04_rapid_consecutive_switching_before_save(live_server, make_cont
     portal.click_discover()
 
     for _ in range(3):
-        portal.select_monitor_matching("obs_studio", "Left Studio FHD")
-        portal.select_monitor_matching("obs_studio", "Center Primary FHD")
-        portal.select_unassigned("obs_studio")
+        portal.select_monitor_matching("unified_studio", "Left Studio FHD")
+        portal.select_monitor_matching("unified_studio", "Center Primary FHD")
+        portal.select_unassigned("unified_studio")
 
-        portal.select_monitor_matching("broadcast_chat", "Right Prompter QHD")
-        portal.select_monitor_matching("broadcast_chat", "Left Studio FHD")
-
+        portal.select_monitor_matching("host_prompter", "Right Prompter QHD")
         portal.select_unassigned("host_prompter")
         portal.select_monitor_matching("host_prompter", "Center Primary FHD")
 
-    final_obs = portal.select_monitor_matching("obs_studio", "Right Prompter QHD")
-    final_chat = portal.select_unassigned("broadcast_chat")
+    final_studio = portal.select_monitor_matching("unified_studio", "Right Prompter QHD")
     final_host = portal.select_monitor_matching("host_prompter", "Left Studio FHD")
     portal.save_layout()
 
-    assert portal.get_selected_value("obs_studio") == final_obs["value"]
-    assert portal.get_selected_value("broadcast_chat") == final_chat
+    assert portal.get_selected_value("unified_studio") == final_studio["value"]
     assert portal.get_selected_value("host_prompter") == final_host["value"]
 
     portal.page.reload(wait_until="domcontentloaded")
-    expect(portal.program_select("obs_studio")).to_have_value(final_obs["value"], timeout=8000)
-    assert "미배치" in portal.get_selected_text("broadcast_chat")
+    expect(portal.program_select("unified_studio")).to_have_value(final_studio["value"], timeout=8000)
     expect(portal.program_select("host_prompter")).to_have_value(final_host["value"], timeout=8000)
 
 
@@ -312,17 +303,19 @@ def test_t2_f2_05_special_character_xss_and_identical_hardware_labels(live_serve
     assert "Dell U2723QE" in panel_text
     assert "<img" in panel_text
 
-    # Select first and second identical Dell U2723QE monitors independently
-    first_dell = portal.select_monitor_matching("obs_studio", "Dell U2723QE", occurrence=0)
-    second_dell = portal.select_monitor_matching("broadcast_chat", "Dell U2723QE", occurrence=1)
+    # Select second identical Dell U2723QE and XSS-labeled 4K monitor independently
+    second_dell = portal.select_monitor_matching("unified_studio", "Dell U2723QE", occurrence=1)
     xss_opt = portal.select_monitor_matching("host_prompter", "4K")
 
+    first_dell = next(
+        o for o in portal.get_options("unified_studio")
+        if "Dell U2723QE" in o["text"] and o["value"] != second_dell["value"]
+    )
     assert first_dell["value"] != second_dell["value"]
     portal.save_layout()
 
     portal.page.reload(wait_until="domcontentloaded")
-    expect(portal.program_select("obs_studio")).to_have_value(first_dell["value"], timeout=8000)
-    expect(portal.program_select("broadcast_chat")).to_have_value(second_dell["value"], timeout=8000)
+    expect(portal.program_select("unified_studio")).to_have_value(second_dell["value"], timeout=8000)
     expect(portal.program_select("host_prompter")).to_have_value(xss_opt["value"], timeout=8000)
     assert portal.monitor_section.locator("img").count() == 0
     assert portal.page.evaluate("() => Boolean(window.__xssTriggered)") is False
@@ -340,8 +333,7 @@ def test_t2_f3_01_disconnected_stale_monitor_preserved_not_overwritten(live_serv
     p1 = PortalPage(ctx1.new_page(), live_server.base_url)
     p1.goto()
     p1.click_discover()
-    obs_m1 = p1.select_monitor_matching("obs_studio", "Left Studio FHD")
-    chat_m2 = p1.select_monitor_matching("broadcast_chat", "Center Primary FHD")
+    studio_m1 = p1.select_monitor_matching("unified_studio", "Left Studio FHD")
     host_m3 = p1.select_monitor_matching("host_prompter", "Right Prompter QHD")
     p1.save_layout()
 
@@ -351,8 +343,7 @@ def test_t2_f3_01_disconnected_stale_monitor_preserved_not_overwritten(live_serv
     p2 = PortalPage(ctx2.new_page(), live_server.base_url)
     p2.goto()
 
-    expect(p2.program_select("obs_studio")).to_have_value(obs_m1["value"], timeout=8000)
-    expect(p2.program_select("broadcast_chat")).to_have_value(chat_m2["value"], timeout=8000)
+    expect(p2.program_select("unified_studio")).to_have_value(studio_m1["value"], timeout=8000)
     expect(p2.program_select("host_prompter")).to_have_value(host_m3["value"], timeout=8000)
 
     panel_text = p2.monitor_section.inner_text()
@@ -367,8 +358,7 @@ def test_t2_f3_02_multi_user_isolation_on_same_sqlite_db(live_server, make_conte
     portal_a = PortalPage(ctx_a.new_page(), live_server.base_url)
     portal_a.goto()
     portal_a.click_discover()
-    a_obs = portal_a.select_monitor_matching("obs_studio", "Dell 27 QHD")
-    a_chat = portal_a.select_monitor_matching("broadcast_chat", "Dell 27 QHD")
+    a_studio = portal_a.select_monitor_matching("unified_studio", "Dell 27 QHD")
     portal_a.select_unassigned("host_prompter")
     portal_a.save_layout()
 
@@ -378,26 +368,22 @@ def test_t2_f3_02_multi_user_isolation_on_same_sqlite_db(live_server, make_conte
     portal_b.goto()
     portal_b.click_discover()
 
-    assert "미배치" in portal_b.get_selected_text("obs_studio")
-    assert "Dell 27 QHD" not in portal_b.get_selected_text("broadcast_chat")
+    assert "Dell 27 QHD" not in portal_b.get_selected_text("unified_studio")
     assert "미배치" in portal_b.get_selected_text("host_prompter")
 
     # Operator B saves a different config
-    portal_b.select_unassigned("obs_studio")
-    b_chat = portal_b.select_monitor_matching("broadcast_chat", "LG FHD Primary")
+    portal_b.select_unassigned("unified_studio")
     b_host = portal_b.select_monitor_matching("host_prompter", "Dell 27 QHD")
     portal_b.save_layout()
 
     # Verify Operator A's config remains intact
     portal_a.page.reload(wait_until="domcontentloaded")
-    expect(portal_a.program_select("obs_studio")).to_have_value(a_obs["value"], timeout=8000)
-    expect(portal_a.program_select("broadcast_chat")).to_have_value(a_chat["value"], timeout=8000)
+    expect(portal_a.program_select("unified_studio")).to_have_value(a_studio["value"], timeout=8000)
     assert "미배치" in portal_a.get_selected_text("host_prompter")
 
-    # Verify Operator B's config remains intact across all 3 programs
+    # Verify Operator B's config remains intact across both programs
     portal_b.page.reload(wait_until="domcontentloaded")
-    assert "미배치" in portal_b.get_selected_text("obs_studio")
-    expect(portal_b.program_select("broadcast_chat")).to_have_value(b_chat["value"], timeout=8000)
+    assert "미배치" in portal_b.get_selected_text("unified_studio")
     expect(portal_b.program_select("host_prompter")).to_have_value(b_host["value"], timeout=8000)
 
 
@@ -409,9 +395,8 @@ def test_t2_f3_03_malformed_corrupted_localstorage_fallback(live_server, make_co
     portal.goto()
     portal.click_discover()
 
-    obs_sel = portal.select_monitor_matching("obs_studio", "Dell 27 QHD")
-    chat_sel = portal.select_monitor_matching("broadcast_chat", "LG FHD Primary")
-    portal.select_unassigned("host_prompter")
+    studio_sel = portal.select_monitor_matching("unified_studio", "Dell 27 QHD")
+    host_sel = portal.select_monitor_matching("host_prompter", "LG FHD Primary")
     portal.save_layout()
 
     # Phase 1: Corrupt all existing localStorage keys with invalid JSON
@@ -424,22 +409,22 @@ def test_t2_f3_03_malformed_corrupted_localstorage_fallback(live_server, make_co
         }"""
     )
     portal.page.reload(wait_until="domcontentloaded")
-    expect(portal.program_select("obs_studio")).to_have_value(obs_sel["value"], timeout=8000)
-    expect(portal.program_select("broadcast_chat")).to_have_value(chat_sel["value"], timeout=8000)
+    expect(portal.program_select("unified_studio")).to_have_value(studio_sel["value"], timeout=8000)
+    expect(portal.program_select("host_prompter")).to_have_value(host_sel["value"], timeout=8000)
     assert portal.pageerrors == []
 
-    # Phase 2: Overwrite localStorage keys with wrong-schema JSON
+    # Phase 2: Overwrite localStorage keys with wrong-schema JSON (assignments: 12345)
     portal.page.evaluate(
         """() => {
             const keys = Object.keys(window.localStorage);
             for (const k of keys) {
-                window.localStorage.setItem(k, JSON.stringify({ monitors: "invalid", assignments: 12345 }));
+                window.localStorage.setItem(k, JSON.stringify({ configured: true, monitors: "invalid", assignments: 12345 }));
             }
         }"""
     )
     portal.page.reload(wait_until="domcontentloaded")
-    expect(portal.program_select("obs_studio")).to_have_value(obs_sel["value"], timeout=8000)
-    expect(portal.program_select("broadcast_chat")).to_have_value(chat_sel["value"], timeout=8000)
+    expect(portal.program_select("unified_studio")).to_have_value(studio_sel["value"], timeout=8000)
+    expect(portal.program_select("host_prompter")).to_have_value(host_sel["value"], timeout=8000)
     assert portal.pageerrors == []
 
 
@@ -458,9 +443,8 @@ def test_t2_f3_04_session_logout_and_fresh_context_relogin(server_factory, brows
         portal1.goto()
         portal1.click_discover()
 
-        obs_sel = portal1.select_monitor_matching("obs_studio", "Dell 27 QHD")
+        studio_sel = portal1.select_monitor_matching("unified_studio", "Dell 27 QHD")
         host_sel = portal1.select_monitor_matching("host_prompter", "LG FHD Primary")
-        portal1.select_unassigned("broadcast_chat")
         portal1.save_layout()
 
         p1.goto(f"{srv.base_url}/auth/logout", wait_until="domcontentloaded")
@@ -477,8 +461,7 @@ def test_t2_f3_04_session_logout_and_fresh_context_relogin(server_factory, brows
         portal2 = PortalPage(p2, srv.base_url)
         portal2.goto()
 
-        expect(portal2.program_select("obs_studio")).to_have_value(obs_sel["value"], timeout=8000)
-        assert "미배치" in portal2.get_selected_text("broadcast_chat")
+        expect(portal2.program_select("unified_studio")).to_have_value(studio_sel["value"], timeout=8000)
         expect(portal2.program_select("host_prompter")).to_have_value(host_sel["value"], timeout=8000)
     finally:
         ctx2.close()
@@ -492,18 +475,18 @@ def test_t2_f3_05_invalid_payload_and_csrf_rejection_on_api(live_server, make_co
     portal.goto()
     portal.click_discover()
 
-    obs_sel = portal.select_monitor_matching("obs_studio", "Dell 27 QHD")
-    portal.select_monitor_matching("broadcast_chat", "LG FHD Primary")
+    studio_sel = portal.select_monitor_matching("unified_studio", "Dell 27 QHD")
     portal.select_unassigned("host_prompter")
     portal.save_layout()
 
     csrf_token = portal.page.locator('meta[name="csrf-token"]').get_attribute("content")
     assert csrf_token
 
-    api_url = f"{live_server.base_url}/api/portal/monitor-layout"
+    obs_base = portal.page.evaluate("() => window.__OBS_BASE_URL__ || ''")
+    api_url = f"{live_server.base_url}{obs_base}/api/portal/monitor-layout"
     valid_payload = {
         "monitors": [],
-        "assignments": {"obs_studio": "unassigned", "broadcast_chat": "unassigned", "host_prompter": "unassigned"},
+        "assignments": {"unified_studio": "unassigned", "host_prompter": "unassigned"},
     }
 
     # 1. Missing CSRF token -> 403
@@ -526,7 +509,7 @@ def test_t2_f3_05_invalid_payload_and_csrf_rejection_on_api(live_server, make_co
         headers=headers,
         data={
             "monitors": [{"key": "m1", "index": 0, "width": 999999, "height": 1080, "left": 0, "top": 0}],
-            "assignments": {"obs_studio": "m1", "broadcast_chat": "unassigned", "host_prompter": "unassigned"},
+            "assignments": {"unified_studio": "m1", "host_prompter": "unassigned"},
         },
     )
     assert r_bad_coord.status == 400
@@ -538,17 +521,28 @@ def test_t2_f3_05_invalid_payload_and_csrf_rejection_on_api(live_server, make_co
         headers=headers,
         data={
             "monitors": too_many,
-            "assignments": {"obs_studio": "unassigned", "broadcast_chat": "unassigned", "host_prompter": "unassigned"},
+            "assignments": {"unified_studio": "unassigned", "host_prompter": "unassigned"},
         },
     )
     assert r_too_many.status == 400
 
+    # 5. Malformed legacy key even when canonical keys are valid -> 400
+    r_bad_legacy = ctx.request.post(
+        api_url,
+        headers=headers,
+        data={
+            "monitors": [],
+            "assignments": {"unified_studio": "unassigned", "obs_studio": 12345, "host_prompter": "unassigned"},
+        },
+    )
+    assert r_bad_legacy.status == 400
+
     # Verify previously saved layout remains intact
     r_get = ctx.request.get(api_url)
     assert r_get.status == 200
-    saved_assign = r_get.json()["layout"]["assignments"]["obs_studio"]
+    saved_assign = r_get.json()["layout"]["assignments"]["unified_studio"]
     saved_key = saved_assign["monitorKey"] if isinstance(saved_assign, dict) else saved_assign
-    assert saved_key == obs_sel["value"]
+    assert saved_key == studio_sel["value"]
 
 
 @pytest.mark.f3
@@ -577,13 +571,13 @@ def test_t2_f3_06_unauthenticated_access_guard(live_server, make_context):
 
 @pytest.mark.f4
 def test_t2_f4_01_all_unassigned_launch_zero_popups_and_notice(live_server, make_context):
-    """T2-F4-01: Launching when all 3 programs are '미배치' opens 0 popups and shows a clear guidance message."""
+    """T2-F4-01: Launching when both programs are '미배치' opens 0 popups and shows a clear guidance message."""
     ctx = make_context(VirtualEnvConfig(screens=PRESET_DUAL_MONITORS))
     portal = PortalPage(ctx.new_page(), live_server.base_url)
     portal.goto()
     portal.click_discover()
 
-    for prog in ("obs_studio", "broadcast_chat", "host_prompter"):
+    for prog in ("unified_studio", "host_prompter"):
         portal.select_unassigned(prog)
     portal.save_layout()
 
@@ -597,8 +591,8 @@ def test_t2_f4_01_all_unassigned_launch_zero_popups_and_notice(live_server, make
 
 
 @pytest.mark.f4
-def test_t2_f4_02_partial_popup_blocking_one_of_three_blocked(live_server, make_context):
-    """T2-F4-02: Blocking only /host popup opens the other 2 windows and warns specifically about the blocked program."""
+def test_t2_f4_02_partial_popup_blocking_one_of_two_blocked(live_server, make_context):
+    """T2-F4-02: Blocking only /host popup opens /live-studio and warns specifically about the blocked program."""
     ctx = make_context(
         VirtualEnvConfig(
             screens=PRESET_TRIPLE_MONITORS,
@@ -609,14 +603,12 @@ def test_t2_f4_02_partial_popup_blocking_one_of_three_blocked(live_server, make_
     portal.goto()
     portal.click_discover()
 
-    portal.select_monitor_matching("obs_studio", "Left Studio FHD")
-    portal.select_monitor_matching("broadcast_chat", "Center Primary FHD")
+    portal.select_monitor_matching("unified_studio", "Left Studio FHD")
     portal.select_monitor_matching("host_prompter", "Right Prompter QHD")
     portal.save_layout()
 
-    result = portal.launch_control_tower(expected_popups=2)
-    assert_bounds_match_monitor(result, "/overlay/studio", PRESET_TRIPLE_MONITORS[0])
-    assert_bounds_match_monitor(result, "/broadcast", PRESET_TRIPLE_MONITORS[1])
+    result = portal.launch_control_tower(expected_popups=1)
+    assert_bounds_match_monitor(result, "/live-studio", PRESET_TRIPLE_MONITORS[0])
     assert result.find_open_call("/host")["blocked"] is True
 
     alert_text = portal.monitor_section.inner_text()
@@ -638,9 +630,8 @@ def test_t2_f4_03_total_popup_blocking_all_blocked(live_server, make_context):
     portal.goto()
     portal.click_discover()
 
-    portal.select_monitor_matching("obs_studio", "LG FHD Primary")
-    portal.select_monitor_matching("broadcast_chat", "Dell 27 QHD")
-    portal.select_unassigned("host_prompter")
+    portal.select_monitor_matching("unified_studio", "LG FHD Primary")
+    portal.select_monitor_matching("host_prompter", "Dell 27 QHD")
     portal.save_layout()
 
     result = portal.launch_control_tower(expected_popups=0)
@@ -674,13 +665,12 @@ def test_t2_f4_04_taskbar_work_area_vs_raw_screen_bounds(live_server, make_conte
     portal.goto()
     portal.click_discover()
 
-    portal.select_monitor_matching("obs_studio", "Taskbar Inset QHD")
-    portal.select_unassigned("broadcast_chat")
+    portal.select_monitor_matching("unified_studio", "Taskbar Inset QHD")
     portal.select_unassigned("host_prompter")
     portal.save_layout()
 
     result = portal.launch_control_tower(expected_popups=1)
-    assert_bounds_match_monitor(result, "/overlay/studio", screens[1])
+    assert_bounds_match_monitor(result, "/live-studio", screens[1])
 
 
 @pytest.mark.f4
@@ -705,13 +695,12 @@ def test_t2_f4_05_negative_monitor_coordinate_launch(live_server, make_context):
     portal.goto()
     portal.click_discover()
 
-    portal.select_unassigned("obs_studio")
-    portal.select_monitor_matching("broadcast_chat", "Negative Left Upper")
+    portal.select_monitor_matching("unified_studio", "Negative Left Upper")
     portal.select_unassigned("host_prompter")
     portal.save_layout()
 
     result = portal.launch_control_tower(expected_popups=1)
-    assert_bounds_match_monitor(result, "/broadcast", screens[0])
+    assert_bounds_match_monitor(result, "/live-studio", screens[0])
 
 
 @pytest.mark.f4
@@ -722,12 +711,82 @@ def test_t2_f4_06_synchronous_launch_inside_click_handler(live_server, make_cont
     portal.goto()
     portal.click_discover()
 
-    portal.select_monitor_matching("obs_studio", "Left Studio FHD")
-    portal.select_monitor_matching("broadcast_chat", "Center Primary FHD")
+    portal.select_monitor_matching("unified_studio", "Left Studio FHD")
     portal.select_monitor_matching("host_prompter", "Right Prompter QHD")
     portal.save_layout()
 
-    result = portal.launch_control_tower(expected_popups=3)
-    assert len(result.open_calls) == 3
+    result = portal.launch_control_tower(expected_popups=2)
+    assert len(result.open_calls) == 2
     for call in result.open_calls:
         assert call["calledSynchronouslyInClick"] is True, f"window.open was not synchronous in click handler: {call}"
+
+
+@pytest.mark.f3
+def test_t2_f3_07_legacy_localstorage_migration_and_normalization(live_server, make_context):
+    """T2-F3-07: Legacy 3-key localStorage (obs_studio/broadcast_chat) migrates to unified_studio and normalizes cleanly."""
+    ctx = make_context(VirtualEnvConfig(screens=PRESET_TRIPLE_MONITORS))
+    portal = PortalPage(ctx.new_page(), live_server.base_url)
+    portal.goto()
+    portal.click_discover()
+
+    studio_opt = portal.select_monitor_matching("unified_studio", "Left Studio FHD")
+    chat_alt_opt = next(
+        o for o in portal.get_options("unified_studio")
+        if "Center Primary FHD" in o["text"]
+    )
+    host_opt = portal.select_monitor_matching("host_prompter", "Right Prompter QHD")
+
+    user_id = portal.page.locator("#monitorLayoutPanel").get_attribute("data-studio-user-id")
+    ls_key = f"live_os_monitor_layout_v1_u{user_id}" if user_id else "live_os_monitor_layout_v1"
+
+    # Case 1: obs_studio takes priority over broadcast_chat, and localStorage rewrites to 2 canonical keys
+    portal.page.evaluate(
+        """({ key, obsKey, chatKey, hostKey }) => {
+            window.localStorage.setItem(key, JSON.stringify({
+                configured: true,
+                monitors: [],
+                assignments: {
+                    obs_studio: obsKey,
+                    broadcast_chat: chatKey,
+                    host_prompter: hostKey,
+                },
+                updated_at: '2026-12-22 10:00:00',
+            }));
+        }""",
+        {
+            "key": ls_key,
+            "obsKey": studio_opt["value"],
+            "chatKey": chat_alt_opt["value"],
+            "hostKey": host_opt["value"],
+        },
+    )
+    portal.page.reload(wait_until="domcontentloaded")
+    expect(portal.program_select("unified_studio")).to_have_value(studio_opt["value"], timeout=8000)
+    expect(portal.program_select("host_prompter")).to_have_value(host_opt["value"], timeout=8000)
+
+    normalized_1 = portal.page.evaluate("(k) => JSON.parse(window.localStorage.getItem(k))", ls_key)
+    assert set(normalized_1["assignments"].keys()) == {"unified_studio", "host_prompter"}
+    assert portal.pageerrors == []
+
+    # Case 2: broadcast_chat fallback when obs_studio is unassigned
+    portal.page.evaluate(
+        """({ key, chatKey }) => {
+            window.localStorage.setItem(key, JSON.stringify({
+                configured: true,
+                monitors: [],
+                assignments: {
+                    obs_studio: 'unassigned',
+                    broadcast_chat: chatKey,
+                    host_prompter: 'unassigned',
+                },
+                updated_at: '2026-12-22 10:01:00',
+            }));
+        }""",
+        {"key": ls_key, "chatKey": chat_alt_opt["value"]},
+    )
+    portal.page.reload(wait_until="domcontentloaded")
+    expect(portal.program_select("unified_studio")).to_have_value(chat_alt_opt["value"], timeout=8000)
+    assert "미배치" in portal.get_selected_text("host_prompter")
+    normalized_2 = portal.page.evaluate("(k) => JSON.parse(window.localStorage.getItem(k))", ls_key)
+    assert set(normalized_2["assignments"].keys()) == {"unified_studio", "host_prompter"}
+    assert portal.pageerrors == []

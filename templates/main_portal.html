@@ -9,725 +9,1224 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/light_theme.css">
     <style>
-        :root {
-            --bg-color: #f4f6f9;
-            --card-bg: #ffffff;
-            --card-border: #e2e8f0;
-            --primary: #2563eb;
-            --primary-hover: #1d4ed8;
-            --text-main: #0f172a;
-            --text-muted: #64748b;
-            --accent-green: #059669;
-            --accent-cyan: #0284c7;
-            --accent-purple: #4f46e5;
-            --accent-orange: #d97706;
-        }
-
         * {
             box-sizing: border-box;
             margin: 0;
             padding: 0;
             font-family: 'Pretendard', -apple-system, BlinkMacSystemFont, system-ui, Roboto, sans-serif;
         }
-
-        body {
-            background-color: var(--bg-color);
-            color: var(--text-main);
-            min-height: 100vh;
-            padding: 24px;
-        }
-
-        .container {
-            max-width: 1240px;
-            margin: 0 auto;
-            display: flex;
-            flex-direction: column;
-            gap: 24px;
-        }
-
-        /* 히어로 KPI 배너 */
-        .hero-banner {
-            background: linear-gradient(135deg, #ffffff 0%, #eff6ff 100%);
-            border: 1px solid #bfdbfe;
-            border-radius: 20px;
-            padding: 28px 32px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 20px;
-            box-shadow: 0 4px 16px rgba(37, 99, 235, 0.06);
-        }
-
-        .hero-title h2 {
-            font-size: 1.65rem;
-            font-weight: 800;
-            margin-bottom: 6px;
-            letter-spacing: -0.5px;
-            color: #0f172a;
-        }
-
-        .hero-title p {
-            color: #475569;
-            font-size: 0.95rem;
-        }
-
-        .quick-live-btn {
-            background: #e11d48;
-            color: white;
-            text-decoration: none;
-            padding: 12px 24px;
-            border-radius: 12px;
-            font-weight: 700;
-            font-size: 1rem;
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            box-shadow: 0 4px 12px rgba(225, 29, 72, 0.25);
-            transition: transform 0.2s, background 0.2s;
-        }
-
-        .quick-live-btn:hover {
-            transform: translateY(-1px);
-            background: #be123c;
-        }
-
-        .hero-actions {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            flex-wrap: wrap;
-        }
-
-        .quick-mall-btn,
-        .quick-mall-admin-btn {
-            text-decoration: none;
-            padding: 12px 18px;
-            border-radius: 12px;
-            font-weight: 700;
-            font-size: 0.95rem;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            transition: transform 0.2s, background 0.2s, border-color 0.2s;
-        }
-
-        .quick-mall-btn {
-            background: #4f46e5;
-            color: #ffffff;
-            box-shadow: 0 4px 12px rgba(79, 70, 229, 0.22);
-        }
-
-        .quick-mall-btn:hover {
-            transform: translateY(-1px);
-            background: #4338ca;
-        }
-
-        .quick-mall-admin-btn {
-            background: #ffffff;
-            color: #0f172a;
-            border: 1px solid #cbd5e1;
-            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
-        }
-
-        .quick-mall-admin-btn:hover {
-            transform: translateY(-1px);
-            background: #f8fafc;
-            border-color: #94a3b8;
-        }
-
-        /* KPI 메트릭 그리드 */
-        .kpi-grid {
-            display: grid;
-            grid-template-columns: repeat(4, 1fr);
-            gap: 16px;
-        }
-
-        @media (max-width: 900px) {
-            .kpi-grid {
-                grid-template-columns: repeat(2, 1fr);
-            }
-        }
-
-        .kpi-card {
-            background: #ffffff;
-            border: 1px solid var(--card-border);
-            border-radius: 16px;
-            padding: 20px;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-            position: relative;
-            overflow: hidden;
-            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
-        }
-
-        .kpi-card::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            height: 3px;
-            background: var(--kpi-color, #2563eb);
-        }
-
-        .kpi-label {
-            font-size: 0.85rem;
-            color: var(--text-muted);
-            font-weight: 600;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }
-
-        .kpi-value {
-            font-size: 1.7rem;
-            font-weight: 800;
-            color: #0f172a;
-            letter-spacing: -0.5px;
-        }
-
-        .kpi-sub {
-            font-size: 0.78rem;
-            color: var(--text-muted);
-        }
-
-        /* 4대 핵심 서비스 네비게이션 카드 그리드 */
-        .service-grid {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 18px;
-        }
-
-        @media (max-width: 1000px) {
-            .service-grid {
-                grid-template-columns: repeat(2, 1fr);
-            }
-        }
-
-        @media (max-width: 650px) {
-            .service-grid {
-                grid-template-columns: 1fr;
-            }
-        }
-
-        .service-card {
-            background: var(--card-bg);
-            backdrop-filter: blur(12px);
-            border: 1px solid var(--card-border);
-            border-radius: 18px;
-            padding: 26px 22px;
-            display: flex;
-            flex-direction: column;
-            gap: 14px;
-            text-decoration: none;
-            color: inherit;
-            transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-            position: relative;
-        }
-
-        .service-card:hover {
-            transform: translateY(-4px);
-            border-color: var(--service-color);
-            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.3), 0 0 20px var(--service-glow);
-        }
-
-        .service-icon {
-            width: 52px;
-            height: 52px;
-            border-radius: 14px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 1.6rem;
-            background: var(--service-glow);
-            color: var(--service-color);
-            border: 1px solid var(--service-color);
-        }
-
-        .service-title {
-            font-size: 1.2rem;
-            font-weight: 700;
-            color: #fff;
-        }
-
-        .service-desc {
-            font-size: 0.88rem;
-            color: var(--text-muted);
-            line-height: 1.45;
-            flex: 1;
-        }
-
-        .service-arrow {
-            font-size: 0.85rem;
-            font-weight: 700;
-            color: var(--service-color);
-            display: flex;
-            align-items: center;
-            gap: 4px;
-            margin-top: 4px;
-        }
-
-        /* 하단 2분할 섹션 */
-        .bottom-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 20px;
-        }
-
-        @media (max-width: 900px) {
-            .bottom-grid {
-                grid-template-columns: 1fr;
-            }
-        }
-
-        .box {
-            background: var(--card-bg);
-            backdrop-filter: blur(12px);
-            border: 1px solid var(--card-border);
-            border-radius: 16px;
-            padding: 22px;
-            display: flex;
-            flex-direction: column;
-            gap: 14px;
-        }
-
-        .box-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 1px solid var(--card-border);
-            padding-bottom: 12px;
-        }
-
-        .box-title {
-            font-size: 1.05rem;
-            font-weight: 700;
-        }
-
-        .item-list {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-        }
-
-        .item-row {
-            background: rgba(15, 23, 42, 0.6);
-            border: 1px solid var(--card-border);
-            padding: 12px 16px;
-            border-radius: 12px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .badge-stock {
-            font-size: 0.78rem;
-            font-weight: 700;
-            padding: 3px 8px;
-            border-radius: 6px;
-            background: rgba(16, 185, 129, 0.15);
-            color: #34d399;
-        }
-
-        /* 다중 모니터 검색 & 창 자동 배치 설정 패널 (Clean Light Theme) */
-        .monitor-layout-card {
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
-            border-radius: 18px;
-            padding: 22px 24px;
-            box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-            color: #0f172a;
-        }
-
-        .ml-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 12px;
-            border-bottom: 1px solid #e2e8f0;
-            padding-bottom: 14px;
-        }
-
-        .ml-title-group {
-            display: flex;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 10px;
-        }
-
-        .ml-title {
-            font-size: 1.08rem;
-            font-weight: 800;
-            color: #0f172a;
-            letter-spacing: -0.3px;
-        }
-
-        .ml-perm-badge {
-            font-size: 0.76rem;
-            font-weight: 700;
-            padding: 4px 10px;
-            border-radius: 999px;
-            border: 1px solid #cbd5e1;
-            background: #f8fafc;
-            color: #475569;
-        }
-
-        .ml-badge-ok {
-            background: #ecfdf5;
-            border-color: #a7f3d0;
-            color: #047857;
-        }
-
-        .ml-badge-warn {
-            background: #fffbeb;
-            border-color: #fde68a;
-            color: #b45309;
-        }
-
-        .ml-badge-err {
-            background: #fef2f2;
-            border-color: #fecaca;
-            color: #b91c1c;
-        }
-
-        .ml-badge-neutral {
-            background: #f8fafc;
-            border-color: #cbd5e1;
-            color: #475569;
-        }
-
-        .ml-actions {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-
-        .ml-btn {
-            border-radius: 10px;
-            padding: 9px 15px;
-            font-size: 0.86rem;
-            font-weight: 700;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            transition: background 0.15s, border-color 0.15s, transform 0.12s;
-            border: 1px solid transparent;
-        }
-
-        .ml-btn:active {
-            transform: translateY(1px);
-        }
-
-        .ml-btn-secondary {
-            background: #f8fafc;
-            border-color: #cbd5e1;
-            color: #0f172a;
-        }
-
-        .ml-btn-secondary:hover {
-            background: #f1f5f9;
-            border-color: #94a3b8;
-        }
-
-        .ml-btn-primary {
-            background: #2563eb;
-            color: #ffffff;
-            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.22);
-        }
-
-        .ml-btn-primary:hover {
-            background: #1d4ed8;
-        }
-
-        .ml-btn-retry {
-            background: #ffffff;
-            border-color: #f87171;
-            color: #b91c1c;
-            padding: 6px 12px;
-            font-size: 0.8rem;
-        }
-
-        .ml-btn-retry:hover {
-            background: #fef2f2;
-        }
-
-        .ml-alert {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 11px 14px;
-            border-radius: 12px;
-            font-size: 0.86rem;
-            line-height: 1.45;
-            border: 1px solid #e2e8f0;
-        }
-
-        .ml-alert-ok {
-            background: #ecfdf5;
-            border-color: #a7f3d0;
-            color: #065f46;
-        }
-
-        .ml-alert-info {
-            background: #eff6ff;
-            border-color: #bfdbfe;
-            color: #1e40af;
-        }
-
-        .ml-alert-warn {
-            background: #fffbeb;
-            border-color: #fde68a;
-            color: #92400e;
-        }
-
-        .ml-alert-err {
-            background: #fef2f2;
-            border-color: #fecaca;
-            color: #991b1b;
-        }
-
-        .ml-blocked-box {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            padding: 12px 14px;
-            border-radius: 12px;
-            background: #fef2f2;
-            border: 1px solid #fecaca;
-            color: #991b1b;
-            font-size: 0.84rem;
-        }
-
-        .ml-blocked-text {
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-        }
-
-        .ml-blocked-actions {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 8px;
-        }
-
-        .ml-monitors-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-            gap: 12px;
-        }
-
-        .ml-monitor-card {
-            background: #f8fafc;
-            border: 1px solid #e2e8f0;
-            border-radius: 12px;
-            padding: 12px 14px;
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-        }
-
-        .ml-monitor-card.is-fallback {
-            border-style: dashed;
-            border-color: #cbd5e1;
-        }
-
-        .ml-monitor-card-top {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-
-        .ml-monitor-name {
-            font-size: 0.9rem;
-            font-weight: 700;
-            color: #0f172a;
-        }
-
-        .ml-monitor-tags {
-            display: flex;
-            gap: 4px;
-            flex-wrap: wrap;
-        }
-
-        .ml-tag {
-            font-size: 0.72rem;
-            font-weight: 700;
-            padding: 2px 7px;
-            border-radius: 6px;
-        }
-
-        .ml-tag-primary {
-            background: #dbeafe;
-            color: #1d4ed8;
-        }
-
-        .ml-tag-sub {
-            background: #e2e8f0;
-            color: #334155;
-        }
-
-        .ml-tag-neutral {
-            background: #f1f5f9;
-            color: #475569;
-        }
-
-        .ml-tag-warn {
-            background: #fef3c7;
-            color: #b45309;
-        }
-
-        .ml-monitor-meta {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 10px;
-            font-size: 0.78rem;
-            color: #475569;
-        }
-
-        .ml-assignments-grid {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 14px;
-        }
-
-        @media (max-width: 960px) {
-            .ml-assignments-grid {
-                grid-template-columns: 1fr;
-            }
-        }
-
-        .ml-program-row {
-            background: #f8fafc;
-            border: 1px solid #e2e8f0;
-            border-radius: 14px;
-            padding: 14px 16px;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .ml-program-head {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-
-        .ml-program-label {
-            font-size: 0.95rem;
-            font-weight: 800;
-            color: #0f172a;
-        }
-
-        .ml-program-sub {
-            font-size: 0.76rem;
-            color: #64748b;
-        }
-
-        .ml-select {
-            width: 100%;
-            padding: 9px 11px;
-            border-radius: 9px;
-            border: 1px solid #cbd5e1;
-            background: #ffffff;
-            color: #0f172a;
-            font-size: 0.85rem;
-            font-weight: 600;
-        }
-
-        .ml-row-badge {
-            font-size: 0.73rem;
-            font-weight: 700;
-            padding: 2px 8px;
-            border-radius: 999px;
-        }
-
-        .ml-row-badge-ok {
-            background: #ecfdf5;
-            color: #047857;
-            border: 1px solid #a7f3d0;
-        }
-
-        .ml-row-badge-info {
-            background: #eff6ff;
-            color: #1d4ed8;
-            border: 1px solid #bfdbfe;
-        }
-
-        .ml-row-badge-warn {
-            background: #fffbeb;
-            color: #b45309;
-            border: 1px solid #fde68a;
-        }
-
-        .ml-row-badge-muted {
-            background: #f1f5f9;
-            color: #64748b;
-            border: 1px solid #e2e8f0;
-        }
-
-        .ml-summary-bar {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 8px;
-            font-size: 0.82rem;
-            color: #475569;
-            padding-top: 4px;
-            border-top: 1px solid #f1f5f9;
-        }
-
-        .ml-summary-time {
-            font-size: 0.78rem;
-            color: #64748b;
-        }
     </style>
 </head>
-<body>
-    <div class="container">
+<body class="ax-portal-body">
+    <div class="container ax-portal-shell">
         <!-- 🌟 공통 상단 GNB 내비게이션 바 -->
         {% set active_page = 'portal' %}
         {% include 'components/header.html' %}
 
-        <!-- 히어로 라이브 상태 배너 -->
-        <div class="hero-banner">
-            <div class="hero-title">
-                <h2>오늘의 라이브 커머스 비즈니스 관제 센터</h2>
-                <p>3사(유튜브·인스타·틱톡) 실시간 방송, 주문 자동 접수, 재고 차감 및 AI CS가 정상 연동 중입니다.</p>
+        <!-- Astryx Neutral & Indigo Bento Design System (loaded after header.html to beat light_theme.css overrides) -->
+        <style>
+            :root {
+                --ax-bg-canvas: #f8fafc;
+                --ax-bg-surface: #ffffff;
+                --ax-bg-subtle: #f1f5f9;
+                --ax-border-subtle: #e2e8f0;
+                --ax-border-strong: #cbd5e1;
+                --ax-accent-primary: #4f46e5;
+                --ax-accent-primary-hover: #4338ca;
+                --ax-accent-soft: #eef2ff;
+                --ax-accent-border: #c7d2fe;
+                --ax-charcoal: #0f172a;
+                --ax-charcoal-hover: #1e293b;
+                --ax-text-primary: #0f172a;
+                --ax-text-secondary: #475569;
+                --ax-text-muted: #64748b;
+                --ax-text-faint: #94a3b8;
+                --ax-success: #059669;
+                --ax-success-bg: #ecfdf5;
+                --ax-success-border: #a7f3d0;
+                --ax-warn: #b45309;
+                --ax-warn-bg: #fffbeb;
+                --ax-warn-border: #fde68a;
+                --ax-danger: #e11d48;
+                --ax-danger-bg: #fff1f2;
+                --ax-danger-border: #fecdd3;
+            }
+
+            html body.ax-portal-body {
+                background-color: #f8fafc !important;
+                background-image: none !important;
+                color: #0f172a !important;
+                min-height: 100vh;
+                padding: 0 !important;
+                margin: 0 !important;
+                overflow-x: clip;
+            }
+
+            body.ax-portal-body .ax-portal-shell {
+                max-width: 1320px;
+                width: 100%;
+                margin: 0 auto;
+                padding: 20px 24px 48px;
+                display: flex;
+                flex-direction: column;
+                gap: 20px;
+                min-width: 0;
+            }
+
+            body.ax-portal-body .ax-portal-shell > * {
+                min-width: 0;
+                max-width: 100%;
+            }
+
+            body.ax-portal-body .gnb {
+                margin-bottom: 0 !important;
+            }
+
+            .ax-num {
+                font-variant-numeric: tabular-nums;
+            }
+
+            /* 1. Hero Bento Card */
+            .ax-portal-hero {
+                background: var(--ax-bg-surface);
+                border: 1px solid var(--ax-border-subtle);
+                border-radius: 16px;
+                padding: 24px 28px;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 20px;
+                box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+                min-width: 0;
+            }
+
+            .ax-hero-copy {
+                display: flex;
+                flex-direction: column;
+                gap: 10px;
+                flex: 1 1 420px;
+                min-width: 0;
+            }
+
+            .ax-hero-badges {
+                display: flex;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 8px;
+            }
+
+            .ax-eyebrow-badge {
+                display: inline-flex;
+                align-items: center;
+                padding: 4px 10px;
+                border-radius: 999px;
+                background: var(--ax-accent-soft);
+                border: 1px solid var(--ax-accent-border);
+                color: var(--ax-accent-primary);
+                font-size: 0.72rem;
+                font-weight: 800;
+                letter-spacing: 0.04em;
+            }
+
+            .ax-live-pill {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                padding: 4px 10px;
+                border-radius: 999px;
+                background: var(--ax-bg-subtle);
+                border: 1px solid var(--ax-border-subtle);
+                color: var(--ax-text-secondary);
+                font-size: 0.76rem;
+                font-weight: 700;
+            }
+
+            .ax-live-dot {
+                width: 7px;
+                height: 7px;
+                border-radius: 999px;
+                background: var(--ax-danger);
+                box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.16);
+                animation: axLivePulse 2s ease-in-out infinite;
+                flex-shrink: 0;
+            }
+
+            @keyframes axLivePulse {
+                0%, 100% {
+                    opacity: 1;
+                    transform: scale(1);
+                }
+                50% {
+                    opacity: 0.6;
+                    transform: scale(0.92);
+                }
+            }
+
+            .ax-hero-title {
+                font-size: 1.6rem;
+                font-weight: 800;
+                letter-spacing: -0.025em;
+                line-height: 1.25;
+                color: var(--ax-text-primary);
+                overflow-wrap: anywhere;
+            }
+
+            .ax-hero-subtitle {
+                font-size: 0.94rem;
+                line-height: 1.5;
+                color: var(--ax-text-secondary);
+                overflow-wrap: anywhere;
+            }
+
+            .hero-actions {
+                display: flex;
+                align-items: center;
+                justify-content: flex-end;
+                gap: 10px;
+                flex-wrap: wrap;
+                min-width: 0;
+            }
+
+            .ax-portal-btn-primary,
+            .ax-portal-btn-charcoal,
+            .ax-portal-btn-outline {
+                text-decoration: none;
+                padding: 11px 18px;
+                border-radius: 10px;
+                font-weight: 700;
+                font-size: 0.92rem;
+                line-height: 1.25;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                gap: 7px;
+                transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+
+            .ax-portal-btn-primary {
+                background: #4f46e5 !important;
+                color: #ffffff !important;
+                border: 1px solid #4f46e5 !important;
+                box-shadow: 0 2px 8px rgba(79, 70, 229, 0.22);
+            }
+
+            .ax-portal-btn-primary:hover {
+                background: #4338ca !important;
+                border-color: #4338ca !important;
+                transform: translateY(-1px);
+            }
+
+            .ax-portal-btn-charcoal {
+                background: #0f172a !important;
+                color: #ffffff !important;
+                border: 1px solid #0f172a !important;
+                box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+            }
+
+            .ax-portal-btn-charcoal:hover {
+                background: #1e293b !important;
+                border-color: #1e293b !important;
+                transform: translateY(-1px);
+            }
+
+            .ax-portal-btn-outline {
+                background: #ffffff !important;
+                color: #0f172a !important;
+                border: 1px solid #cbd5e1 !important;
+                box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+            }
+
+            .ax-portal-btn-outline:hover {
+                background: #f8fafc !important;
+                border-color: #94a3b8 !important;
+                transform: translateY(-1px);
+            }
+
+            /* 2. KPI Bento Strip */
+            .ax-portal-kpi-grid {
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: 16px;
+                min-width: 0;
+            }
+
+            .ax-portal-kpi-card {
+                background: var(--ax-bg-surface);
+                border: 1px solid var(--ax-border-subtle);
+                border-radius: 14px;
+                padding: 18px 20px;
+                display: flex;
+                flex-direction: column;
+                justify-content: space-between;
+                gap: 10px;
+                box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+                min-width: 0;
+                position: relative;
+                overflow: hidden;
+            }
+
+            .ax-portal-kpi-card::before {
+                content: '';
+                position: absolute;
+                top: 0;
+                left: 0;
+                right: 0;
+                height: 3px;
+                background: var(--ax-border-strong);
+            }
+
+            .ax-portal-kpi-card.is-emerald::before {
+                background: #059669;
+            }
+
+            .ax-portal-kpi-card.is-indigo::before {
+                background: #4f46e5;
+            }
+
+            .ax-portal-kpi-card.is-sky::before {
+                background: #0284c7;
+            }
+
+            .ax-portal-kpi-card.is-amber::before {
+                background: #d97706;
+            }
+
+            .ax-kpi-top {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                min-width: 0;
+            }
+
+            .ax-kpi-label {
+                font-size: 0.84rem;
+                font-weight: 600;
+                color: var(--ax-text-secondary);
+                overflow-wrap: anywhere;
+            }
+
+            .ax-kpi-icon {
+                width: 32px;
+                height: 32px;
+                border-radius: 9px;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                font-size: 0.95rem;
+                background: var(--ax-bg-subtle);
+                border: 1px solid var(--ax-border-subtle);
+                flex-shrink: 0;
+            }
+
+            .ax-portal-kpi-card.is-indigo .ax-kpi-icon {
+                background: var(--ax-accent-soft);
+                border-color: var(--ax-accent-border);
+            }
+
+            .ax-portal-kpi-card.is-emerald .ax-kpi-icon {
+                background: var(--ax-success-bg);
+                border-color: var(--ax-success-border);
+            }
+
+            .ax-kpi-value {
+                font-size: 1.65rem;
+                font-weight: 800;
+                color: var(--ax-text-primary);
+                letter-spacing: -0.025em;
+                line-height: 1.2;
+                overflow-wrap: anywhere;
+            }
+
+            .ax-kpi-sub {
+                font-size: 0.78rem;
+                color: var(--ax-text-muted);
+                overflow-wrap: anywhere;
+            }
+
+            /* 3. Multi-Monitor Auto Layout 2-Window Bento Card */
+            .monitor-layout-card {
+                background: var(--ax-bg-surface);
+                border: 1px solid var(--ax-border-subtle);
+                border-radius: 16px;
+                padding: 22px 24px;
+                box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+                display: flex;
+                flex-direction: column;
+                gap: 16px;
+                color: var(--ax-text-primary);
+                min-width: 0;
+            }
+
+            .ml-header {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 12px;
+                border-bottom: 1px solid var(--ax-border-subtle);
+                padding-bottom: 14px;
+                min-width: 0;
+            }
+
+            .ml-title-group {
+                display: flex;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 10px;
+                min-width: 0;
+            }
+
+            .ml-title {
+                font-size: 1.06rem;
+                font-weight: 800;
+                color: var(--ax-text-primary);
+                letter-spacing: -0.02em;
+                overflow-wrap: anywhere;
+            }
+
+            .ml-perm-badge {
+                font-size: 0.75rem;
+                font-weight: 700;
+                padding: 4px 10px;
+                border-radius: 999px;
+                border: 1px solid var(--ax-border-strong);
+                background: var(--ax-bg-canvas);
+                color: var(--ax-text-secondary);
+            }
+
+            .ml-badge-ok {
+                background: var(--ax-success-bg);
+                border-color: var(--ax-success-border);
+                color: #047857;
+            }
+
+            .ml-badge-warn {
+                background: var(--ax-warn-bg);
+                border-color: var(--ax-warn-border);
+                color: var(--ax-warn);
+            }
+
+            .ml-badge-err {
+                background: var(--ax-danger-bg);
+                border-color: var(--ax-danger-border);
+                color: #b91c1c;
+            }
+
+            .ml-badge-neutral {
+                background: var(--ax-bg-canvas);
+                border-color: var(--ax-border-strong);
+                color: var(--ax-text-secondary);
+            }
+
+            .ml-actions {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+                flex-wrap: wrap;
+                min-width: 0;
+            }
+
+            .ml-btn {
+                border-radius: 10px;
+                padding: 9px 14px;
+                font-size: 0.85rem;
+                font-weight: 700;
+                cursor: pointer;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                gap: 6px;
+                transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+                border: 1px solid transparent;
+                white-space: nowrap;
+            }
+
+            .ml-btn:active {
+                transform: translateY(1px);
+            }
+
+            .ml-btn-secondary {
+                background: #ffffff;
+                border-color: var(--ax-border-strong);
+                color: var(--ax-text-primary);
+            }
+
+            .ml-btn-secondary:hover {
+                background: var(--ax-bg-subtle);
+                border-color: var(--ax-text-faint);
+            }
+
+            .ml-btn-primary {
+                background: #4f46e5;
+                border-color: #4f46e5;
+                color: #ffffff;
+                box-shadow: 0 2px 6px rgba(79, 70, 229, 0.2);
+            }
+
+            .ml-btn-primary:hover {
+                background: #4338ca;
+                border-color: #4338ca;
+            }
+
+            .ml-btn-retry {
+                background: #ffffff;
+                border-color: #f87171;
+                color: #b91c1c;
+                padding: 6px 12px;
+                font-size: 0.8rem;
+            }
+
+            .ml-btn-retry:hover {
+                background: #fef2f2;
+            }
+
+            .ml-alert {
+                display: flex;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 10px;
+                padding: 11px 14px;
+                border-radius: 12px;
+                font-size: 0.86rem;
+                line-height: 1.45;
+                border: 1px solid var(--ax-border-subtle);
+                overflow-wrap: anywhere;
+            }
+
+            .ml-alert-ok {
+                background: var(--ax-success-bg);
+                border-color: var(--ax-success-border);
+                color: #065f46;
+            }
+
+            .ml-alert-info {
+                background: var(--ax-accent-soft);
+                border-color: var(--ax-accent-border);
+                color: #3730a3;
+            }
+
+            .ml-alert-warn {
+                background: var(--ax-warn-bg);
+                border-color: var(--ax-warn-border);
+                color: #92400e;
+            }
+
+            .ml-alert-err {
+                background: var(--ax-danger-bg);
+                border-color: var(--ax-danger-border);
+                color: #991b1b;
+            }
+
+            .ml-blocked-box {
+                display: flex;
+                flex-direction: column;
+                gap: 10px;
+                padding: 12px 14px;
+                border-radius: 12px;
+                background: var(--ax-danger-bg);
+                border: 1px solid var(--ax-danger-border);
+                color: #991b1b;
+                font-size: 0.84rem;
+                overflow-wrap: anywhere;
+            }
+
+            .ml-blocked-text {
+                display: flex;
+                flex-direction: column;
+                gap: 3px;
+            }
+
+            .ml-blocked-actions {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px;
+            }
+
+            .ml-monitors-grid {
+                display: grid;
+                grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+                gap: 12px;
+                min-width: 0;
+            }
+
+            .ml-monitor-card {
+                background: var(--ax-bg-canvas);
+                border: 1px solid var(--ax-border-subtle);
+                border-radius: 12px;
+                padding: 12px 14px;
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+                min-width: 0;
+            }
+
+            .ml-monitor-card.is-fallback {
+                border-style: dashed;
+                border-color: var(--ax-border-strong);
+            }
+
+            .ml-monitor-card-top {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 8px;
+                flex-wrap: wrap;
+                min-width: 0;
+            }
+
+            .ml-monitor-name {
+                font-size: 0.88rem;
+                font-weight: 700;
+                color: var(--ax-text-primary);
+                overflow-wrap: anywhere;
+            }
+
+            .ml-monitor-tags {
+                display: flex;
+                gap: 4px;
+                flex-wrap: wrap;
+            }
+
+            .ml-tag {
+                font-size: 0.72rem;
+                font-weight: 700;
+                padding: 2px 7px;
+                border-radius: 6px;
+            }
+
+            .ml-tag-primary {
+                background: var(--ax-accent-soft);
+                color: var(--ax-accent-primary);
+            }
+
+            .ml-tag-sub {
+                background: var(--ax-border-subtle);
+                color: #334155;
+            }
+
+            .ml-tag-neutral {
+                background: var(--ax-bg-subtle);
+                color: var(--ax-text-secondary);
+            }
+
+            .ml-tag-warn {
+                background: var(--ax-warn-bg);
+                color: var(--ax-warn);
+            }
+
+            .ml-monitor-meta {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 8px 12px;
+                font-size: 0.78rem;
+                color: var(--ax-text-secondary);
+                font-variant-numeric: tabular-nums;
+            }
+
+            .ml-assignments-grid {
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 14px;
+                min-width: 0;
+            }
+
+            .ml-program-row {
+                background: var(--ax-bg-canvas);
+                border: 1px solid var(--ax-border-subtle);
+                border-radius: 14px;
+                padding: 15px 16px;
+                display: flex;
+                flex-direction: column;
+                gap: 8px;
+                min-width: 0;
+            }
+
+            .ml-program-head {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 8px;
+                flex-wrap: wrap;
+                min-width: 0;
+            }
+
+            body.ax-portal-body .ml-program-label {
+                font-size: 0.95rem;
+                font-weight: 800;
+                color: #0f172a !important;
+                overflow-wrap: anywhere;
+            }
+
+            .ml-program-sub {
+                font-size: 0.77rem;
+                color: var(--ax-text-muted);
+                overflow-wrap: anywhere;
+            }
+
+            body.ax-portal-body select.ml-select {
+                width: 100%;
+                min-width: 0;
+                max-width: 100%;
+                padding: 9px 11px;
+                border-radius: 10px;
+                border: 1px solid #cbd5e1 !important;
+                background-color: #ffffff !important;
+                color: #0f172a !important;
+                font-size: 0.85rem;
+                font-weight: 600;
+            }
+
+            body.ax-portal-body select.ml-select:focus {
+                border-color: #4f46e5 !important;
+                box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.14) !important;
+                outline: none !important;
+            }
+
+            .ml-row-badge {
+                font-size: 0.73rem;
+                font-weight: 700;
+                padding: 3px 9px;
+                border-radius: 999px;
+                white-space: nowrap;
+            }
+
+            .ml-row-badge-ok {
+                background: var(--ax-success-bg);
+                color: #047857;
+                border: 1px solid var(--ax-success-border);
+            }
+
+            .ml-row-badge-info {
+                background: var(--ax-accent-soft);
+                color: var(--ax-accent-primary);
+                border: 1px solid var(--ax-accent-border);
+            }
+
+            .ml-row-badge-warn {
+                background: var(--ax-warn-bg);
+                color: var(--ax-warn);
+                border: 1px solid var(--ax-warn-border);
+            }
+
+            .ml-row-badge-muted {
+                background: var(--ax-bg-subtle);
+                color: var(--ax-text-muted);
+                border: 1px solid var(--ax-border-subtle);
+            }
+
+            .ml-summary-bar {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 8px;
+                font-size: 0.82rem;
+                color: var(--ax-text-secondary);
+                padding-top: 10px;
+                border-top: 1px solid var(--ax-border-subtle);
+                overflow-wrap: anywhere;
+            }
+
+            .ml-summary-time {
+                font-size: 0.78rem;
+                color: var(--ax-text-muted);
+            }
+
+            /* 4. Core Service Menu Bento Grid */
+            .ax-service-section {
+                display: flex;
+                flex-direction: column;
+                gap: 12px;
+                min-width: 0;
+            }
+
+            .ax-section-head {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                flex-wrap: wrap;
+                gap: 8px;
+                padding: 0 2px;
+            }
+
+            .ax-section-title {
+                font-size: 1.05rem;
+                font-weight: 800;
+                color: var(--ax-text-primary);
+                letter-spacing: -0.02em;
+            }
+
+            .ax-section-hint {
+                font-size: 0.82rem;
+                color: var(--ax-text-muted);
+            }
+
+            .service-grid {
+                display: grid;
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+                gap: 16px;
+                min-width: 0;
+            }
+
+            .service-grid.ax-service-grid-8 {
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+            }
+
+            .service-grid.ax-service-grid-6 {
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+            }
+
+            .service-card {
+                background: var(--ax-bg-surface);
+                border: 1px solid var(--ax-border-subtle);
+                border-radius: 14px;
+                padding: 20px;
+                display: flex;
+                flex-direction: column;
+                gap: 12px;
+                text-decoration: none;
+                color: inherit;
+                transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+                box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+                min-width: 0;
+            }
+
+            .service-card:hover {
+                transform: translateY(-2px);
+                border-color: var(--ax-accent-primary);
+                box-shadow: 0 8px 20px rgba(15, 23, 42, 0.06);
+            }
+
+            .service-card-top {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+            }
+
+            .service-icon {
+                width: 44px;
+                height: 44px;
+                border-radius: 11px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-size: 1.3rem;
+                background: var(--ax-bg-subtle);
+                color: var(--ax-charcoal);
+                border: 1px solid var(--ax-border-subtle);
+                flex-shrink: 0;
+            }
+
+            .service-icon.ax-icon-indigo {
+                background: var(--ax-accent-soft);
+                color: var(--ax-accent-primary);
+                border-color: var(--ax-accent-border);
+            }
+
+            .service-badge-core {
+                font-size: 0.72rem;
+                font-weight: 700;
+                padding: 3px 8px;
+                border-radius: 999px;
+                background: var(--ax-accent-soft);
+                color: var(--ax-accent-primary);
+                border: 1px solid var(--ax-accent-border);
+            }
+
+            .service-title {
+                font-size: 1.04rem;
+                font-weight: 800;
+                color: var(--ax-text-primary);
+                letter-spacing: -0.015em;
+                overflow-wrap: anywhere;
+            }
+
+            .service-desc {
+                font-size: 0.85rem;
+                color: var(--ax-text-secondary);
+                line-height: 1.5;
+                flex: 1;
+                overflow-wrap: anywhere;
+            }
+
+            .service-arrow {
+                font-size: 0.82rem;
+                font-weight: 700;
+                color: var(--ax-accent-primary);
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                margin-top: 2px;
+            }
+
+            /* 5. Bottom 2-Column Bento Section (No internal max-height/overflow-y scroll) */
+            .ax-portal-bottom-grid.bottom-grid {
+                display: grid;
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 20px;
+                min-width: 0;
+            }
+
+            .ax-portal-box {
+                background: var(--ax-bg-surface);
+                border: 1px solid var(--ax-border-subtle);
+                border-radius: 16px;
+                padding: 22px;
+                display: flex;
+                flex-direction: column;
+                gap: 14px;
+                box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+                min-width: 0;
+            }
+
+            .ax-box-header {
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 10px;
+                border-bottom: 1px solid var(--ax-border-subtle);
+                padding-bottom: 12px;
+                min-width: 0;
+            }
+
+            .ax-box-title {
+                font-size: 1.04rem;
+                font-weight: 800;
+                color: var(--ax-text-primary);
+                overflow-wrap: anywhere;
+            }
+
+            .ax-box-link {
+                font-size: 0.82rem;
+                font-weight: 700;
+                color: var(--ax-accent-primary);
+                text-decoration: none;
+                white-space: nowrap;
+                flex-shrink: 0;
+            }
+
+            .ax-box-link:hover {
+                color: var(--ax-accent-primary-hover);
+                text-decoration: underline;
+            }
+
+            .ax-portal-item-list {
+                display: flex;
+                flex-direction: column;
+                gap: 10px;
+                min-width: 0;
+            }
+
+            .ax-portal-item-row {
+                background: var(--ax-bg-canvas);
+                border: 1px solid var(--ax-border-subtle);
+                padding: 12px 14px;
+                border-radius: 12px;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 12px;
+                min-width: 0;
+            }
+
+            .ax-item-main {
+                flex: 1 1 0;
+                min-width: 0;
+                display: flex;
+                flex-direction: column;
+                gap: 4px;
+            }
+
+            .ax-item-title-row {
+                display: flex;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 6px;
+                min-width: 0;
+            }
+
+            .ax-item-name {
+                font-size: 0.93rem;
+                font-weight: 700;
+                color: var(--ax-text-primary);
+                overflow-wrap: anywhere;
+            }
+
+            .ax-item-sub {
+                font-size: 0.8rem;
+                color: var(--ax-text-secondary);
+                overflow-wrap: anywhere;
+            }
+
+            .ax-badge-stock {
+                font-size: 0.76rem;
+                font-weight: 700;
+                padding: 4px 10px;
+                border-radius: 999px;
+                background: var(--ax-success-bg);
+                color: var(--ax-success);
+                border: 1px solid var(--ax-success-border);
+                white-space: nowrap;
+                flex-shrink: 0;
+            }
+
+            .ax-badge-soldout {
+                font-size: 0.76rem;
+                font-weight: 700;
+                padding: 4px 10px;
+                border-radius: 999px;
+                background: var(--ax-danger-bg);
+                color: var(--ax-danger);
+                border: 1px solid var(--ax-danger-border);
+                white-space: nowrap;
+                flex-shrink: 0;
+            }
+
+            .ax-platform-pill {
+                font-size: 0.73rem;
+                font-weight: 700;
+                padding: 2px 7px;
+                border-radius: 6px;
+                background: var(--ax-accent-soft);
+                color: var(--ax-accent-primary);
+                border: 1px solid var(--ax-accent-border);
+                flex-shrink: 0;
+            }
+
+            .ax-order-meta {
+                text-align: right;
+                display: flex;
+                flex-direction: column;
+                align-items: flex-end;
+                gap: 4px;
+                flex-shrink: 0;
+            }
+
+            .ax-order-badge {
+                font-size: 0.72rem;
+                font-weight: 700;
+                padding: 3px 8px;
+                border-radius: 999px;
+                white-space: nowrap;
+            }
+
+            .ax-order-confirmed {
+                background: var(--ax-success-bg);
+                color: var(--ax-success);
+                border: 1px solid var(--ax-success-border);
+            }
+
+            .ax-order-rejected {
+                background: var(--ax-bg-subtle);
+                color: var(--ax-text-muted);
+                border: 1px solid var(--ax-border-subtle);
+            }
+
+            .ax-order-pending {
+                background: var(--ax-warn-bg);
+                color: var(--ax-warn);
+                border: 1px solid var(--ax-warn-border);
+            }
+
+            .ax-order-time {
+                font-size: 0.76rem;
+                color: var(--ax-text-muted);
+                white-space: nowrap;
+            }
+
+            .ax-empty-state {
+                text-align: center;
+                padding: 28px 16px;
+                color: var(--ax-text-muted);
+                font-size: 0.88rem;
+                line-height: 1.5;
+            }
+
+            .ax-empty-icon {
+                font-size: 1.5rem;
+                display: block;
+                margin-bottom: 6px;
+            }
+
+            .ax-empty-link {
+                color: var(--ax-accent-primary);
+                font-weight: 700;
+                text-decoration: none;
+                margin-top: 8px;
+                display: inline-block;
+            }
+
+            .ax-empty-link:hover {
+                text-decoration: underline;
+            }
+
+            /* Responsive Breakpoints */
+            @media (max-width: 1099px) {
+                .service-grid,
+                .service-grid.ax-service-grid-8,
+                .service-grid.ax-service-grid-6 {
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                }
+            }
+
+            @media (max-width: 960px) {
+                .ax-portal-kpi-grid {
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                }
+
+                .ax-portal-bottom-grid.bottom-grid {
+                    grid-template-columns: 1fr;
+                }
+            }
+
+            @media (max-width: 860px) {
+                .ml-assignments-grid {
+                    grid-template-columns: 1fr;
+                }
+            }
+
+            @media (max-width: 640px) {
+                body.ax-portal-body .ax-portal-shell {
+                    padding: 12px 12px 32px;
+                    gap: 16px;
+                }
+
+                .ax-portal-hero {
+                    padding: 18px 16px;
+                    gap: 16px;
+                }
+
+                .ax-hero-title {
+                    font-size: 1.32rem;
+                }
+
+                .hero-actions {
+                    width: 100%;
+                    justify-content: stretch;
+                }
+
+                .hero-actions > a {
+                    width: 100%;
+                }
+
+                .ax-portal-kpi-grid {
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
+                    gap: 10px;
+                }
+
+                .ax-portal-kpi-card {
+                    padding: 14px;
+                }
+
+                .ax-kpi-value {
+                    font-size: 1.28rem;
+                }
+
+                .monitor-layout-card {
+                    padding: 16px;
+                }
+
+                .ml-actions {
+                    width: 100%;
+                }
+
+                .ml-actions .ml-btn {
+                    flex: 1 1 auto;
+                }
+
+                .service-grid,
+                .service-grid.ax-service-grid-8,
+                .service-grid.ax-service-grid-6 {
+                    grid-template-columns: 1fr;
+                    gap: 12px;
+                }
+
+                .ax-portal-box {
+                    padding: 16px;
+                }
+            }
+        </style>
+
+        <!-- 1. Hero Bento Card -->
+        <section class="ax-portal-hero" aria-label="라이브 커머스 관제 센터 요약">
+            <div class="ax-hero-copy">
+                <div class="ax-hero-badges">
+                    <span class="ax-eyebrow-badge">LIVE COMMERCE CONTROL CENTER</span>
+                    <span class="ax-live-pill">
+                        <span class="ax-live-dot" aria-hidden="true"></span>
+                        <span>실시간 3사 연동 정상</span>
+                    </span>
+                </div>
+                <h2 class="ax-hero-title">오늘의 라이브 커머스 비즈니스 관제 센터</h2>
+                <p class="ax-hero-subtitle">3사(유튜브·인스타·틱톡) 실시간 방송, 주문 자동 접수, 재고 차감 및 AI CS가 정상 연동 중입니다.</p>
             </div>
             <div class="hero-actions">
                 {% if mall_base_url %}
-                <a href="{{ mall_base_url }}" target="_blank" rel="noopener" class="quick-mall-btn">
-                    <span>🛍️ 내 독립 쇼핑몰 열기</span>
-                    <span>↗</span>
+                <a href="{{ mall_base_url }}" target="_blank" rel="noopener" class="quick-mall-btn ax-portal-btn-charcoal">
+                    <span>🛍️</span>
+                    <span>내 독립 쇼핑몰 열기</span>
+                    <span aria-hidden="true">↗</span>
                 </a>
-                <a href="{{ mall_base_url }}/admin" target="_blank" rel="noopener" class="quick-mall-admin-btn">
-                    <span>⚙️ 몰 관리자</span>
-                    <span>↗</span>
+                <a href="{{ mall_base_url }}/admin" target="_blank" rel="noopener" class="quick-mall-admin-btn ax-portal-btn-outline">
+                    <span>⚙️</span>
+                    <span>몰 관리자</span>
+                    <span aria-hidden="true">↗</span>
                 </a>
                 {% endif %}
-                <a href="javascript:void(0)" class="quick-live-btn" onclick="openControlTowerWindows(event)">
-                    <span>📡 실시간 방송 관제탑 열기 (새창)</span>
-                    <span>➔</span>
+                <a href="javascript:void(0)" class="quick-live-btn ax-portal-btn-primary" onclick="openControlTowerWindows(event)">
+                    <span>📡</span>
+                    <span>실시간 방송 관제탑 열기 (새창)</span>
+                    <span aria-hidden="true">➔</span>
                 </a>
             </div>
-        </div>
+        </section>
 
-        <!-- 다중 모니터 검색 & 창 자동 배치 설정 패널 -->
+        <!-- 2. 4-Column KPI Bento Strip -->
+        <section class="ax-portal-kpi-grid" aria-label="오늘의 핵심 비즈니스 지표">
+            <article class="ax-portal-kpi-card is-emerald">
+                <div class="ax-kpi-top">
+                    <span class="ax-kpi-label">오늘 총 매출액</span>
+                    <span class="ax-kpi-icon" aria-hidden="true">💰</span>
+                </div>
+                <div class="ax-kpi-value ax-num">{{ "{:,}".format(total_revenue) }}원</div>
+                <div class="ax-kpi-sub">실시간 접수된 유효 주문 기준</div>
+            </article>
+
+            <article class="ax-portal-kpi-card is-indigo">
+                <div class="ax-kpi-top">
+                    <span class="ax-kpi-label">총 주문 접수 건수</span>
+                    <span class="ax-kpi-icon" aria-hidden="true">🛒</span>
+                </div>
+                <div class="ax-kpi-value ax-num">{{ total_orders }}건</div>
+                <div class="ax-kpi-sub">live_orders.xlsx 실시간 누적</div>
+            </article>
+
+            <article class="ax-portal-kpi-card is-sky">
+                <div class="ax-kpi-top">
+                    <span class="ax-kpi-label">AI CS 실시간 답변</span>
+                    <span class="ax-kpi-icon" aria-hidden="true">💬</span>
+                </div>
+                <div class="ax-kpi-value ax-num">{{ total_cs }}건</div>
+                <div class="ax-kpi-sub">사이즈/배송/가격 자동 응대</div>
+            </article>
+
+            <article class="ax-portal-kpi-card is-amber">
+                <div class="ax-kpi-top">
+                    <span class="ax-kpi-label">활성 플랫폼 수</span>
+                    <span class="ax-kpi-icon" aria-hidden="true">📡</span>
+                </div>
+                <div class="ax-kpi-value ax-num">{{ active_platforms_count }}개사</div>
+                <div class="ax-kpi-sub">YouTube, Instagram, TikTok</div>
+            </article>
+        </section>
+
+        <!-- 3. 다중 모니터 검색 & 2창 자동 배치 설정 패널 -->
         <section id="monitorLayoutPanel" class="monitor-layout-card" data-studio-user-id="{{ current_studio_user.id if current_studio_user else '' }}" aria-label="다중 모니터 검색 및 프로그램 배치 설정">
             <div class="ml-header">
                 <div class="ml-title-group">
@@ -746,24 +1245,13 @@
             <div id="detectedMonitorsList" class="ml-monitors-grid" aria-label="검색된 모니터 목록"></div>
 
             <div id="programAssignmentGrid" class="ml-assignments-grid">
-                <div class="ml-program-row" data-program="obs_studio">
+                <div class="ml-program-row" data-program="unified_studio">
                     <div class="ml-program-head">
-                        <label for="selectMonitorObsStudio" class="ml-program-label">🎛️ OBS 스튜디오</label>
-                        <span id="badgeObsStudio" class="ml-row-badge ml-row-badge-muted">열지 않음</span>
+                        <label for="selectMonitorUnifiedStudio" class="ml-program-label">📡 통합 방송·OBS 스튜디오</label>
+                        <span id="badgeUnifiedStudio" class="ml-row-badge ml-row-badge-ok">배치 준비됨</span>
                     </div>
-                    <div class="ml-program-sub">/overlay/studio · 송출 오버레이·카메라 스튜디오</div>
-                    <select id="selectMonitorObsStudio" name="obs_studio" class="ml-select" data-program-select="obs_studio">
-                        <option value="unassigned">미배치 (열지 않음)</option>
-                    </select>
-                </div>
-
-                <div class="ml-program-row" data-program="broadcast_chat">
-                    <div class="ml-program-head">
-                        <label for="selectMonitorBroadcastChat" class="ml-program-label">💬 채팅관리</label>
-                        <span id="badgeBroadcastChat" class="ml-row-badge ml-row-badge-ok">배치 준비됨</span>
-                    </div>
-                    <div class="ml-program-sub">/broadcast?mode=window · 실시간 웹방송 관제탑</div>
-                    <select id="selectMonitorBroadcastChat" name="broadcast_chat" class="ml-select" data-program-select="broadcast_chat">
+                    <div class="ml-program-sub">{{ (obs_base_url + '/live-studio') if obs_base_url else '/live-studio' }} · 실시간 방송 관제 · OBS 송출 스튜디오</div>
+                    <select id="selectMonitorUnifiedStudio" name="unified_studio" class="ml-select" data-program-select="unified_studio">
                         <option value="unassigned">미배치 (열지 않음)</option>
                     </select>
                 </div>
@@ -773,7 +1261,7 @@
                         <label for="selectMonitorHostPrompter" class="ml-program-label">📱 호스트 프롬프트 창</label>
                         <span id="badgeHostPrompter" class="ml-row-badge ml-row-badge-muted">열지 않음</span>
                     </div>
-                    <div class="ml-program-sub">/host · 쇼호스트 텔레프롬프터</div>
+                    <div class="ml-program-sub">{{ (obs_base_url + '/host') if obs_base_url else '/host' }} · 쇼호스트 텔레프롬프터</div>
                     <select id="selectMonitorHostPrompter" name="host_prompter" class="ml-select" data-program-select="host_prompter">
                         <option value="unassigned">미배치 (열지 않음)</option>
                     </select>
@@ -783,191 +1271,178 @@
             <div id="monitorLayoutSummary" class="ml-summary-bar"></div>
         </section>
 
-        <!-- KPI 메트릭 카드 -->
-        <div class="kpi-grid">
-            <div class="kpi-card" style="--kpi-color: #10b981;">
-                <div class="kpi-label">
-                    <span>오늘 총 매출액</span>
-                    <span>💰</span>
-                </div>
-                <div class="kpi-value">{{ "{:,}".format(total_revenue) }}원</div>
-                <div class="kpi-sub">실시간 접수된 유효 주문 기준</div>
+        <!-- 4. 핵심 서비스 메뉴 Bento 그리드 -->
+        <section class="ax-service-section" aria-label="핵심 서비스 바로가기">
+            <div class="ax-section-head">
+                <h3 class="ax-section-title">핵심 서비스 바로가기</h3>
+                <span class="ax-section-hint">필요한 운영 모듈을 선택해 즉시 이동하세요</span>
             </div>
 
-            <div class="kpi-card" style="--kpi-color: #6366f1;">
-                <div class="kpi-label">
-                    <span>총 주문 접수 건수</span>
-                    <span>🛒</span>
-                </div>
-                <div class="kpi-value">{{ total_orders }}건</div>
-                <div class="kpi-sub">live_orders.xlsx 실시간 누적</div>
+            <div class="service-grid {% if mall_base_url %}ax-service-grid-8{% else %}ax-service-grid-6{% endif %}">
+                <!-- 1. 통합 방송·OBS 스튜디오 -->
+                <a href="{{ (obs_base_url + '/live-studio') if obs_base_url else '/live-studio' }}" class="service-card">
+                    <div class="service-card-top">
+                        <div class="service-icon ax-icon-indigo" aria-hidden="true">📡</div>
+                        <span class="service-badge-core">핵심 관제</span>
+                    </div>
+                    <div class="service-title">통합 방송·OBS 스튜디오</div>
+                    <div class="service-desc">실시간 채팅·주문 관제, 쇼호스트 지시, 카메라·화면 송출, 상품 핀·타이머·자막 제어를 별도 페이지 이동 없이 한 화면에서 운영합니다.</div>
+                    <div class="service-arrow">통합 스튜디오 열기 ➔</div>
+                </a>
+
+                <!-- 2. 쇼호스트 전용 프롬프터 -->
+                <a href="{{ obs_base_url }}/host" target="_blank" class="service-card">
+                    <div class="service-card-top">
+                        <div class="service-icon" aria-hidden="true">📱</div>
+                    </div>
+                    <div class="service-title">쇼호스트 인이어 프롬프터</div>
+                    <div class="service-desc">쇼호스트가 스마트폰이나 태블릿 거치대에서 PD의 긴급 큐 멘트, 소개 상품 가격/특징, 실시간 질문 댓글을 한눈에 확인합니다.</div>
+                    <div class="service-arrow">프롬프터 뷰 열기 ➔</div>
+                </a>
+
+                <!-- 3. 모바일 전용 호스트 화면 -->
+                <a id="portalCardMobileHost" href="{{ obs_base_url }}/host/mobile" target="_blank" class="service-card">
+                    <div class="service-card-top">
+                        <div class="service-icon" aria-hidden="true">📲</div>
+                    </div>
+                    <div class="service-title">모바일 전용 호스트</div>
+                    <div class="service-desc">카메라를 켜는 스마트폰 환경에 맞춰 상단 2/3 영상, 하단 1/3 채팅·상품 터치 전환 및 팝업 프롬프트를 제공합니다.</div>
+                    <div class="service-arrow">모바일 호스트 열기 ➔</div>
+                </a>
+
+                <!-- 4. 재고 관리 -->
+                <a href="{{ obs_base_url }}/inventory" class="service-card">
+                    <div class="service-card-top">
+                        <div class="service-icon" aria-hidden="true">📦</div>
+                    </div>
+                    <div class="service-title">실시간 재고 관리</div>
+                    <div class="service-desc">상품/옵션별 잔여 재고 현황을 실시간 확인하고, 주문 발생 시 자동 차감 및 입고 수량을 조정합니다.</div>
+                    <div class="service-arrow">재고 현황 보기 ➔</div>
+                </a>
+
+                <!-- 5. CS 관리 -->
+                <a href="{{ obs_base_url }}/cs" class="service-card">
+                    <div class="service-card-top">
+                        <div class="service-icon" aria-hidden="true">💬</div>
+                    </div>
+                    <div class="service-title">CS 및 문의 관리</div>
+                    <div class="service-desc">방송 중 인입된 시청자 문의(사이즈, 배송, 교환 등)와 AI 자동 답변 내역을 유형별로 관리합니다.</div>
+                    <div class="service-arrow">문의 내역 확인 ➔</div>
+                </a>
+
+                <!-- 6. 판매량 분석 -->
+                <a href="{{ obs_base_url }}/analytics" class="service-card">
+                    <div class="service-card-top">
+                        <div class="service-icon" aria-hidden="true">📊</div>
+                    </div>
+                    <div class="service-title">판매량 및 통계 분석</div>
+                    <div class="service-desc">플랫폼별 매출 비중, 상품별 판매 랭킹, 시간대별 주문 추이를 차트로 확인하고 엑셀을 다운로드합니다.</div>
+                    <div class="service-arrow">분석 리포트 보기 ➔</div>
+                </a>
+
+                {% if mall_base_url %}
+                <!-- 7. 독립 분양 쇼핑몰 -->
+                <a href="{{ mall_base_url }}" target="_blank" rel="noopener" class="service-card">
+                    <div class="service-card-top">
+                        <div class="service-icon ax-icon-indigo" aria-hidden="true">🛍️</div>
+                    </div>
+                    <div class="service-title">독립 분양 쇼핑몰</div>
+                    <div class="service-desc">내 스토어 홈과 실시간 라이브관({{ mall_base_url }}/live)을 열어 고객에게 노출되는 쇼핑몰 화면을 확인합니다.</div>
+                    <div class="service-arrow">내 쇼핑몰 열기 ↗</div>
+                </a>
+
+                <!-- 8. 독립 쇼핑몰 관리자 -->
+                <a href="{{ mall_base_url }}/admin" target="_blank" rel="noopener" class="service-card">
+                    <div class="service-card-top">
+                        <div class="service-icon" aria-hidden="true">⚙️</div>
+                    </div>
+                    <div class="service-title">독립 쇼핑몰 관리자</div>
+                    <div class="service-desc">독립 분양 쇼핑몰의 상품 등록, 옵션·재고, 주문/배송, 결제 및 라이브관 설정을 통합 관리합니다.</div>
+                    <div class="service-arrow">몰 관리자 열기 ↗</div>
+                </a>
+                {% endif %}
             </div>
+        </section>
 
-            <div class="kpi-card" style="--kpi-color: #06b6d4;">
-                <div class="kpi-label">
-                    <span>AI CS 실시간 답변</span>
-                    <span>💬</span>
+        <!-- 5. 하단: 판매 상품 퀵뷰 & 최근 주문 요약 -->
+        <section class="ax-portal-bottom-grid bottom-grid" aria-label="판매 상품 및 최근 주문 요약">
+            <article class="ax-portal-box">
+                <div class="ax-box-header">
+                    <span class="ax-box-title">🏷️ 오늘의 라이브 판매 상품</span>
+                    <a href="{{ obs_base_url }}/inventory" class="ax-box-link">재고 상세 ➔</a>
                 </div>
-                <div class="kpi-value">{{ total_cs }}건</div>
-                <div class="kpi-sub">사이즈/배송/가격 자동 응대</div>
-            </div>
-
-            <div class="kpi-card" style="--kpi-color: #ec4899;">
-                <div class="kpi-label">
-                    <span>활성 플랫폼 수</span>
-                    <span>📡</span>
-                </div>
-                <div class="kpi-value">{{ active_platforms_count }}개사</div>
-                <div class="kpi-sub">YouTube, Instagram, TikTok</div>
-            </div>
-        </div>
-
-        <!-- 핵심 서비스 메뉴 그리드 -->
-        <div class="service-grid">
-            <!-- 1. 통합 방송·OBS 스튜디오 -->
-            <a href="{{ (obs_base_url + '/live-studio') if obs_base_url else '/live-studio' }}" class="service-card" style="--service-color: #4f46e5; --service-glow: rgba(79, 70, 229, 0.18);">
-                <div class="service-icon">📡</div>
-                <div class="service-title">통합 방송·OBS 스튜디오</div>
-                <div class="service-desc">실시간 채팅·주문 관제, 쇼호스트 지시, 카메라·화면 송출, 상품 핀·타이머·자막 제어를 별도 페이지 이동 없이 한 화면에서 운영합니다.</div>
-                <div class="service-arrow">통합 스튜디오 열기 ➔</div>
-            </a>
-
-            <!-- 3. 쇼호스트 전용 모바일 프롬프터 -->
-            <a href="{{ obs_base_url }}/host" target="_blank" class="service-card" style="--service-color: #ec4899; --service-glow: rgba(236, 72, 153, 0.2);">
-                <div class="service-icon">📱</div>
-                <div class="service-title">쇼호스트 인이어 프롬프터</div>
-                <div class="service-desc">쇼호스트가 스마트폰이나 태블릿 거치대에서 PD의 긴급 큐 멘트, 소개 상품 가격/특징, 실시간 질문 댓글을 한눈에 확인합니다.</div>
-                <div class="service-arrow">프롬프터 뷰 열기 ➔</div>
-            </a>
-
-            <!-- 3-1. 모바일 전용 호스트 화면 -->
-            <a id="portalCardMobileHost" href="{{ obs_base_url }}/host/mobile" target="_blank" class="service-card" style="--service-color: #0ea5e9; --service-glow: rgba(14, 165, 233, 0.18);">
-                <div class="service-icon">📲</div>
-                <div class="service-title">모바일 전용 호스트</div>
-                <div class="service-desc">카메라를 켜는 스마트폰 환경에 맞춰 상단 2/3 영상, 하단 1/3 채팅·상품 터치 전환 및 팝업 프롬프트를 제공합니다.</div>
-                <div class="service-arrow">모바일 호스트 열기 ➔</div>
-            </a>
-
-            <!-- 4. 재고 관리 -->
-            <a href="{{ obs_base_url }}/inventory" class="service-card" style="--service-color: #10b981; --service-glow: rgba(16, 185, 129, 0.2);">
-                <div class="service-icon">📦</div>
-                <div class="service-title">실시간 재고 관리</div>
-                <div class="service-desc">상품/옵션별 잔여 재고 현황을 실시간 확인하고, 주문 발생 시 자동 차감 및 입고 수량을 조정합니다.</div>
-                <div class="service-arrow">재고 현황 보기 ➔</div>
-            </a>
-
-            <!-- 5. CS 관리 -->
-            <a href="{{ obs_base_url }}/cs" class="service-card" style="--service-color: #06b6d4; --service-glow: rgba(6, 182, 212, 0.2);">
-                <div class="service-icon">💬</div>
-                <div class="service-title">CS 및 문의 관리</div>
-                <div class="service-desc">방송 중 인입된 시청자 문의(사이즈, 배송, 교환 등)와 AI 자동 답변 내역을 유형별로 관리합니다.</div>
-                <div class="service-arrow">문의 내역 확인 ➔</div>
-            </a>
-
-            <!-- 6. 판매량 분석 -->
-            <a href="{{ obs_base_url }}/analytics" class="service-card" style="--service-color: #8b5cf6; --service-glow: rgba(139, 92, 246, 0.2);">
-                <div class="service-icon">📊</div>
-                <div class="service-title">판매량 및 통계 분석</div>
-                <div class="service-desc">플랫폼별 매출 비중, 상품별 판매 랭킹, 시간대별 주문 추이를 차트로 확인하고 엑셀을 다운로드합니다.</div>
-                <div class="service-arrow">분석 리포트 보기 ➔</div>
-            </a>
-
-            {% if mall_base_url %}
-            <!-- 7. 독립 분양 쇼핑몰 -->
-            <a href="{{ mall_base_url }}" target="_blank" rel="noopener" class="service-card" style="--service-color: #4f46e5; --service-glow: rgba(79, 70, 229, 0.18);">
-                <div class="service-icon">🛍️</div>
-                <div class="service-title">독립 분양 쇼핑몰</div>
-                <div class="service-desc">내 스토어 홈과 실시간 라이브관({{ mall_base_url }}/live)을 열어 고객에게 노출되는 쇼핑몰 화면을 확인합니다.</div>
-                <div class="service-arrow">내 쇼핑몰 열기 ↗</div>
-            </a>
-
-            <!-- 8. 독립 쇼핑몰 관리자 -->
-            <a href="{{ mall_base_url }}/admin" target="_blank" rel="noopener" class="service-card" style="--service-color: #0f766e; --service-glow: rgba(15, 118, 110, 0.18);">
-                <div class="service-icon">⚙️</div>
-                <div class="service-title">독립 쇼핑몰 관리자</div>
-                <div class="service-desc">독립 분양 쇼핑몰의 상품 등록, 옵션·재고, 주문/배송, 결제 및 라이브관 설정을 통합 관리합니다.</div>
-                <div class="service-arrow">몰 관리자 열기 ↗</div>
-            </a>
-            {% endif %}
-        </div>
-
-        <!-- 하단: 판매 상품 퀵뷰 & 최근 주문 요약 -->
-        <div class="bottom-grid">
-            <div class="box">
-                <div class="box-header">
-                    <span class="box-title">🏷️ 오늘의 라이브 판매 상품</span>
-                    <a href="{{ obs_base_url }}/inventory" style="font-size:0.8rem; color:var(--primary); text-decoration:none;">재고 상세 ➔</a>
-                </div>
-                <div class="item-list">
+                <div class="ax-portal-item-list">
                     {% if inventory_items and inventory_items|length > 0 %}
                         {% for item in inventory_items %}
-                        <div class="item-row">
-                            <div>
-                                <strong style="font-size:0.95rem;">{{ item.num }}번 {{ item.name }}</strong>
-                                <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">
-                                    판매가 {{ "{:,}".format(item.price) }}원 | 옵션 {{ item.options|length }}개
+                        <div class="ax-portal-item-row">
+                            <div class="ax-item-main">
+                                <strong class="ax-item-name">{{ item.num }}번 {{ item.name }}</strong>
+                                <div class="ax-item-sub">
+                                    판매가 <span class="ax-num">{{ "{:,}".format(item.price) }}원</span> | 옵션 <span class="ax-num">{{ item.options|length }}개</span>
                                 </div>
                             </div>
                             {% if item.total_stock <= 0 %}
-                                <span class="badge-stock" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4);">🚨 전량 품절 (0개)</span>
+                                <span class="ax-badge-soldout">🚨 전량 품절 (0개)</span>
                             {% else %}
-                                <span class="badge-stock">총 잔여 {{ item.total_stock }}개</span>
+                                <span class="ax-badge-stock ax-num">총 잔여 {{ item.total_stock }}개</span>
                             {% endif %}
                         </div>
                         {% endfor %}
                     {% else %}
-                        <div style="text-align:center; padding:30px 20px; color:var(--text-muted); font-size:0.88rem;">
-                            <span style="font-size:1.6rem; display:block; margin-bottom:6px;">📦</span>
+                        <div class="ax-empty-state">
+                            <span class="ax-empty-icon" aria-hidden="true">📦</span>
                             등록된 라이브 판매 상품이 없습니다.<br>
-                            <a href="{{ obs_base_url }}/inventory" style="color:var(--primary); font-weight:700; text-decoration:none; margin-top:8px; display:inline-block;">[재고 관리에서 상품 등록하기 ➔]</a>
+                            <a href="{{ obs_base_url }}/inventory" class="ax-empty-link">[재고 관리에서 상품 등록하기 ➔]</a>
                         </div>
                     {% endif %}
                 </div>
-            </div>
+            </article>
 
-            <div class="box">
-                <div class="box-header">
-                    <span class="box-title">🛒 최근 접수된 실시간 주문</span>
-                    <a href="{{ obs_base_url }}/analytics" style="font-size:0.8rem; color:var(--primary); text-decoration:none;">주문 전체보기 ➔</a>
+            <article class="ax-portal-box">
+                <div class="ax-box-header">
+                    <span class="ax-box-title">🛒 최근 접수된 실시간 주문</span>
+                    <a href="{{ obs_base_url }}/analytics" class="ax-box-link">주문 전체보기 ➔</a>
                 </div>
-                <div class="item-list">
+                <div class="ax-portal-item-list">
                     {% if recent_orders and recent_orders|length > 0 %}
                         {% for ord in recent_orders[:4] %}
-                        <div class="item-row">
-                            <div>
-                                <span style="font-size:0.75rem; background:rgba(99,102,241,0.2); color:#a5b4fc; padding:2px 6px; border-radius:4px;">{{ ord[1] }}</span>
-                                <strong style="font-size:0.9rem; margin-left:4px;">{{ ord[2] }}님</strong>
-                                <div style="font-size:0.8rem; color:var(--text-muted); margin-top:2px;">
-                                    {{ ord[3] }} ({{ ord[4] }}/{{ ord[5] }}) {{ ord[6] }}개
+                        <div class="ax-portal-item-row">
+                            <div class="ax-item-main">
+                                <div class="ax-item-title-row">
+                                    <span class="ax-platform-pill">{{ ord[1] }}</span>
+                                    <strong class="ax-item-name">{{ ord[2] }}님</strong>
+                                </div>
+                                <div class="ax-item-sub">
+                                    {{ ord[3] }} ({{ ord[4] }}/{{ ord[5] }}) <span class="ax-num">{{ ord[6] }}개</span>
                                 </div>
                             </div>
-                            <div style="text-align:right;">
+                            <div class="ax-order-meta">
                                 {% if ord[11] == 'CONFIRMED' %}
-                                    <span style="font-size:0.72rem; background:rgba(16, 185, 129, 0.2); color:#34d399; padding:2px 6px; border-radius:4px; font-weight:700; display:block; margin-bottom:2px;">차감완료</span>
+                                    <span class="ax-order-badge ax-order-confirmed">차감완료</span>
                                 {% elif ord[11] == 'REJECTED' %}
-                                    <span style="font-size:0.72rem; background:rgba(148, 163, 184, 0.2); color:#94a3b8; padding:2px 6px; border-radius:4px; font-weight:700; display:block; margin-bottom:2px;">취소됨</span>
+                                    <span class="ax-order-badge ax-order-rejected">취소됨</span>
                                 {% else %}
-                                    <span style="font-size:0.72rem; background:rgba(245, 158, 11, 0.2); color:#fbbf24; padding:2px 6px; border-radius:4px; font-weight:700; display:block; margin-bottom:2px;">확인대기</span>
+                                    <span class="ax-order-badge ax-order-pending">확인대기</span>
                                 {% endif %}
-                                <span style="font-size:0.78rem; color:var(--text-muted);">{{ ord[0].split(' ')[1] if ' ' in ord[0] else ord[0] }}</span>
+                                <span class="ax-order-time ax-num">{{ ord[0].split(' ')[1] if ' ' in ord[0] else ord[0] }}</span>
                             </div>
                         </div>
                         {% endfor %}
                     {% else %}
-                        <div style="text-align:center; padding:30px; color:var(--text-muted); font-size:0.88rem;">
+                        <div class="ax-empty-state">
                             아직 접수된 주문이 없습니다. 방송 관제탑에서 테스트해 보세요!
                         </div>
                     {% endif %}
                 </div>
-            </div>
-        </div>
+            </article>
+        </section>
     </div>
 
     <script src="/static/js/monitor_layout.js"></script>
     <script>
         function openBroadcastWindow(e) {
             return window.StudioCommon.openBroadcastWindow(e, {
-                path: '/broadcast?mode=window',
+                path: '/live-studio?mode=window',
                 target: '_blank',
                 useMonitorLayout: true
             });

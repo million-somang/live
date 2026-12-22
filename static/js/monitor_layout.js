@@ -26,24 +26,14 @@
 
     const PROGRAMS = [
         {
-            id: 'obs_studio',
-            name: 'OBS 스튜디오',
-            subtitle: '/overlay/studio · 송출 오버레이·카메라 스튜디오',
-            url: `${getObsBaseUrl()}${getObsBaseUrl() ? '/studio' : '/overlay/studio'}`,
-            windowName: 'live_os_obs_studio',
-            selectId: 'selectMonitorObsStudio',
-            badgeId: 'badgeObsStudio',
-            icon: '🎛️',
-        },
-        {
-            id: 'broadcast_chat',
-            name: '채팅관리',
-            subtitle: '/broadcast?mode=window · 실시간 웹방송 관제탑',
-            url: `${getObsBaseUrl()}/broadcast`,
-            windowName: 'live_os_broadcast_chat',
-            selectId: 'selectMonitorBroadcastChat',
-            badgeId: 'badgeBroadcastChat',
-            icon: '💬',
+            id: 'unified_studio',
+            name: '통합 방송·OBS 스튜디오',
+            subtitle: '/live-studio · 실시간 웹방송 관제탑 · OBS 스튜디오',
+            url: `${getObsBaseUrl()}/live-studio`,
+            windowName: 'live_os_unified_studio',
+            selectId: 'selectMonitorUnifiedStudio',
+            badgeId: 'badgeUnifiedStudio',
+            icon: '📡',
         },
         {
             id: 'host_prompter',
@@ -72,8 +62,7 @@
         dirtyByUser: false,
         updatedAt: null,
         assignments: {
-            obs_studio: 'unassigned',
-            broadcast_chat: 'unassigned',
+            unified_studio: 'unassigned',
             host_prompter: 'unassigned',
         },
         blockedPrograms: [],
@@ -510,32 +499,61 @@
         const active = getActiveMonitorsList();
         const primary = active.find((m) => m.isPrimary) || active[0];
         state.assignments = {
-            obs_studio: 'unassigned',
-            broadcast_chat: primary ? buildSavedAssignmentDescriptor(primary) : 'unassigned',
+            unified_studio: primary ? buildSavedAssignmentDescriptor(primary) : 'unassigned',
             host_prompter: 'unassigned',
         };
     }
 
+    function migrateLegacyAssignments(rawAssign) {
+        if (!rawAssign || typeof rawAssign !== 'object' || Array.isArray(rawAssign)) {
+            return {
+                unified_studio: 'unassigned',
+                host_prompter: 'unassigned',
+            };
+        }
+        let unifiedVal = 'unassigned';
+        if (
+            Object.prototype.hasOwnProperty.call(rawAssign, 'unified_studio') &&
+            rawAssign.unified_studio !== undefined &&
+            rawAssign.unified_studio !== null
+        ) {
+            unifiedVal = rawAssign.unified_studio || 'unassigned';
+        } else if (getAssignmentKey(rawAssign.obs_studio) !== 'unassigned') {
+            unifiedVal = rawAssign.obs_studio;
+        } else if (getAssignmentKey(rawAssign.broadcast_chat) !== 'unassigned') {
+            unifiedVal = rawAssign.broadcast_chat;
+        }
+        const hostVal = rawAssign.host_prompter || 'unassigned';
+        return {
+            unified_studio: unifiedVal,
+            host_prompter: hostVal,
+        };
+    }
+
     function applyLayoutPayload(layout) {
-        if (!layout || typeof layout !== 'object') return;
+        if (!layout || typeof layout !== 'object') return false;
         const configured = Boolean(layout.configured);
         if (Array.isArray(layout.monitors)) {
             state.savedMonitors = layout.monitors.slice();
             rebuildObservedMultiLabels();
         }
+        const rawAssign =
+            layout.assignments && typeof layout.assignments === 'object' && !Array.isArray(layout.assignments)
+                ? layout.assignments
+                : {};
+        const hasLegacyKeys =
+            Object.prototype.hasOwnProperty.call(rawAssign, 'obs_studio') ||
+            Object.prototype.hasOwnProperty.call(rawAssign, 'broadcast_chat');
         if (configured) {
             state.configured = true;
             state.updatedAt = layout.updated_at || null;
-            const rawAssign = layout.assignments || {};
-            PROGRAMS.forEach((prog) => {
-                const val = rawAssign[prog.id];
-                state.assignments[prog.id] = val ? val : 'unassigned';
-            });
+            state.assignments = migrateLegacyAssignments(rawAssign);
         } else {
             state.configured = false;
             state.updatedAt = null;
             applyUnconfiguredDefaultsIfNeeded();
         }
+        return hasLegacyKeys;
     }
 
     function reconcileAssignmentsWithLiveScreens() {
@@ -1165,7 +1183,7 @@
             renderPopupBlockedBox();
             setAlertBanner(
                 'warn',
-                '⚠️ 실행할 프로그램이 없습니다. 3개 프로그램이 모두 <strong>미배치 (열지 않음)</strong> 상태입니다. 최소 1개 프로그램에 모니터를 지정해 주세요.'
+                '⚠️ 실행할 프로그램이 없습니다. 2개 프로그램이 모두 <strong>미배치 (열지 않음)</strong> 상태입니다. 최소 1개 프로그램에 모니터를 지정해 주세요.'
             );
             return { openedCount: 0, blockedCount: 0 };
         }
@@ -1234,7 +1252,7 @@
     }
 
     /**
-     * Single-window launcher for the individual '웹방송 관제탑' card & GNB button.
+     * Single-window launcher for the individual '통합 방송·OBS 스튜디오' card & GNB button.
      */
     function openBroadcastSingleWindow(event) {
         if (event) {
@@ -1249,11 +1267,11 @@
                 applyLayoutPayload(localLayout);
             }
         }
-        const chatProg = PROGRAMS.find((p) => p.id === 'broadcast_chat');
-        const bounds = resolveTargetBoundsSync('broadcast_chat') || getFallbackScreenDescriptor();
-        const res = openProgramWindowSync(chatProg, bounds);
+        const studioProg = PROGRAMS.find((p) => p.id === 'unified_studio');
+        const bounds = resolveTargetBoundsSync('unified_studio') || getFallbackScreenDescriptor();
+        const res = studioProg ? openProgramWindowSync(studioProg, bounds) : { opened: false };
         if (!res.opened) {
-            global.open('/broadcast?mode=window', '_blank');
+            global.open(`${getObsBaseUrl()}/live-studio?mode=window`, '_blank');
         }
     }
 
@@ -1371,10 +1389,18 @@
         state.initialized = true;
         state.userId = String(panel.getAttribute('data-studio-user-id') || '').trim();
 
-        // 1) Synchronous localStorage hydration
+        // 1) Synchronous localStorage hydration (and normalize legacy 3-program keys if present)
         const localSaved = readLocalStorageLayout();
         if (localSaved) {
-            applyLayoutPayload(localSaved);
+            const hasLegacyKeys = applyLayoutPayload(localSaved);
+            if (hasLegacyKeys) {
+                writeLocalStorageLayout({
+                    configured: state.configured,
+                    monitors: state.savedMonitors,
+                    assignments: state.assignments,
+                    updated_at: state.updatedAt,
+                });
+            }
         } else {
             applyUnconfiguredDefaultsIfNeeded();
         }
@@ -1388,7 +1414,7 @@
     }
 
     /**
-     * Child window load-time self-fit hook for /overlay/studio, /broadcast, /host
+     * Child window load-time self-fit hook for /live-studio, /host
      */
     function applyChildWindowPlacementFromUrl() {
         const search = global.location && global.location.search ? global.location.search : '';
@@ -1468,6 +1494,7 @@
         openBroadcastSingleWindow,
         retryOpenSingleProgram,
         getActiveMonitorsList,
+        migrateLegacyAssignments,
     };
     global.openControlTowerWindows = openControlTowerWindows;
 

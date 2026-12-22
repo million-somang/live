@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -34,8 +35,11 @@ DEFAULT_ADMIN_PASS = "E2eAdminPass123!"
 DEFAULT_INVITE_CODE = "E2E-INVITE-2026"
 
 _SERVER_BOOTSTRAP_CODE = r"""
+import os
 import sys
 import database
+import tenant_provisioning
+tenant_provisioning.PROJECT_ROOT = os.getcwd()
 database.sync_to_shopping_mall = lambda *a, **kw: True
 import live_commerce_server
 from werkzeug.serving import make_server
@@ -65,14 +69,16 @@ class IsolatedLiveServer:
         return self.data_dir / "live_commerce.db"
 
     def clear_monitor_layouts(self) -> None:
-        if not self.db_path.exists():
-            return
-        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
-        try:
-            conn.execute("DELETE FROM overlay_state WHERE key LIKE 'portal_monitor_layout_%'")
-            conn.commit()
-        finally:
-            conn.close()
+        db_paths = [self.db_path, *self.data_dir.glob("data/tenants/*/obs.db")]
+        for db_file in db_paths:
+            if not db_file.exists():
+                continue
+            conn = sqlite3.connect(str(db_file), timeout=15.0)
+            try:
+                conn.execute("DELETE FROM overlay_state WHERE key LIKE 'portal_monitor_layout_%'")
+                conn.commit()
+            finally:
+                conn.close()
 
     def get_overlay_state(self, state_key: str) -> str | None:
         if not self.db_path.exists():
@@ -185,8 +191,10 @@ def register_studio_user_via_ui(
     username: str,
     password: str,
     invite_code: str = DEFAULT_INVITE_CODE,
+    tenant_slug: str | None = None,
 ) -> dict[str, Any]:
     """Register an APPROVED studio operator via /auth/register and return Playwright storage_state."""
+    slug = tenant_slug or re.sub(r"[^a-z0-9-]+", "-", username.lower()).strip("-")
     ctx = browser.new_context(viewport={"width": 1440, "height": 900})
     try:
         page = ctx.new_page()
@@ -194,10 +202,16 @@ def register_studio_user_via_ui(
         page.locator('input[name="username"]').fill(username)
         page.locator('input[name="email"]').fill(f"{username}@studio.local")
         page.locator('input[name="display_name"]').fill(username)
+        slug_input = page.locator('input[name="tenant_slug"]')
+        if slug_input.count() > 0:
+            slug_input.fill(slug)
         page.locator('input[name="password"]').fill(password)
+        confirm_input = page.locator('input[name="password_confirm"]')
+        if confirm_input.count() > 0:
+            confirm_input.fill(password)
         page.locator('input[name="invite_code"]').fill(invite_code)
         page.locator('button[type="submit"]').click()
-        page.wait_for_url(lambda url: "/portal" in url, timeout=15000)
+        page.wait_for_url(re.compile(r"(/portal|/[a-z0-9-]+/obs/?$)"), timeout=15000)
         page.wait_for_load_state("domcontentloaded")
         return ctx.storage_state()
     finally:
@@ -210,12 +224,12 @@ def login_studio_user_via_ui(
     login_id: str,
     password: str,
 ) -> None:
-    """Log in through the /auth/login UI form and wait for redirect to /portal."""
+    """Log in through the /auth/login UI form and wait for redirect to /portal or /<slug>/obs."""
     page.goto(f"{base_url}/auth/login", wait_until="domcontentloaded")
     page.locator('input[name="login_id"]').fill(login_id)
     page.locator('input[name="password"]').fill(password)
     page.locator('button[type="submit"]').click()
-    page.wait_for_url(lambda url: "/portal" in url, timeout=15000)
+    page.wait_for_url(re.compile(r"(/portal|/[a-z0-9-]+/obs/?$)"), timeout=15000)
     page.wait_for_load_state("domcontentloaded")
 
 

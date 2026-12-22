@@ -358,14 +358,18 @@ def test_gnb_and_portal_consolidated_while_preserving_monitor_layout(isolated_en
     assert 'href="/live-studio" class="service-card"' in portal_html
     assert "OBS 오버레이 스튜디오" not in portal_html
 
-    # 다중 모니터 배치 패널(#monitorLayoutPanel) 및 3-프로그램 셀렉트 보존 확인
+    # 다중 모니터 배치 패널(#monitorLayoutPanel) 및 2-프로그램 셀렉트/배지 보존 확인
     for monitor_id in (
         "monitorLayoutPanel",
-        "selectMonitorObsStudio",
-        "selectMonitorBroadcastChat",
+        "selectMonitorUnifiedStudio",
+        "badgeUnifiedStudio",
         "selectMonitorHostPrompter",
+        "badgeHostPrompter",
     ):
         assert f'id="{monitor_id}"' in portal_html
+
+    for legacy_id in ("selectMonitorObsStudio", "selectMonitorBroadcastChat"):
+        assert f'id="{legacy_id}"' not in portal_html
 
 
 def test_tenant_mobile_host_camera_frame_connects_to_studio(isolated_env):
@@ -404,3 +408,298 @@ def test_tenant_mobile_host_camera_frame_connects_to_studio(isolated_env):
     bcast_resp = client.get("/cam-live/obs/api/host/broadcast-frame.jpg")
     assert bcast_resp.status_code == 200
     assert bcast_resp.data.startswith(b"\xff\xd8\xff")
+
+
+def _extract_csrf_meta(html: str) -> str:
+    m = re.search(r'<meta\s+name="csrf-token"\s+content="([^"]+)"', html)
+    return m.group(1) if m else ""
+
+
+def test_monitor_layout_api_legacy_db_migration_and_validation(isolated_env):
+    client = live_commerce_server.app.test_client()
+    admin_user = isolated_env["admin_user"]
+    _set_studio_session(client, admin_user)
+    state_key = f"portal_monitor_layout_u{admin_user['id']}"
+
+    # 1. 초기 기본 레이아웃은 2창 구조(unified_studio, host_prompter) 반환
+    r_init = client.get("/api/portal/monitor-layout")
+    assert r_init.status_code == 200
+    init_layout = r_init.get_json()["layout"]
+    assert init_layout["configured"] is False
+    assert set(init_layout["assignments"].keys()) == {"unified_studio", "host_prompter"}
+    assert init_layout["assignments"]["unified_studio"] == "unassigned"
+    assert init_layout["assignments"]["host_prompter"] == "unassigned"
+
+    # 2. DB에 구버전 obs_studio + broadcast_chat + host_prompter 저장 시 obs_studio 우선으로 unified_studio 마이그레이션
+    database.set_overlay_state(
+        state_key,
+        {
+            "configured": True,
+            "monitors": [
+                {"key": "mon_obs|0,0,1920x1080|P#0", "index": 0, "width": 1920, "height": 1080, "left": 0, "top": 0},
+                {"key": "corrupt_monitor_without_dimensions"},
+            ],
+            "assignments": {
+                "obs_studio": "mon_obs|0,0,1920x1080|P#0",
+                "broadcast_chat": "mon_chat|1920,0,2560x1440|S#0",
+                "host_prompter": "mon_host|4480,0,1920x1080|S#0",
+            },
+            "updated_at": "2026-12-20 12:00:00",
+        },
+    )
+    r_mig1 = client.get("/api/portal/monitor-layout")
+    assert r_mig1.status_code == 200
+    l1 = r_mig1.get_json()["layout"]
+    assert len(l1["monitors"]) == 1  # 손상된 모니터 엔트리는 안전하게 제거
+    assert set(l1["assignments"].keys()) == {"unified_studio", "host_prompter"}
+    assert l1["assignments"]["unified_studio"] == "mon_obs|0,0,1920x1080|P#0"
+    assert l1["assignments"]["host_prompter"] == "mon_host|4480,0,1920x1080|S#0"
+
+    # 3. obs_studio가 unassigned이거나 손상(invalid)된 경우 broadcast_chat으로 폴백
+    for bad_obs in ("unassigned", 12345, {"monitorKey": ""}):
+        database.set_overlay_state(
+            state_key,
+            {
+                "configured": True,
+                "monitors": [],
+                "assignments": {
+                    "obs_studio": bad_obs,
+                    "broadcast_chat": "mon_chat|1920,0,2560x1440|S#0",
+                    "host_prompter": "unassigned",
+                },
+            },
+        )
+        r_fb = client.get("/api/portal/monitor-layout")
+        assert r_fb.status_code == 200
+        fb_assign = r_fb.get_json()["layout"]["assignments"]
+        assert set(fb_assign.keys()) == {"unified_studio", "host_prompter"}
+        assert fb_assign["unified_studio"] == "mon_chat|1920,0,2560x1440|S#0"
+
+    # 4. 명시적 unified_studio: "unassigned"가 있는 경우 구버전 obs_studio로 덮어쓰지 않고 보존
+    database.set_overlay_state(
+        state_key,
+        {
+            "configured": True,
+            "monitors": [],
+            "assignments": {
+                "unified_studio": "unassigned",
+                "obs_studio": "mon_obs|0,0,1920x1080|P#0",
+                "host_prompter": "unassigned",
+            },
+        },
+    )
+    r_pres = client.get("/api/portal/monitor-layout")
+    assert r_pres.status_code == 200
+    assert r_pres.get_json()["layout"]["assignments"]["unified_studio"] == "unassigned"
+
+    # 5. POST /api/portal/monitor-layout 검증: CSRF, 구버전 키 호환 저장, 구버전 키 오입력 시 400
+    portal_html = client.get("/portal").get_data(as_text=True)
+    csrf_token = _extract_csrf_meta(portal_html)
+    assert csrf_token
+    headers = {"X-CSRF-Token": csrf_token}
+
+    # 5-a. 구버전 키 POST 시 2창 키로 정규화 저장
+    r_post_legacy = client.post(
+        "/api/portal/monitor-layout",
+        headers=headers,
+        json={
+            "monitors": [{"key": "mon_a|0,0,1920x1080|P#0", "index": 0, "width": 1920, "height": 1080, "left": 0, "top": 0}],
+            "assignments": {
+                "obs_studio": "unassigned",
+                "broadcast_chat": "mon_a|0,0,1920x1080|P#0",
+                "host_prompter": "unassigned",
+            },
+        },
+    )
+    assert r_post_legacy.status_code == 200
+    saved_legacy = r_post_legacy.get_json()["layout"]["assignments"]
+    assert set(saved_legacy.keys()) == {"unified_studio", "host_prompter"}
+    assert saved_legacy["unified_studio"] == "mon_a|0,0,1920x1080|P#0"
+
+    # 5-b. 구버전 키에 잘못된 값이 들어가면 unified_studio가 정상이어도 400 거부
+    r_post_bad_legacy = client.post(
+        "/api/portal/monitor-layout",
+        headers=headers,
+        json={
+            "monitors": [],
+            "assignments": {
+                "unified_studio": "unassigned",
+                "obs_studio": 99999,
+                "host_prompter": "unassigned",
+            },
+        },
+    )
+    assert r_post_bad_legacy.status_code == 400
+
+    # 5-c. 허용되지 않은 키 -> 400, CSRF 누락 -> 403
+    assert client.post(
+        "/api/portal/monitor-layout",
+        headers=headers,
+        json={"monitors": [], "assignments": {"unknown_app": "m1"}},
+    ).status_code == 400
+    assert client.post(
+        "/api/portal/monitor-layout",
+        json={"monitors": [], "assignments": {"unified_studio": "unassigned", "host_prompter": "unassigned"}},
+    ).status_code == 403
+
+
+def test_portal_astryx_bento_contract_admin_and_tenant(isolated_env, monkeypatch):
+    # 1. 정적 템플릿 계약: light_theme.css 미포함, 본문 max-height+overflow-y:auto/scroll 부재, header.html 무결성
+    portal_tpl_path = os.path.join(ROOT_DIR, "templates", "main_portal.html")
+    with open(portal_tpl_path, "r", encoding="utf-8") as f:
+        portal_tpl = f.read()
+    assert "light_theme.css" not in portal_tpl.split("{% include 'components/header.html' %}")[0]
+    assert not re.search(r"max-height\s*:[^;]+;[^}]*overflow-y\s*:\s*(?:auto|scroll)", portal_tpl, re.IGNORECASE | re.DOTALL)
+    assert not re.search(r"overflow-y\s*:\s*(?:auto|scroll)[^}]*;[^}]*max-height\s*:", portal_tpl, re.IGNORECASE | re.DOTALL)
+
+    # 상품 1건 + 최근 주문 1건 시드 (임시 DB만 사용, 엑셀/쇼핑몰 동기화 무효화)
+    monkeypatch.setattr(database, "sync_to_shopping_mall", lambda *a, **kw: True)
+    monkeypatch.setattr(database, "export_orders_to_excel", lambda *a, **kw: True)
+    database.add_product(
+        {
+            "num": 1,
+            "name": "Astryx 테스트 캐시미어 니트",
+            "price": 49000,
+            "consumer_price": 69000,
+            "options": [{"color": "인디고", "size": "F", "stock": 15}],
+        }
+    )
+    database.create_order(
+        {
+            "platform": "YOUTUBE",
+            "buyer_name": "김테스터",
+            "item_name": "1번 Astryx 테스트 캐시미어 니트",
+            "color": "인디고",
+            "size": "F",
+            "quantity": 2,
+            "unit_price": 49000,
+            "status": "CONFIRMED",
+        }
+    )
+
+    # 2. ADMIN 세션 (/portal): 4 KPI, 6개 서비스 카드, /live-studio & /host 경로, 하단 상품/주문 퀵뷰
+    admin_client = live_commerce_server.app.test_client()
+    _set_studio_session(admin_client, isolated_env["admin_user"])
+    r_admin = admin_client.get("/portal")
+    assert r_admin.status_code == 200
+    admin_html = r_admin.get_data(as_text=True)
+
+    assert 'class="ax-portal-body"' in admin_html
+    assert admin_html.count("ax-portal-kpi-card is-") == 4
+    assert len(re.findall(r'class="service-card"', admin_html)) == 6
+    assert 'id="portalCardMobileHost"' in admin_html
+    assert 'target="_blank"' in re.search(r'<a[^>]*id="portalCardMobileHost"[^>]*>', admin_html).group(0)
+    assert _extract_csrf_meta(admin_html)
+    assert 'id="obsHeaderBootstrap"' in admin_html
+    assert "/live-studio" in admin_html
+    assert "/host" in admin_html
+    assert "Astryx 테스트 캐시미어 니트" in admin_html
+    assert "김테스터님" in admin_html
+
+    # 3. APPROVED 테넌트 세션 (/<slug>/obs): 4 KPI, 8개 서비스 카드(독립 쇼핑몰 포함), 테넌트 프리픽스 경로
+    tenant_user = _create_approved_tenant("bento-shop", "bento_owner", isolated_env["tmp_dir"])
+    t_client = live_commerce_server.app.test_client()
+    _set_studio_session(t_client, tenant_user)
+    r_tenant = t_client.get("/bento-shop/obs")
+    assert r_tenant.status_code == 200
+    t_html = r_tenant.get_data(as_text=True)
+
+    assert t_html.count("ax-portal-kpi-card is-") == 4
+    assert len(re.findall(r'class="service-card"', t_html)) == 8
+    assert 'href="/bento-shop/obs/live-studio" class="service-card"' in t_html
+    assert 'href="/bento-shop/obs/host" target="_blank" class="service-card"' in t_html
+    assert 'href="/bento-shop/mall" target="_blank"' in t_html
+    assert 'href="/bento-shop/mall/admin" target="_blank"' in t_html
+    assert "/bento-shop/obs/live-studio · 실시간 방송 관제 · OBS 송출 스튜디오" in t_html
+    assert "/bento-shop/obs/host · 쇼호스트 텔레프롬프터" in t_html
+    assert _extract_csrf_meta(t_html)
+
+
+@pytest.mark.parametrize("viewport", [(1280, 800), (1440, 900), (390, 844)])
+def test_portal_tenant_astryx_playwright_responsive_audit(isolated_env, monkeypatch, viewport):
+    import threading
+    from playwright.sync_api import sync_playwright
+    from werkzeug.serving import make_server
+
+    monkeypatch.setattr(database, "sync_to_shopping_mall", lambda *a, **kw: True)
+    tenant_user = _create_approved_tenant("bento-e2e", "bento_e2e_owner", isolated_env["tmp_dir"])
+
+    server = make_server("127.0.0.1", 0, live_commerce_server.app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+
+    width, height = viewport
+    page_errors = []
+    console_errors = []
+    bad_responses = []
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": width, "height": height})
+            page = context.new_page()
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+
+            def _on_resp(resp):
+                if resp.url.startswith(base_url) and resp.status >= 400 and "/favicon.ico" not in resp.url:
+                    bad_responses.append(f"{resp.status} {resp.url}")
+
+            page.on("response", _on_resp)
+
+            security_core.rate_limiter._hits.clear()
+            page.goto(f"{base_url}/auth/login", wait_until="domcontentloaded")
+            page.fill('input[name="login_id"], #login_id', tenant_user["username"])
+            page.fill('input[name="password"], #password', "SellerPassword123!")
+            with page.expect_navigation(wait_until="domcontentloaded"):
+                page.click('button[type="submit"]')
+
+            assert "/bento-e2e/obs" in page.url
+            page.wait_for_selector("#monitorLayoutPanel")
+            page.wait_for_timeout(300)
+
+            audit = page.evaluate(
+                """() => {
+                    const doc = document.documentElement;
+                    const bodyStyle = window.getComputedStyle(document.body);
+                    const cta = document.querySelector('.quick-live-btn');
+                    const ctaStyle = cta ? window.getComputedStyle(cta) : null;
+                    const scrollContainers = [];
+                    document.querySelectorAll('body *').forEach((el) => {
+                        const st = window.getComputedStyle(el);
+                        if (st.maxHeight !== 'none' && (st.overflowY === 'auto' || st.overflowY === 'scroll')) {
+                            scrollContainers.push(el.tagName + '#' + el.id + '.' + el.className);
+                        }
+                    });
+                    return {
+                        scrollWidth: doc.scrollWidth,
+                        innerWidth: window.innerWidth,
+                        bodyBg: bodyStyle.backgroundColor,
+                        ctaBg: ctaStyle ? ctaStyle.backgroundColor : '',
+                        kpis: document.querySelectorAll('.ax-portal-kpi-card').length,
+                        serviceCards: document.querySelectorAll('.service-card').length,
+                        obsBase: window.__OBS_BASE_URL__ || '',
+                        mallBase: window.__MALL_BASE_URL__ || '',
+                        scrollContainers,
+                    };
+                }"""
+            )
+
+            assert audit["scrollWidth"] <= audit["innerWidth"], f"Horizontal overflow at {width}x{height}: {audit}"
+            assert audit["scrollContainers"] == []
+            assert audit["bodyBg"] == "rgb(248, 250, 252)"
+            assert audit["ctaBg"] == "rgb(79, 70, 229)"
+            assert audit["kpis"] == 4
+            assert audit["serviceCards"] == 8
+            assert audit["obsBase"] == "/bento-e2e/obs"
+            assert audit["mallBase"] == "/bento-e2e/mall"
+            assert page_errors == []
+            assert console_errors == []
+            assert bad_responses == []
+
+            context.close()
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
