@@ -201,6 +201,9 @@ def test_unified_studio_dom_contract_no_duplicates_and_korean_labels(isolated_en
         "btnSendPDCue",
         "lotteryModal",
         "broadcastYtMembersModal",
+        "studioControlModal",
+        "btnCloseStudioControlModal",
+        "tabBtnMonitoring",
         "viewportBox",
         "overlayIframe",
         "monitorVideo",
@@ -295,6 +298,43 @@ def test_unified_studio_dom_contract_no_duplicates_and_korean_labels(isolated_en
 
     for legacy_en in ("Live Output Preview", "MAIN: CAM 1", "Auto-Pin", "Bit-Exact"):
         assert legacy_en not in html, f"구 영문 라벨 잔존: {legacy_en}"
+
+    # #studioControlModal 구조·초기 중립 상태·CSS 계약(z-index: 19000, max-width: 780px, max-height: 82vh) 검증
+    panel_obs_start = html.index('id="panelObsStudio"')
+    modal_start = html.index('id="studioControlModal"')
+    tab_scroll_idx = html.index('class="obs-tab-scroll"')
+    tab_screen_idx = html.index('id="tab-screen"')
+    tab_widgets_idx = html.index('id="tab-widgets"')
+    tab_ticker_idx = html.index('id="tab-ticker"')
+    tab_monitoring_idx = html.index('id="tab-monitoring"')
+    assert panel_obs_start < modal_start < tab_scroll_idx < tab_screen_idx < tab_widgets_idx < tab_ticker_idx < tab_monitoring_idx
+
+    modal_tag_match = re.search(r'<div[^>]*id="studioControlModal"[^>]*>', html)
+    assert modal_tag_match, "#studioControlModal 태그를 찾을 수 없음"
+    modal_tag = modal_tag_match.group(0)
+    assert 'role="dialog"' in modal_tag
+    assert 'aria-modal="true"' in modal_tag
+    assert 'aria-hidden="true"' in modal_tag
+
+    aside_match = re.search(r'<aside class="controls-pane">(.*?)</aside>', html, re.S)
+    assert aside_match, ".controls-pane 마크업 누락"
+    aside_html = aside_match.group(1)
+    bottom_btns = re.findall(r'<button[^>]*class="([^"]*)"[^>]*>', aside_html)
+    assert len(bottom_btns) == 4, f"하단 .controls-pane 탭 버튼 수 불일치: {len(bottom_btns)}"
+    for btn_cls in bottom_btns:
+        assert "active" not in btn_cls.split(), f"초기 하단 탭 버튼에 .active 잔존: {btn_cls}"
+    assert 'class="tab-content" id="tab-screen"' in html, "초기 #tab-screen 에 .active 가 남아 있음"
+
+    css_path = os.path.join(ROOT_DIR, "static", "css", "unified_studio.css")
+    with open(css_path, "r", encoding="utf-8") as f:
+        css_text = f.read()
+    modal_backdrop_match = re.search(r'\.studio-control-modal-backdrop\s*\{([^}]*)\}', css_text)
+    assert modal_backdrop_match, ".studio-control-modal-backdrop CSS 누락"
+    assert "z-index: 19000" in modal_backdrop_match.group(1)
+    modal_card_match = re.search(r'\.studio-control-modal-card\s*\{([^}]*)\}', css_text)
+    assert modal_card_match, ".studio-control-modal-card CSS 누락"
+    assert "max-width: 780px" in modal_card_match.group(1)
+    assert "max-height: 82vh" in modal_card_match.group(1)
 
 
 def test_gnb_and_portal_consolidated_while_preserving_monitor_layout(isolated_env):

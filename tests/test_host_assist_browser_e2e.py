@@ -189,7 +189,7 @@ def _login_and_open_studio(page, env: dict):
     page.goto(f"{base_url}/{slug}/obs/live-studio", wait_until="domcontentloaded")
     page.wait_for_selector("#unifiedWorkspace")
     page.wait_for_selector("#btnOpenPrepWizard")
-    page.wait_for_selector("#studioRehearsalClipCard")
+    page.wait_for_selector("#studioRehearsalClipCard", state="attached")
 
 
 def _satisfy_step1_camera(page):
@@ -307,6 +307,8 @@ def test_r1_r6_removed_legacy_ui_clip_card_and_no_body_scroll(tenant_server):
             assert present_legacy_globals == [], f"제거되어야 할 레거시 JS 전역 잔존: {present_legacy_globals}"
 
             # 3) #studioRehearsalClipCard 는 순수 9:16 하이라이트 클립 카드로만 유지
+            page.evaluate("() => window.switchTab('tab-screen')")
+            page.wait_for_selector("#studioControlModal", state="visible")
             clip_card = page.locator("#studioRehearsalClipCard")
             assert clip_card.is_visible()
             clip_card_text = clip_card.inner_text()
@@ -350,6 +352,8 @@ def test_r1_r6_removed_legacy_ui_clip_card_and_no_body_scroll(tenant_server):
                 }"""
             )
             assert body_scroll_violations == [], f"본문 카드 내부 세로 스크롤 위반: {body_scroll_violations}"
+            page.evaluate("() => window.closeStudioControlModal()")
+            page.wait_for_selector("#studioControlModal", state="hidden")
 
             # 5) 1280x720 뷰포트에서 #btnOpenPrepWizard 포함 헤더 버튼 겹침·오른쪽 잘림 0px 검증
             page.set_viewport_size({"width": 1280, "height": 720})
@@ -402,6 +406,8 @@ def test_r1_r2_5step_wizard_strict_gating_inline_remediation_and_session_guard(t
             _login_and_open_studio(page, tenant_server)
 
             # 1) 첫 방송 시작 클릭 시 자동 마법사 실행 (스트림 키 토스트 미발생 = 실제 방송 시작 차단)
+            page.evaluate("() => window.switchTab('tab-screen')")
+            page.wait_for_selector("#studioControlModal", state="visible")
             page.click("#btnStartSimulcastRtmp")
             page.wait_for_selector("#broadcastPrepWizardModal", state="visible")
             stepper_text = page.locator("#prepWizardStepper").inner_text()
@@ -521,6 +527,8 @@ def test_r1_r2_5step_wizard_strict_gating_inline_remediation_and_session_guard(t
             assert page.locator("#broadcastPrepWizardModal").is_hidden()
 
             # 8) 상단 '방송 준비 마법사' 버튼으로 수동 재실행 가능 확인 후 닫기
+            page.evaluate("() => window.closeStudioControlModal()")
+            page.wait_for_selector("#studioControlModal", state="hidden")
             page.click("#btnOpenPrepWizard")
             page.wait_for_selector("#broadcastPrepWizardModal", state="visible")
             page.click("#btnClosePrepWizard")
@@ -529,6 +537,8 @@ def test_r1_r2_5step_wizard_strict_gating_inline_remediation_and_session_guard(t
             # 9) 세션 완료 후에도 ①~④ 중 하나(카메라)가 미충족으로 바뀌면 방송 시작 클릭 시 해당 단계로 자동 재진입
             page.evaluate("() => window.toggleWebcam()")
             page.wait_for_function("() => !document.getElementById('btnWebcam')?.classList.contains('active')")
+            page.evaluate("() => window.switchTab('tab-screen')")
+            page.wait_for_selector("#studioControlModal", state="visible")
             page.click("#btnStartSimulcastRtmp")
             page.wait_for_selector("#broadcastPrepWizardModal", state="visible")
             page.wait_for_selector("#wizardStepPanel_1", state="visible")
@@ -781,6 +791,8 @@ def test_r4_rehearsal_recording_and_vertical_clip_archive_e2e(tenant_server):
             page.wait_for_selector("#broadcastPrepWizardModal", state="hidden")
 
             # 2) 라이브 9:16 하이라이트 클립 저장 -> 브라우저 즉시 다운로드 + POST /api/studio/clips(201)
+            page.evaluate("() => window.switchTab('tab-screen')")
+            page.wait_for_selector("#studioControlModal", state="visible")
             with page.expect_download(timeout=20000) as clip_dl:
                 with page.expect_response(
                     lambda r: r.url.endswith("/api/studio/clips") and r.request.method == "POST",

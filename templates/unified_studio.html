@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="/static/css/light_theme.css">
-    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261222a">
+    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261222b">
     <script src="/static/js/studio_common.js"></script>
     <script src="/static/js/local_agent_bridge.js"></script>
 </head>
@@ -821,28 +821,59 @@
                     </div>
                 </div>
 
-                <!-- 하단 4대 제어 탭 (.controls-pane) -->
+                <!-- 하단 4대 제어 메뉴바 (.controls-pane) -->
                 <aside class="controls-pane">
-                    <div class="studio-tabs">
-                        <button type="button" class="tab-btn active" onclick="switchTab('tab-screen')">
+                    <div class="studio-tabs" role="tablist" aria-label="스튜디오 제어 메뉴">
+                        <button type="button" class="tab-btn" data-studio-tab="tab-screen" onclick="switchTab('tab-screen')">
                             <span>🎬 송출·카메라</span>
                         </button>
-                        <button type="button" class="tab-btn" onclick="switchTab('tab-widgets')">
+                        <button type="button" class="tab-btn" data-studio-tab="tab-widgets" onclick="switchTab('tab-widgets')">
                             <span>📌 상품·타이머</span>
                         </button>
-                        <button type="button" class="tab-btn" onclick="switchTab('tab-ticker')">
+                        <button type="button" class="tab-btn" data-studio-tab="tab-ticker" onclick="switchTab('tab-ticker')">
                             <span>📢 자막·디자인</span>
                         </button>
-                        <button type="button" class="tab-btn" id="tabBtnMonitoring" onclick="switchTab('tab-monitoring')">
+                        <button type="button" class="tab-btn" id="tabBtnMonitoring" data-studio-tab="tab-monitoring" onclick="switchTab('tab-monitoring')">
                             <span>📊 방송 진단</span>
                         </button>
                     </div>
+                </aside>
 
-                    <div class="obs-tab-scroll">
-                        <!-- ============================================
-                             탭 1: 🎬 송출·카메라 (#tab-screen)
-                             ============================================ -->
-                        <div class="tab-content active" id="tab-screen">
+                <!-- 중앙 제어 팝업 모달 (#studioControlModal) -->
+                <div id="studioControlModal"
+                     class="studio-control-modal-backdrop"
+                     role="dialog"
+                     aria-modal="true"
+                     aria-labelledby="studioControlModalTitle"
+                     aria-hidden="true"
+                     onclick="if(event.target===this) closeStudioControlModal()">
+                    <div class="studio-control-modal-card">
+                        <div class="studio-control-modal-header">
+                            <div class="studio-control-modal-title-row">
+                                <h3 id="studioControlModalTitle" class="studio-control-modal-title">🎛️ 스튜디오 상세 제어</h3>
+                                <button type="button" id="btnCloseStudioControlModal" class="btn-header studio-control-modal-close" onclick="closeStudioControlModal()" aria-label="닫기">✕ 닫기</button>
+                            </div>
+                            <div class="studio-tabs studio-control-modal-tabs" role="tablist" aria-label="스튜디오 제어 메뉴">
+                                <button type="button" class="tab-btn" data-studio-tab="tab-screen" onclick="switchTab('tab-screen')">
+                                    <span>🎬 송출·카메라</span>
+                                </button>
+                                <button type="button" class="tab-btn" data-studio-tab="tab-widgets" onclick="switchTab('tab-widgets')">
+                                    <span>📌 상품·타이머</span>
+                                </button>
+                                <button type="button" class="tab-btn" data-studio-tab="tab-ticker" onclick="switchTab('tab-ticker')">
+                                    <span>📢 자막·디자인</span>
+                                </button>
+                                <button type="button" class="tab-btn" data-studio-tab="tab-monitoring" onclick="switchTab('tab-monitoring')">
+                                    <span>📊 방송 진단</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="obs-tab-scroll">
+                            <!-- ============================================
+                                 탭 1: 🎬 송출·카메라 (#tab-screen)
+                                 ============================================ -->
+                            <div class="tab-content" id="tab-screen">
                             <!-- 동시 송출 원클릭 제어 카드 -->
                             <div class="control-card" id="youtubeDirectCard">
                                 <div class="card-header">
@@ -2094,7 +2125,8 @@
                             </div>
                         </div>
                     </div>
-                </aside>
+                    </div>
+                </div>
             </section>
         </main>
     </div>
@@ -2610,9 +2642,9 @@
     </div>
 
     <!-- M3 통합 자바스크립트 모듈 -->
-    <script src="/static/js/unified_studio_shell.js"></script>
+    <script src="/static/js/unified_studio_shell.js?v=20261222b"></script>
     <script src="/static/js/unified_studio_broadcast.js"></script>
-    <script src="/static/js/unified_studio_obs.js"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261222b"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

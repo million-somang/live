@@ -292,22 +292,50 @@
     }
 
     // ------------------------------------------------------------------
-    // 2. 4대 탭 & 5단 서브탭 전환 (좌측 .filter-tabs와 충돌 방지를 위해 .studio-tabs 스코프)
+    // 2. 4대 탭 & 중앙 제어 모달(#studioControlModal) & 5단 서브탭 전환
     // ------------------------------------------------------------------
+    function openStudioControlModal() {
+        if (global.innerWidth <= 1279) {
+            const panelObs = document.getElementById('panelObsStudio');
+            if (panelObs && !panelObs.classList.contains('mobile-active') && typeof global.switchMobilePane === 'function') {
+                global.switchMobilePane('obs');
+            }
+        }
+        const modal = document.getElementById('studioControlModal');
+        if (!modal) return;
+        modal.style.display = 'flex';
+        modal.setAttribute('aria-hidden', 'false');
+    }
+
+    function closeStudioControlModal() {
+        const modal = document.getElementById('studioControlModal');
+        if (modal) {
+            modal.style.display = 'none';
+            modal.setAttribute('aria-hidden', 'true');
+        }
+        document.querySelectorAll('.studio-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
+        document.querySelectorAll('#panelObsStudio .tab-content').forEach((c) => c.classList.remove('active'));
+    }
+
     function switchTab(tabId) {
         if (tabId === 'tab-style') tabId = 'tab-ticker';
-        document.querySelectorAll('.studio-tabs .tab-btn').forEach((b) => b.classList.remove('active'));
+        if (!tabId || !document.getElementById(tabId)) tabId = 'tab-screen';
+        openStudioControlModal();
+
+        const modalScroll = document.querySelector('#studioControlModal .obs-tab-scroll');
+        if (modalScroll) modalScroll.scrollTop = 0;
+
+        document.querySelectorAll('.studio-tabs .tab-btn').forEach((b) => {
+            b.classList.remove('active');
+            const attrTab = b.getAttribute('data-studio-tab');
+            const onclickStr = b.getAttribute('onclick') || '';
+            if (attrTab === tabId || onclickStr.includes(tabId)) {
+                b.classList.add('active');
+            }
+        });
         document.querySelectorAll('#panelObsStudio .tab-content').forEach((c) => c.classList.remove('active'));
         const targetContent = document.getElementById(tabId);
         if (targetContent) targetContent.classList.add('active');
-
-        const ev = global.event;
-        if (ev && ev.currentTarget && ev.currentTarget.classList && ev.currentTarget.classList.contains('tab-btn') && ev.currentTarget.closest('.studio-tabs')) {
-            ev.currentTarget.classList.add('active');
-        } else {
-            const matchBtn = document.querySelector(`.studio-tabs .tab-btn[onclick*="${tabId}"]`);
-            if (matchBtn) matchBtn.classList.add('active');
-        }
     }
 
     function switchYtSubTab(subTabId, btnEl) {
@@ -1172,13 +1200,42 @@
         startMultiviewFramePump(img1, 1);
         startMultiviewFramePump(img2, 2);
 
+        function isModalVisible(el) {
+            if (!el) return false;
+            if (el.getClientRects().length === 0) return false;
+            const cs = global.getComputedStyle ? global.getComputedStyle(el) : null;
+            if (!cs) return el.style.display !== 'none';
+            return cs.display !== 'none' && cs.visibility !== 'hidden';
+        }
+
         global.addEventListener('keydown', (ev) => {
             if (ev.key === 'Escape') {
-                const quickModal = document.getElementById('quickProductPickerModal');
-                if (quickModal && quickModal.style.display === 'flex') {
-                    ev.preventDefault();
-                    closeQuickProductPicker();
-                    return;
+                const modalClosePriority = [
+                    // 1순위 (z-index: 20020)
+                    { id: 'qrModal', close: () => closeQrModal() },
+                    { id: 'vdoNinjaModal', close: () => closeVdoNinjaModal() },
+                    // 2순위 (z-index: 20000)
+                    { id: 'quickProductPickerModal', close: () => closeQuickProductPicker() },
+                    { id: 'broadcastPrepWizardModal', close: () => global.StudioAssist && typeof global.StudioAssist.closePrepWizard === 'function' && global.StudioAssist.closePrepWizard() },
+                    { id: 'audioManagerModal', close: () => typeof global.closeAudioManagerModal === 'function' && global.closeAudioManagerModal() },
+                    { id: 'clipArchiveModal', close: () => global.StudioClipRecorder && typeof global.StudioClipRecorder.closeClipArchiveModal === 'function' && global.StudioClipRecorder.closeClipArchiveModal() },
+                    { id: 'simulcastSelectorsModal', close: () => closeSimulcastSelectorsModal() },
+                    { id: 'cloudMallConfigModal', close: () => closeCloudMallConfigModal() },
+                    { id: 'broadcastHistoryModal', close: () => closeBroadcastHistoryModal() },
+                    { id: 'newBroadcastModal', close: () => closeNewBroadcastModal() },
+                    { id: 'lotteryModal', close: () => typeof global.closeLotteryModal === 'function' && global.closeLotteryModal() },
+                    { id: 'broadcastYtMembersModal', close: () => typeof global.toggleBroadcastYtMembersModal === 'function' && global.toggleBroadcastYtMembersModal(false) },
+                    { id: 'localAgentZeroTrafficModal', close: () => typeof global.closeLocalAgentZeroTrafficModal === 'function' && global.closeLocalAgentZeroTrafficModal() },
+                    // 3순위 (z-index: 19000)
+                    { id: 'studioControlModal', close: () => closeStudioControlModal() }
+                ];
+                for (const entry of modalClosePriority) {
+                    const el = document.getElementById(entry.id);
+                    if (isModalVisible(el)) {
+                        ev.preventDefault();
+                        entry.close();
+                        return;
+                    }
                 }
             }
             if (ev.altKey && !ev.ctrlKey && !ev.metaKey) {
@@ -5747,6 +5804,8 @@
         onResolutionPresetChange,
         applyCustomResolution,
         updateMonitorViewportRatio,
+        openStudioControlModal,
+        closeStudioControlModal,
         switchTab,
         switchYtSubTab,
         switchYtDirectSubtab: switchYtSubTab,

@@ -321,6 +321,8 @@ def test_dynamic_resize_drag_dblclick_and_cross_sync_order_stock_reset(challenge
             page.select_option("#productSelect", "1")
             page.wait_for_timeout(150)
             before_stock = page.locator("#stockCardTotalTag").inner_text()
+            page.evaluate("() => window.closeStudioControlModal()")
+            page.wait_for_selector("#studioControlModal", state="hidden")
 
             page.click("#btnToggleComposerOptions")
             page.select_option("#liveChatRoleSelect", "VIEWER")
@@ -334,10 +336,14 @@ def test_dynamic_resize_drag_dblclick_and_cross_sync_order_stock_reset(challenge
             confirm_btn.first.click()
             page.wait_for_timeout(600)
 
+            page.evaluate("() => window.switchTab('tab-widgets')")
+            page.wait_for_selector("#studioControlModal", state="visible")
             after_stock = page.locator("#stockCardTotalTag").inner_text()
             assert before_stock != after_stock and "23개" in after_stock, (
                 f"주문 확정 후 우측 상품 재고 UI 갱신 누락: before={before_stock}, after={after_stock}"
             )
+            page.evaluate("() => window.closeStudioControlModal()")
+            page.wait_for_selector("#studioControlModal", state="hidden")
 
             # 3. 새 방송 시작 -> 좌측 채팅/PD 지시 초기화 확인
             page.click('[data-bc-tab-btn="directing"]')
@@ -355,4 +361,120 @@ def test_dynamic_resize_drag_dblclick_and_cross_sync_order_stock_reset(challenge
             assert "회귀테스트고객" not in page.locator("#chatStreamList").inner_text(), "새 방송 시작 후 채팅 내역이 초기화되지 않음"
         finally:
             context.close()
+            browser.close()
+
+
+def test_studio_control_modal_edge_cases_and_mobile_roundtrip(challenger_server_url):
+    """[회귀] 레거시/잘못된 탭 폴백, 3단 ESC 격리(준비마법사+VDO.Ninja), 모바일 관제탑->모달->복귀 및 4탭 가로 넘침 0px 검증."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        # 1) PC(1280x800): 레거시 별칭/잘못된 ID 폴백, 연속 전환 scrollTop=0, 3단 ESC 격리
+        context = browser.new_context(viewport={"width": 1280, "height": 800})
+        page = context.new_page()
+        page_errors = []
+        console_errors = []
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+        try:
+            _login_and_open(page, challenger_server_url, "/live-studio")
+
+            page.click("#panelObsStudio .controls-pane .studio-tabs .tab-btn[data-studio-tab='tab-screen']")
+            page.wait_for_selector("#studioControlModal", state="visible")
+            for tab in ["tab-widgets", "tab-ticker", "tab-monitoring", "tab-screen"]:
+                page.click(f"#studioControlModal .studio-control-modal-tabs .tab-btn[data-studio-tab='{tab}']")
+
+            page.evaluate("() => { document.querySelector('#studioControlModal .obs-tab-scroll').scrollTop = 200; window.switchTab('tab-style'); }")
+            assert page.locator("#tab-ticker.active").count() == 1
+            assert page.evaluate("() => document.querySelector('#studioControlModal .obs-tab-scroll').scrollTop") == 0
+            assert page.locator(".studio-tabs .tab-btn.active[data-studio-tab='tab-ticker']").count() == 2
+
+            for bad_id in ["nonexistent-tab", ""]:
+                page.evaluate("(id) => { document.querySelector('#studioControlModal .obs-tab-scroll').scrollTop = 150; window.switchTab(id); }", bad_id)
+                assert page.locator("#tab-screen.active").count() == 1, f"{bad_id!r} 폴백 실패"
+                assert page.evaluate("() => document.querySelector('#studioControlModal .obs-tab-scroll').scrollTop") == 0
+                assert page.locator(".studio-tabs .tab-btn.active[data-studio-tab='tab-screen']").count() == 2
+
+            # 3단 모달 적층 (#studioControlModal 19000 < #broadcastPrepWizardModal 20000 < #vdoNinjaModal 20020)
+            page.evaluate("() => window.StudioAssist.openPrepWizard()")
+            page.wait_for_selector("#broadcastPrepWizardModal", state="visible")
+            page.evaluate("() => window.openVdoNinjaModal()")
+            page.wait_for_selector("#vdoNinjaModal", state="visible")
+
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#vdoNinjaModal", state="hidden")
+            assert page.locator("#broadcastPrepWizardModal").is_visible()
+            assert page.locator("#studioControlModal").is_visible()
+
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#broadcastPrepWizardModal", state="hidden")
+            assert page.locator("#studioControlModal").is_visible()
+            assert page.locator(".studio-tabs .tab-btn.active").count() == 2
+
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#studioControlModal", state="hidden")
+            assert page.locator(".studio-tabs .tab-btn.active").count() == 0
+
+            # 모달 내부 입력 포커스 상태에서 ESC 닫기
+            page.evaluate("() => window.switchTab('tab-ticker')")
+            page.focus("#tickerInput")
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#studioControlModal", state="hidden")
+            assert page.locator(".studio-tabs .tab-btn.active").count() == 0
+            assert page_errors == [] and console_errors == []
+        finally:
+            context.close()
+
+        # 2) 모바일(390x844): broadcast 탭 상태에서 openMonitoringTab/switchTab -> obs 자동 전환 + 복귀 시 모달 닫힘 + 4탭 가로 넘침 0px
+        mctx = browser.new_context(viewport={"width": 390, "height": 844})
+        mpage = mctx.new_page()
+        m_page_errors = []
+        m_console_errors = []
+        mpage.on("pageerror", lambda err: m_page_errors.append(str(err)))
+        mpage.on("console", lambda msg: m_console_errors.append(msg.text) if msg.type == "error" else None)
+        try:
+            _login_and_open(mpage, challenger_server_url, "/live-studio")
+            assert mpage.locator("#btnMobilePaneBroadcast.active").count() == 1
+
+            mpage.evaluate("() => window.openMonitoringTab('all')")
+            mpage.wait_for_selector("#studioControlModal", state="visible")
+            assert mpage.locator("#btnMobilePaneObs.active").count() == 1
+            assert mpage.locator("#tab-monitoring.active").count() == 1
+
+            mpage.evaluate("() => window.switchMobilePane('broadcast')")
+            assert mpage.locator("#studioControlModal").get_attribute("aria-hidden") == "true"
+            assert mpage.locator(".studio-tabs .tab-btn.active").count() == 0
+            assert mpage.locator("#panelObsStudio .tab-content.active").count() == 0
+
+            mpage.evaluate("() => window.switchTab('tab-widgets')")
+            mpage.wait_for_selector("#studioControlModal", state="visible")
+            assert mpage.locator("#btnMobilePaneObs.active").count() == 1
+            assert mpage.locator("#tab-widgets.active").count() == 1
+
+            for tab_id in ["tab-screen", "tab-widgets", "tab-ticker", "tab-monitoring"]:
+                mpage.evaluate("(t) => window.switchTab(t)", tab_id)
+                mpage.wait_for_timeout(100)
+                ov = mpage.evaluate(
+                    """(tabId) => {
+                        const sb = document.querySelector('#studioControlModal .obs-tab-scroll');
+                        const tabEl = document.getElementById(tabId);
+                        return {
+                            docSw: document.documentElement.scrollWidth,
+                            iw: window.innerWidth,
+                            sbSw: sb.scrollWidth,
+                            sbCw: sb.clientWidth,
+                            tabSw: tabEl.scrollWidth,
+                            tabCw: tabEl.clientWidth,
+                        };
+                    }""",
+                    tab_id,
+                )
+                assert ov["docSw"] <= ov["iw"], f"390x844 {tab_id} 문서 가로 넘침: {ov}"
+                assert ov["sbSw"] <= ov["sbCw"] + 1, f"390x844 {tab_id} 모달 스크롤 가로 넘침: {ov}"
+                assert ov["tabSw"] <= ov["tabCw"] + 1, f"390x844 {tab_id} 탭 콘텐츠 가로 넘침: {ov}"
+
+            mpage.evaluate("() => window.switchMobilePane('broadcast')")
+            assert mpage.locator("#studioControlModal").get_attribute("aria-hidden") == "true"
+            assert m_page_errors == [] and m_console_errors == []
+        finally:
+            mctx.close()
             browser.close()

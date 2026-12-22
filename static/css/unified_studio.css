@@ -1921,15 +1921,15 @@ button.yt-tel-pill:hover {
 .yt-vu-seg.on-red { background: #ef4444; }
 .yt-vu-seg.peak-hold { background: #ffffff !important; }
 
-/* 하단 제어 영역 (.controls-pane) */
+/* 하단 제어 영역 (.controls-pane) — 평상시 1줄 메뉴바 중립 표시 */
 .controls-pane {
     background: var(--ax-surface-primary);
     border: 1px solid var(--ax-border-subtle);
     border-radius: var(--ax-radius-card);
     display: flex;
     flex-direction: column;
-    flex: 1 0 auto;
-    min-height: 360px;
+    flex: 0 0 auto;
+    min-height: 0;
     min-width: 0;
     overflow: hidden;
 }
@@ -2072,6 +2072,12 @@ button.yt-tel-pill:hover {
     flex-shrink: 0;
 }
 
+.controls-pane .studio-tabs {
+    border-bottom: none;
+    padding: 4px 8px;
+    gap: 5px;
+}
+
 .tab-btn {
     background: transparent;
     border: 1px solid transparent;
@@ -2085,6 +2091,7 @@ button.yt-tel-pill:hover {
     align-items: center;
     justify-content: center;
     gap: 4px;
+    min-width: 0;
     white-space: nowrap !important;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -2119,6 +2126,34 @@ button.yt-tel-pill:hover {
 
 .tab-content.active {
     display: flex;
+}
+
+@media (min-width: 1280px) {
+    #panelObsStudio {
+        padding: 6px 10px;
+        gap: 6px;
+    }
+
+    .obs-preview-section {
+        flex: 1 1 auto;
+        min-height: 0;
+        padding: 7px 10px;
+        gap: 5px;
+    }
+
+    .monitor-workspace-row {
+        flex: 1 1 0;
+        height: auto;
+        min-height: 240px;
+        max-height: 615px;
+    }
+
+    .controls-pane {
+        flex: 0 0 auto;
+        min-height: 0;
+        min-width: 0;
+        overflow: hidden;
+    }
 }
 
 .yt-subtabs {
@@ -2606,6 +2641,78 @@ details.advanced-accordion > .advanced-accordion-body {
 /* ==========================================================================
    8. 모달 & 토스트
    ========================================================================== */
+.studio-control-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.55);
+    backdrop-filter: blur(6px);
+    z-index: 19000;
+    display: none;
+    justify-content: center;
+    align-items: center;
+    padding: 12px;
+}
+
+.studio-control-modal-card {
+    width: 100%;
+    max-width: 780px;
+    max-height: 82vh;
+    background: var(--ax-surface-primary, #ffffff);
+    border: 1px solid var(--ax-border-strong, #cbd5e1);
+    border-radius: 18px;
+    color: var(--ax-text-primary, #0f172a);
+    box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-width: 0;
+    min-height: 0;
+}
+
+.studio-control-modal-header {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 16px 10px;
+    border-bottom: 1px solid var(--ax-border-subtle, #e2e8f0);
+    background: var(--ax-surface-primary, #ffffff);
+    flex-shrink: 0;
+}
+
+.studio-control-modal-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.studio-control-modal-title {
+    font-size: 0.98rem;
+    font-weight: 900;
+    color: var(--ax-text-primary, #0f172a);
+    margin: 0;
+}
+
+.studio-control-modal-close {
+    flex-shrink: 0;
+}
+
+.studio-control-modal-tabs {
+    border: 1px solid var(--ax-border-subtle, #e2e8f0);
+    border-radius: 10px;
+    padding: 4px;
+    gap: 4px;
+}
+
+#studioControlModal .obs-tab-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+}
+
 .qr-modal,
 .session-modal-backdrop,
 .unified-modal-backdrop {
@@ -3046,6 +3153,25 @@ details.advanced-accordion > .advanced-accordion-body {
         grid-template-columns: 1fr;
         overflow-y: auto;
     }
+
+    .studio-control-modal-backdrop {
+        padding: 8px;
+    }
+
+    .studio-control-modal-card {
+        max-width: calc(100vw - 16px);
+        max-height: 86vh;
+        border-radius: 14px;
+    }
+
+    .studio-control-modal-header {
+        padding: 8px 8px 6px;
+        gap: 6px;
+    }
+
+    #studioControlModal .tab-content {
+        padding: 10px;
+    }
 }
 
 @media (max-width: 639px) {
@@ -3119,15 +3245,30 @@ details.advanced-accordion > .advanced-accordion-body {
         grid-template-columns: 1fr;
     }
 
-    .studio-tabs {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 4px;
-        padding: 5px;
+    .studio-tabs,
+    .controls-pane .studio-tabs {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 3px;
+        padding: 4px;
+    }
+
+    #studioControlModal .studio-control-modal-tabs {
+        padding: 3px;
+        gap: 3px;
     }
 
     .studio-tabs .tab-btn {
-        font-size: 0.74rem;
-        padding: 7px 4px;
+        font-size: 0.62rem;
+        letter-spacing: -0.04em;
+        padding: 6px 2px;
+        gap: 2px;
+        min-width: 0;
+    }
+
+    .studio-tabs .tab-btn > span {
+        display: inline-block;
+        max-width: 100%;
+        min-width: 0;
     }
 }
 

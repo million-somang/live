@@ -220,6 +220,8 @@
                     global.resizeMonitorViewport();
                 }
             });
+        } else if (typeof global.closeStudioControlModal === 'function') {
+            global.closeStudioControlModal();
         }
     }
     global.switchMobilePane = switchMobilePane;
