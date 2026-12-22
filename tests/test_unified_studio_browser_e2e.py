@@ -403,11 +403,8 @@ def test_unified_studio_interactive_flows_and_error_free(live_server_url):
             _login_as_admin(page, live_server_url)
             page.wait_for_timeout(400)
 
-            # 1. 초보자 가이드 접기/펼치기
-            page.click("#btnToggleBeginnerGuide")
-            assert "is-collapsed" in (page.locator("#beginnerGuideBar").get_attribute("class") or "")
-            page.click("#btnToggleBeginnerGuide")
-            assert "is-collapsed" not in (page.locator("#beginnerGuideBar").get_attribute("class") or "")
+            # 1. 제거된 초보자 가이드 배너 미노출 확인
+            assert page.locator("#beginnerGuideBar").count() == 0
 
             # 2. 채팅 필터 전환 및 채팅 메시지 전송
             page.click('.filter-tabs .tab-btn[data-filter="ORDER"]')

@@ -175,7 +175,6 @@ def test_unified_studio_dom_contract_no_duplicates_and_korean_labels(isolated_en
     required_ids = [
         "unifiedStudioShell",
         "unifiedHeader",
-        "beginnerGuideBar",
         "mobilePaneTabs",
         "unifiedWorkspace",
         "panelBroadcastTower",
@@ -258,6 +257,7 @@ def test_unified_studio_dom_contract_no_duplicates_and_korean_labels(isolated_en
 
     # 제거·단일화된 중복 ID 미존재 확인
     removed_duplicate_ids = [
+        "beginnerGuideBar",
         "btnTopSwitchCam1",
         "btnTopSwitchCam2",
         "btnShowPinnedLive",

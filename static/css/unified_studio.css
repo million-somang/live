@@ -510,79 +510,6 @@ body {
     }
 }
 
-/* ==========================================================================
-   3. 초보자 3단계 빠른 시작 안내 바 (#beginnerGuideBar)
-   ========================================================================== */
-.beginner-guide-bar {
-    background: var(--ax-accent-soft);
-    border-bottom: 1px solid var(--ax-accent-border);
-    padding: 6px 14px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-shrink: 0;
-    flex-wrap: wrap;
-}
-
-.beginner-guide-bar.is-collapsed .beginner-guide-steps {
-    display: none;
-}
-
-.beginner-guide-bar.is-dismissed {
-    display: none !important;
-}
-
-.beginner-guide-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 0.76rem;
-    font-weight: 900;
-    color: #3730a3;
-    white-space: nowrap;
-}
-
-.beginner-guide-steps {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-    flex: 1;
-    min-width: 0;
-}
-
-.beginner-step-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    background: var(--ax-surface-primary);
-    border: 1px solid var(--ax-border-subtle);
-    border-radius: 999px;
-    padding: 3px 10px;
-    font-size: 0.73rem;
-    font-weight: 700;
-    color: var(--ax-text-primary);
-    cursor: default;
-    user-select: none;
-}
-
-.beginner-step-num {
-    background: var(--ax-accent-primary);
-    color: #ffffff;
-    font-size: 0.66rem;
-    font-weight: 900;
-    padding: 1px 6px;
-    border-radius: 999px;
-}
-
-.beginner-guide-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    flex-shrink: 0;
-}
-
 .btn-guide-mini {
     background: var(--ax-surface-primary);
     border: 1.5px solid var(--ax-border-strong);
@@ -3032,33 +2959,6 @@ details.advanced-accordion > .advanced-accordion-body {
 
     .controls-pane {
         overflow: visible;
-    }
-
-    .beginner-guide-bar {
-        justify-content: space-between;
-        gap: 6px;
-        padding: 8px 10px;
-    }
-
-    .beginner-guide-title {
-        order: 1;
-    }
-
-    .beginner-guide-actions {
-        order: 2;
-    }
-
-    .beginner-guide-steps {
-        flex: 1 0 100%;
-        width: 100%;
-        order: 3;
-        flex-wrap: wrap;
-    }
-
-    .beginner-step-pill {
-        max-width: 100%;
-        white-space: normal;
-        word-break: keep-all;
     }
 
     .btn-action {

@@ -159,45 +159,7 @@
         document.body.classList.add('mode-window');
     }
 
-    // 6. 초보자 3단계 빠른 시작 배너 (#beginnerGuideBar)
-    function applyBeginnerGuideState() {
-        const bar = document.getElementById('beginnerGuideBar');
-        const btn = document.getElementById('btnToggleBeginnerGuide');
-        if (!bar) return;
-        try {
-            const dismissed = localStorage.getItem(tKey('unified_studio_guide_dismissed')) === '1';
-            const collapsed = localStorage.getItem(tKey('unified_studio_guide_collapsed')) === '1';
-            bar.classList.toggle('is-dismissed', dismissed);
-            bar.classList.toggle('is-collapsed', collapsed);
-            if (btn) btn.innerText = collapsed ? '펼치기' : '접기';
-        } catch (e) {}
-    }
-
-    function toggleBeginnerGuideCollapse() {
-        const bar = document.getElementById('beginnerGuideBar');
-        const btn = document.getElementById('btnToggleBeginnerGuide');
-        if (!bar) return;
-        const nextCollapsed = !bar.classList.contains('is-collapsed');
-        bar.classList.toggle('is-collapsed', nextCollapsed);
-        if (btn) btn.innerText = nextCollapsed ? '펼치기' : '접기';
-        try {
-            localStorage.setItem(tKey('unified_studio_guide_collapsed'), nextCollapsed ? '1' : '0');
-        } catch (e) {}
-    }
-    global.toggleBeginnerGuideCollapse = toggleBeginnerGuideCollapse;
-
-    function dismissBeginnerGuide() {
-        const bar = document.getElementById('beginnerGuideBar');
-        if (!bar) return;
-        bar.classList.add('is-dismissed');
-        try {
-            localStorage.setItem(tKey('unified_studio_guide_dismissed'), '1');
-        } catch (e) {}
-        showToast('초보자 안내 배너를 숨겼습니다.');
-    }
-    global.dismissBeginnerGuide = dismissBeginnerGuide;
-
-    // 7. 모바일·태블릿 (< 1280px) 상단 영역 전환 탭 (#mobilePaneTabs)
+    // 6. 모바일·태블릿 (< 1280px) 상단 영역 전환 탭 (#mobilePaneTabs)
     let activeMobilePane = 'broadcast';
 
     function switchMobilePane(pane) {
@@ -420,7 +382,6 @@
 
     // 초기 진입 시 실행
     document.addEventListener('DOMContentLoaded', () => {
-        applyBeginnerGuideState();
         switchMobilePane(entryMode === 'obs' ? 'obs' : 'broadcast');
         initWorkspaceResizer();
         syncResponsiveWorkspaceLayout();

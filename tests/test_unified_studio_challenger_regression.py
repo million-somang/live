@@ -198,7 +198,7 @@ def test_mobile_and_tablet_more_dropdown_inside_viewport_and_clickable(challenge
 
 @pytest.mark.parametrize("viewport", [(375, 667), (390, 844)])
 def test_mobile_beginner_guide_bar_not_crushed_vertical_column(challenger_server_url, viewport):
-    """[회귀] 모바일 뷰포트에서 초보자 안내 바(.beginner-guide-steps)가 좁은 세로 기둥으로 압착되어 화면을 가리지 않아야 합니다."""
+    """[회귀] 제거된 초보자 안내 바(#beginnerGuideBar)가 모바일 뷰포트에서 미노출되고 수평 오버플로우가 없어야 합니다."""
     width, height = viewport
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
@@ -206,24 +206,9 @@ def test_mobile_beginner_guide_bar_not_crushed_vertical_column(challenger_server
         page = context.new_page()
         try:
             _login_and_open(page, challenger_server_url, "/live-studio")
-            guide_box = page.evaluate(
-                """() => {
-                    const bar = document.getElementById('beginnerGuideBar').getBoundingClientRect();
-                    const steps = document.querySelector('#beginnerGuideBar .beginner-guide-steps').getBoundingClientRect();
-                    return {
-                        barW: bar.width,
-                        barH: bar.height,
-                        stepsW: steps.width,
-                        stepsH: steps.height
-                    };
-                }"""
-            )
-            assert guide_box["stepsW"] >= width - 40, (
-                f"{width}x{height} 초보자 안내 단계 폭이 너무 좁아 압착됨(stepsW={guide_box['stepsW']}): {guide_box}"
-            )
-            assert guide_box["barH"] <= 260, (
-                f"{width}x{height} 초보자 안내 바가 과도한 세로 높이를 차지함(barH={guide_box['barH']}): {guide_box}"
-            )
+            assert page.locator("#beginnerGuideBar").count() == 0
+            overflow = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+            assert overflow <= 0, f"{width}x{height} 수평 오버플로우 발생: {overflow}px"
         finally:
             context.close()
             browser.close()
