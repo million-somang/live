@@ -63,6 +63,20 @@
             position: relative;
             overflow: hidden;
             background: #020617;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #mobileHostStage916 {
+            position: relative;
+            aspect-ratio: 9 / 16;
+            overflow: hidden;
+            background: #020617;
+            border-left: 1px solid rgba(255, 255, 255, 0.16);
+            border-right: 1px solid rgba(255, 255, 255, 0.16);
+            flex-shrink: 0;
+            z-index: 2;
         }
 
         #mobileHostVideoPlaceholder {
@@ -77,7 +91,7 @@
             text-align: center;
             color: #94a3b8;
             background: radial-gradient(circle at 50% 35%, #1e293b 0%, #020617 75%);
-            z-index: 1;
+            z-index: 5;
         }
 
         #mobileHostVideoPlaceholder .mh-ph-icon {
@@ -105,15 +119,10 @@
             inset: 0;
             width: 100%;
             height: 100%;
-            object-fit: contain;
+            object-fit: cover;
             object-position: center center;
             display: none;
             background: #020617;
-        }
-
-        #mobileHostStreamImg.fit-contain,
-        #mobileHostMonitorVideo.fit-contain {
-            object-fit: contain;
         }
 
         #mobileHostStreamImg {
@@ -1023,10 +1032,12 @@
                 <div class="mh-ph-sub">카메라를 켜거나 송출 모니터 신호가 수신되면 여기에 표시됩니다.</div>
             </div>
 
-            <img id="mobileHostStreamImg" class="fit-contain" alt="실시간 방송 모니터 화면" />
-            <video id="mobileHostMonitorVideo" class="fit-contain" autoplay playsinline muted></video>
-            <video id="mobileHostCameraVideo" autoplay playsinline muted></video>
-            <iframe id="mobileHostOverlayIframe" src="{{ (obs_base_url + '/overlay?mode=monitor') if obs_base_url else '/overlay/obs?mode=monitor' }}" title="OBS 오버레이" allowtransparency="true"></iframe>
+            <div id="mobileHostStage916">
+                <img id="mobileHostStreamImg" alt="실시간 방송 모니터 화면" />
+                <video id="mobileHostMonitorVideo" autoplay playsinline muted></video>
+                <video id="mobileHostCameraVideo" autoplay playsinline muted></video>
+                <iframe id="mobileHostOverlayIframe" src="{{ (obs_base_url + '/overlay?mode=monitor') if obs_base_url else '/overlay/obs?mode=monitor' }}" title="OBS 오버레이" allowtransparency="true"></iframe>
+            </div>
             <canvas id="mobileHostCaptureCanvas"></canvas>
 
             <div id="mobileHostVideoModeBadge" aria-live="polite"></div>
@@ -1925,18 +1936,27 @@
            상단 2/3 카메라 제어 & 모니터 프레임 폴백
            ========================================================= */
         const videoSectionEl = document.getElementById('mobileHostVideoSection');
+        const stage916El = document.getElementById('mobileHostStage916');
         const camVideoEl = document.getElementById('mobileHostCameraVideo');
         const monitorVideoEl = document.getElementById('mobileHostMonitorVideo');
         const streamImgEl = document.getElementById('mobileHostStreamImg');
         const overlayIframeEl = document.getElementById('mobileHostOverlayIframe');
 
         function resizeMobileOverlayIframe() {
-            if (!overlayIframeEl || !videoSectionEl) return;
+            if (!videoSectionEl) return;
             const w = videoSectionEl.clientWidth || 0;
             const h = videoSectionEl.clientHeight || 0;
             if (w <= 0 || h <= 0) return;
-            const scale = Math.min(w / 720, h / 1280);
-            overlayIframeEl.style.transform = 'translate(-50%, -50%) scale(' + scale + ')';
+            const stageH = Math.min(h, (w * 16) / 9);
+            const stageW = (stageH * 9) / 16;
+            if (stage916El) {
+                stage916El.style.width = `${stageW}px`;
+                stage916El.style.height = `${stageH}px`;
+            }
+            if (overlayIframeEl) {
+                const scale = stageW / 720;
+                overlayIframeEl.style.transform = `translate(-50%, -50%) scale(${scale})`;
+            }
         }
 
         if (typeof ResizeObserver !== 'undefined' && videoSectionEl) {
@@ -2270,14 +2290,20 @@
             }
             const vw = camVideoEl.videoWidth;
             const vh = camVideoEl.videoHeight;
+            const targetRatio = 9 / 16;
+            const srcRatio = vw / vh;
             let sx = 0;
             let sy = 0;
             let sw = vw;
             let sh = vh;
-            if (vw > vh) {
+            if (srcRatio > targetRatio) {
                 sh = vh;
-                sw = Math.max(1, Math.min(vw, Math.round(vh * 9 / 16)));
+                sw = Math.max(1, Math.min(vw, Math.round(vh * targetRatio)));
                 sx = Math.max(0, Math.floor((vw - sw) / 2));
+            } else if (srcRatio < targetRatio) {
+                sw = vw;
+                sh = Math.max(1, Math.min(vh, Math.round(vw / targetRatio)));
+                sy = Math.max(0, Math.floor((vh - sh) / 2));
             }
             const maxDim = 540;
             const scale = Math.min(maxDim / Math.max(sw, sh), 1);
@@ -2665,6 +2691,7 @@
         setActiveBottomPanel('chat');
         updateCamControlButtons();
         updateVideoVisibility();
+        resizeMobileOverlayIframe();
         updatePromptClock();
         clockTimer = setInterval(updatePromptClock, 1000);
         initBroadcastSync();

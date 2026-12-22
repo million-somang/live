@@ -10,6 +10,7 @@
 - 호스트 프롬프트 팝업(#hostPromptModal) 열기/실시간 동기화/CSRF 확인·닫기(200)/닫힘 후 2/3+1/3 레이아웃 보존
 """
 
+import io
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ import tempfile
 import threading
 
 import pytest
+from PIL import Image
 from playwright.sync_api import sync_playwright
 from werkzeug.serving import make_server
 
@@ -1105,7 +1107,16 @@ def test_obs_priority_over_local_camera_and_fallback(live_server_url):
                     ctx.fillStyle = '#2563eb';
                     ctx.fillRect(0, 0, 64, 64);
                     const fakeStream = c.captureStream(15);
-                    navigator.mediaDevices.getUserMedia = async () => fakeStream;
+                    if (!navigator.mediaDevices) {
+                        Object.defineProperty(navigator, 'mediaDevices', {
+                            configurable: true,
+                            value: {},
+                        });
+                    }
+                    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                        configurable: true,
+                        value: async () => fakeStream,
+                    });
                 }"""
             )
 
@@ -1312,7 +1323,7 @@ def test_host_prompt_modal_auto_opens_on_new_cue_and_respects_dismiss(live_serve
 
 
 def test_host_mobile_camera_portrait_constraints_contract(isolated_env):
-    """/host/mobile HTML에 세로형(720x1280, 9:16) 카메라 제약 및 가로 프레임 9:16 중앙 크롭 로직이 포함되고 1280x720 가로 제약이 제거되었는지 검증."""
+    """/host/mobile HTML에 세로형(720x1280, 9:16) 카메라 제약 및 범용 9:16 중앙 크롭(targetRatio = 9 / 16) 로직이 포함되고 1280x720 가로 제약이 제거되었는지 검증."""
     client = live_commerce_server.app.test_client()
     _set_studio_session(client, isolated_env["admin_user"])
     res = client.get("/host/mobile")
@@ -1322,15 +1333,20 @@ def test_host_mobile_camera_portrait_constraints_contract(isolated_env):
     assert "width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }" in html
     assert "aspectRatio: { ideal: 9 / 16 }" in html
     assert "width: { ideal: 1280 }, height: { ideal: 720 }" not in html
-    assert "if (vw > vh)" in html
-    assert "Math.round(vh * 9 / 16)" in html
+    assert "const targetRatio = 9 / 16;" in html
+    assert "srcRatio > targetRatio" in html
+    assert "srcRatio < targetRatio" in html
+    assert "Math.round(vh * targetRatio)" in html
+    assert "Math.round(vw / targetRatio)" in html
 
 
-def test_host_mobile_portrait_video_contain_and_overlay_fit(live_server_url):
-    """모바일 뷰포트(390x844)에서 세로 영상 요소 object-fit: contain 및 #mobileHostOverlayIframe 720x1280 비율 축소·경계 내 맞춤을 검증."""
+@pytest.mark.parametrize("viewport", [(390, 844), (1280, 800)])
+def test_host_mobile_916_stage_cover_and_overlay_alignment(live_server_url, viewport):
+    """모바일(390x844) 및 PC(1280x800) 뷰포트에서 #mobileHostStage916 9:16 스테이지, object-fit: cover, DOM 계층 및 #mobileHostOverlayIframe 4변 경계 정합을 검증."""
+    width, height = viewport
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        context = browser.new_context(viewport={"width": 390, "height": 844})
+        context = browser.new_context(viewport={"width": width, "height": height})
         page = context.new_page()
         page_errors, console_errors, bad_responses = _attach_error_collectors(page)
 
@@ -1363,31 +1379,80 @@ def test_host_mobile_portrait_video_contain_and_overlay_fit(live_server_url):
             _login_studio_playwright(page, live_server_url)
             page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
             page.wait_for_selector("#mobileHostVideoSection")
+            page.wait_for_selector("#mobileHostStage916")
             page.wait_for_selector("#btnMobileHostCamToggle")
 
-            # 1) 세 개 영상/이미지 요소 모두 computed objectFit === 'contain' 확인
-            object_fits = page.evaluate(
-                """() => ({
-                    camera: getComputedStyle(document.getElementById('mobileHostCameraVideo')).objectFit,
-                    streamImg: getComputedStyle(document.getElementById('mobileHostStreamImg')).objectFit,
-                    monitorVideo: getComputedStyle(document.getElementById('mobileHostMonitorVideo')).objectFit,
-                })"""
+            # 1) DOM 계층 및 video/stream 스타일(object-fit: cover, centered object-position) 검증
+            dom_and_styles = page.evaluate(
+                """() => {
+                    const sec = document.getElementById('mobileHostVideoSection');
+                    const stage = document.getElementById('mobileHostStage916');
+                    const stageChildIds = [
+                        'mobileHostCameraVideo',
+                        'mobileHostStreamImg',
+                        'mobileHostMonitorVideo',
+                        'mobileHostOverlayIframe',
+                    ];
+                    const directSecChildIds = [
+                        'mobileHostVideoModeBadge',
+                        'mobileHostCamFabWrap',
+                        'mobileHostChatTipBadge',
+                        'mobileHostVideoPlaceholder',
+                    ];
+                    const mediaIds = [
+                        'mobileHostCameraVideo',
+                        'mobileHostStreamImg',
+                        'mobileHostMonitorVideo',
+                    ];
+                    const mediaStyles = {};
+                    for (const id of mediaIds) {
+                        const st = getComputedStyle(document.getElementById(id));
+                        mediaStyles[id] = {
+                            objectFit: st.objectFit,
+                            objectPosition: st.objectPosition,
+                        };
+                    }
+                    return {
+                        stageParentId: stage && stage.parentElement ? stage.parentElement.id : null,
+                        stageContainsAll: stageChildIds.every(id => {
+                            const el = document.getElementById(id);
+                            return !!(stage && el && stage.contains(el));
+                        }),
+                        directSecChildrenOk: directSecChildIds.every(id => {
+                            const el = document.getElementById(id);
+                            return !!(sec && el && el.parentElement === sec && (!stage || !stage.contains(el)));
+                        }),
+                        mediaStyles,
+                    };
+                }"""
             )
-            assert object_fits["camera"] == "contain", object_fits
-            assert object_fits["streamImg"] == "contain", object_fits
-            assert object_fits["monitorVideo"] == "contain", object_fits
+            assert dom_and_styles["stageParentId"] == "mobileHostVideoSection", dom_and_styles
+            assert dom_and_styles["stageContainsAll"] is True, dom_and_styles
+            assert dom_and_styles["directSecChildrenOk"] is True, dom_and_styles
+            for media_id, st in dom_and_styles["mediaStyles"].items():
+                assert st["objectFit"] == "cover", (media_id, st)
+                assert st["objectPosition"] in ("50% 50%", "center center"), (media_id, st)
 
-            # 2) 가짜 세로 9:16 MediaStream 주입 후 카메라 활성화 -> 오버레이 iframe 표시
+            # 2) 가짜 16:9 MediaStream 주입 후 카메라 활성화 -> 오버레이 iframe 표시
             page.evaluate(
                 """() => {
                     const c = document.createElement('canvas');
-                    c.width = 72;
-                    c.height = 128;
+                    c.width = 128;
+                    c.height = 72;
                     const ctx = c.getContext('2d');
                     ctx.fillStyle = '#0f172a';
-                    ctx.fillRect(0, 0, 72, 128);
+                    ctx.fillRect(0, 0, 128, 72);
                     const fakeStream = c.captureStream(15);
-                    navigator.mediaDevices.getUserMedia = async () => fakeStream;
+                    if (!navigator.mediaDevices) {
+                        Object.defineProperty(navigator, 'mediaDevices', {
+                            configurable: true,
+                            value: {},
+                        });
+                    }
+                    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                        configurable: true,
+                        value: async () => fakeStream,
+                    });
                 }"""
             )
             page.click("#btnMobileHostCamToggle")
@@ -1398,26 +1463,193 @@ def test_host_mobile_portrait_video_contain_and_overlay_fit(live_server_url):
                 }""",
                 timeout=5000,
             )
+            page.wait_for_timeout(150)
 
             section_box = page.locator("#mobileHostVideoSection").bounding_box()
+            stage_box = page.locator("#mobileHostStage916").bounding_box()
             overlay_box = page.locator("#mobileHostOverlayIframe").bounding_box()
             assert section_box is not None
+            assert stage_box is not None
             assert overlay_box is not None
+            assert stage_box["width"] > 0 and stage_box["height"] > 0
             assert overlay_box["width"] > 0 and overlay_box["height"] > 0
 
-            # 상단/하단 경계 안에 100% 들어와 잘리지 않음을 검증
-            assert overlay_box["y"] >= section_box["y"] - 1, (overlay_box, section_box)
-            assert (
-                overlay_box["y"] + overlay_box["height"]
-                <= section_box["y"] + section_box["height"] + 1
-            ), (overlay_box, section_box)
-            assert overlay_box["x"] >= section_box["x"] - 1, (overlay_box, section_box)
-            assert (
-                overlay_box["x"] + overlay_box["width"]
-                <= section_box["x"] + section_box["width"] + 1
-            ), (overlay_box, section_box)
+            # 3) #mobileHostStage916 정확한 9:16 비율, 섹션 내부 수평 중앙 정렬 검증
+            stage_ratio = stage_box["width"] / stage_box["height"]
+            assert abs(stage_ratio - (9 / 16)) < 0.02, (stage_ratio, stage_box)
 
-            _assert_no_errors(page_errors, console_errors, bad_responses, label="portrait-overlay-fit")
+            left_gap = stage_box["x"] - section_box["x"]
+            right_gap = (section_box["x"] + section_box["width"]) - (stage_box["x"] + stage_box["width"])
+            assert abs(left_gap - right_gap) <= 2, (left_gap, right_gap, stage_box, section_box)
+            assert stage_box["x"] >= section_box["x"] - 1
+            assert stage_box["x"] + stage_box["width"] <= section_box["x"] + section_box["width"] + 1
+            assert stage_box["y"] >= section_box["y"] - 1
+            assert stage_box["y"] + stage_box["height"] <= section_box["y"] + section_box["height"] + 1
+
+            # 4) #mobileHostOverlayIframe 4변이 #mobileHostStage916 경계와 <= 2px 이내 일치, 가로 이탈 없음 검증
+            assert abs(overlay_box["x"] - stage_box["x"]) <= 2, (overlay_box, stage_box)
+            assert abs(overlay_box["y"] - stage_box["y"]) <= 2, (overlay_box, stage_box)
+            assert abs(
+                (overlay_box["x"] + overlay_box["width"])
+                - (stage_box["x"] + stage_box["width"])
+            ) <= 2, (overlay_box, stage_box)
+            assert abs(
+                (overlay_box["y"] + overlay_box["height"])
+                - (stage_box["y"] + stage_box["height"])
+            ) <= 2, (overlay_box, stage_box)
+
+            assert overlay_box["x"] >= section_box["x"] - 1, (overlay_box, section_box)
+            assert overlay_box["x"] + overlay_box["width"] <= section_box["x"] + section_box["width"] + 1, (
+                overlay_box,
+                section_box,
+            )
+            assert overlay_box["x"] >= -1 and overlay_box["x"] + overlay_box["width"] <= width + 1, (
+                overlay_box,
+                width,
+            )
+
+            scroll_dims = page.evaluate(
+                "() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth, sh: document.documentElement.scrollHeight, ih: window.innerHeight })"
+            )
+            assert scroll_dims["sw"] <= scroll_dims["iw"], scroll_dims
+            assert scroll_dims["sh"] <= scroll_dims["ih"], scroll_dims
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label=f"916-stage-fit-{width}x{height}")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_host_mobile_capture_canvas_916_normalization_e2e(live_server_url):
+    """16:9, 4:3, 1:1, 3:4, 9:21 입력 스트림이 #mobileHostCaptureCanvas 및 업로드 JPEG 모두 9:16 비율로 정규화되는지 E2E 검증."""
+    aspect_cases = [
+        ("16:9", 320, 180),
+        ("4:3", 320, 240),
+        ("1:1", 240, 240),
+        ("3:4", 240, 320),
+        ("9:21", 180, 420),
+    ]
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+
+        uploaded_frames = []
+
+        def _handle_camera_upload(route):
+            body = route.request.post_data_buffer or b""
+            uploaded_frames.append(body)
+            route.fulfill(status=200, content_type="application/json", body='{"ok": true}')
+
+        def _handle_host_data(route):
+            payload = {
+                "is_live": False,
+                "broadcast_started_ms": None,
+                "latest_cue": None,
+                "pinned_question": None,
+                "timer": {"active": False, "remaining_seconds": 0},
+                "pinned_product": None,
+                "all_products": [],
+                "recent_chats": [],
+                "stats": {"chats": 0},
+                "host_view_mode": {"mode": "MONITOR"},
+            }
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(payload, ensure_ascii=False),
+            )
+
+        page.route("**/api/camera/frame*", _handle_camera_upload)
+        page.route("**/api/host/data*", _handle_host_data)
+
+        try:
+            _login_studio_playwright(page, live_server_url)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+            page.wait_for_selector("#mobileHostCaptureCanvas", state="attached")
+
+            for label, src_w, src_h in aspect_cases:
+                uploaded_frames.clear()
+                page.evaluate(
+                    """({ w, h }) => {
+                        if (window.__fakeCamInterval) {
+                            clearInterval(window.__fakeCamInterval);
+                            window.__fakeCamInterval = null;
+                        }
+                        const c = document.createElement('canvas');
+                        c.width = w;
+                        c.height = h;
+                        const ctx = c.getContext('2d');
+                        const draw = () => {
+                            ctx.fillStyle = '#1e293b';
+                            ctx.fillRect(0, 0, w, h);
+                            ctx.fillStyle = '#38bdf8';
+                            ctx.fillRect(Math.floor(w * 0.25), Math.floor(h * 0.25), Math.floor(w * 0.5), Math.floor(h * 0.5));
+                        };
+                        draw();
+                        window.__fakeCamInterval = setInterval(draw, 80);
+                        const fakeStream = c.captureStream(15);
+                        if (!navigator.mediaDevices) {
+                            Object.defineProperty(navigator, 'mediaDevices', {
+                                configurable: true,
+                                value: {},
+                            });
+                        }
+                        Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                            configurable: true,
+                            value: async () => fakeStream,
+                        });
+                    }""",
+                    {"w": src_w, "h": src_h},
+                )
+
+                with page.expect_response(
+                    lambda resp: "/api/camera/frame" in resp.url and resp.request.method == "POST",
+                    timeout=5000,
+                ):
+                    page.click("#btnMobileHostCamToggle")
+
+                page.wait_for_function(
+                    """() => {
+                        const c = document.getElementById('mobileHostCaptureCanvas');
+                        return c && c.width > 0 && c.height > 0 && c.height > c.width;
+                    }""",
+                    timeout=5000,
+                )
+
+                canvas_dims = page.evaluate(
+                    """() => {
+                        const c = document.getElementById('mobileHostCaptureCanvas');
+                        return { width: c.width, height: c.height };
+                    }"""
+                )
+                cw, ch = canvas_dims["width"], canvas_dims["height"]
+                assert ch > cw, f"[{label}] captureCanvas 세로 비율 아님: {canvas_dims}"
+                assert abs((cw / ch) - (9 / 16)) < 0.02, f"[{label}] captureCanvas 9:16 이탈: {canvas_dims}"
+
+                assert len(uploaded_frames) >= 1, f"[{label}] 업로드 JPEG 프레임 미수신"
+                with Image.open(io.BytesIO(uploaded_frames[-1])) as img:
+                    jpeg_w, jpeg_h = img.size
+                assert jpeg_h > jpeg_w, f"[{label}] 업로드 JPEG 세로 비율 아님: {(jpeg_w, jpeg_h)}"
+                assert abs((jpeg_w / jpeg_h) - (9 / 16)) < 0.02, (
+                    f"[{label}] 업로드 JPEG 9:16 이탈: {(jpeg_w, jpeg_h)}"
+                )
+
+                # 다음 입력 비율 테스트를 위해 카메라 중지
+                page.click("#btnMobileHostCamToggle")
+                page.wait_for_function(
+                    """() => {
+                        const v = document.getElementById('mobileHostCameraVideo');
+                        return !v || !v.srcObject;
+                    }""",
+                    timeout=5000,
+                )
+
+            page.evaluate("() => { if (window.__fakeCamInterval) clearInterval(window.__fakeCamInterval); }")
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="capture-canvas-916")
         finally:
             context.close()
             browser.close()
