@@ -96,7 +96,7 @@
                 display: flex;
                 justify-content: space-between;
                 align-items: center;
-                flex-wrap: wrap;
+                flex-wrap: nowrap;
                 gap: 20px;
                 box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
                 min-width: 0;
@@ -106,7 +106,7 @@
                 display: flex;
                 flex-direction: column;
                 gap: 10px;
-                flex: 1 1 420px;
+                flex: 1 1 0;
                 min-width: 0;
             }
 
@@ -185,7 +185,7 @@
                 align-items: center;
                 justify-content: flex-end;
                 gap: 10px;
-                flex-wrap: wrap;
+                flex-shrink: 0;
                 min-width: 0;
             }
 
@@ -1086,6 +1086,27 @@
             }
 
             @media (max-width: 860px) {
+                .ax-portal-hero {
+                    flex-direction: column;
+                    align-items: stretch;
+                    gap: 16px;
+                }
+
+                .ax-hero-copy {
+                    flex: none;
+                    width: 100%;
+                }
+
+                .hero-actions {
+                    width: 100%;
+                    justify-content: stretch;
+                }
+
+                .hero-actions > a,
+                .quick-live-btn {
+                    width: 100%;
+                }
+
                 .ml-assignments-grid {
                     grid-template-columns: 1fr;
                 }
@@ -1099,20 +1120,10 @@
 
                 .ax-portal-hero {
                     padding: 18px 16px;
-                    gap: 16px;
                 }
 
                 .ax-hero-title {
                     font-size: 1.32rem;
-                }
-
-                .hero-actions {
-                    width: 100%;
-                    justify-content: stretch;
-                }
-
-                .hero-actions > a {
-                    width: 100%;
                 }
 
                 .ax-portal-kpi-grid {
@@ -1167,22 +1178,10 @@
                 <p class="ax-hero-subtitle">3사(유튜브·인스타·틱톡) 실시간 방송, 주문 자동 접수, 재고 차감 및 AI CS가 정상 연동 중입니다.</p>
             </div>
             <div class="hero-actions">
-                {% if mall_base_url %}
-                <a href="{{ mall_base_url }}" target="_blank" rel="noopener" class="quick-mall-btn ax-portal-btn-charcoal">
-                    <span>🛍️</span>
-                    <span>내 독립 쇼핑몰 열기</span>
-                    <span aria-hidden="true">↗</span>
-                </a>
-                <a href="{{ mall_base_url }}/admin" target="_blank" rel="noopener" class="quick-mall-admin-btn ax-portal-btn-outline">
-                    <span>⚙️</span>
-                    <span>몰 관리자</span>
-                    <span aria-hidden="true">↗</span>
-                </a>
-                {% endif %}
                 <a href="javascript:void(0)" class="quick-live-btn ax-portal-btn-primary" onclick="openControlTowerWindows(event)">
                     <span>📡</span>
                     <span>실시간 방송 관제탑 열기 (새창)</span>
-                    <span aria-hidden="true">➔</span>
+                    <span aria-hidden="true">→</span>
                 </a>
             </div>
         </section>

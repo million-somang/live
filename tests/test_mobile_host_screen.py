@@ -402,6 +402,9 @@ def test_menu_links_open_mobile_host_in_new_tab(live_server_url, viewport):
             page.wait_for_selector("#portalCardMobileHost")
             assert page.locator("#gnbMobileHostLink").get_attribute("target") == "_blank"
             assert page.locator("#portalCardMobileHost").get_attribute("target") == "_blank"
+            if width <= 1024:
+                page.click("#gnbMobileMenuBtn")
+                page.wait_for_selector("#gnbMobileDrawer.is-open", state="visible")
             _verify_opened_mobile_host_tab(
                 context,
                 lambda: page.locator("#gnbMobileHostLink").click(),

@@ -347,9 +347,11 @@ def test_gnb_and_portal_consolidated_while_preserving_monitor_layout(isolated_en
 
     # GNB 단일 메뉴 확인 (중복 분리 메뉴 제거)
     assert re.search(
-        r'href="/live-studio"[^>]*class="nav-item[^"]*"[^>]*>\s*📡 통합 방송·OBS 스튜디오',
+        r'href="/live-studio"[^>]*class="nav-item[^"]*"[^>]*>\s*📡 OBS 스튜디오',
         portal_html,
     )
+    assert "🌐 홍보 홈" not in portal_html
+    assert "🏢 메인 포털" not in portal_html
     assert "🖥️ OBS 오버레이" not in portal_html
     assert "📡 웹방송 관제탑" not in portal_html
 
@@ -591,6 +593,9 @@ def test_portal_astryx_bento_contract_admin_and_tenant(isolated_env, monkeypatch
     assert 'target="_blank"' in re.search(r'<a[^>]*id="portalCardMobileHost"[^>]*>', admin_html).group(0)
     assert _extract_csrf_meta(admin_html)
     assert 'id="obsHeaderBootstrap"' in admin_html
+    assert 'class="quick-mall-btn' not in admin_html
+    assert 'class="quick-mall-admin-btn' not in admin_html
+    assert 'class="quick-live-btn' in admin_html
     assert "/live-studio" in admin_html
     assert "/host" in admin_html
     assert "Astryx 테스트 캐시미어 니트" in admin_html
@@ -615,7 +620,10 @@ def test_portal_astryx_bento_contract_admin_and_tenant(isolated_env, monkeypatch
     assert _extract_csrf_meta(t_html)
 
 
-@pytest.mark.parametrize("viewport", [(1280, 800), (1440, 900), (390, 844)])
+@pytest.mark.parametrize(
+    "viewport",
+    [(1440, 900), (1280, 800), (1025, 800), (1024, 800), (900, 800), (390, 844)],
+)
 def test_portal_tenant_astryx_playwright_responsive_audit(isolated_env, monkeypatch, viewport):
     import threading
     from playwright.sync_api import sync_playwright
@@ -663,6 +671,16 @@ def test_portal_tenant_astryx_playwright_responsive_audit(isolated_env, monkeypa
                 """() => {
                     const doc = document.documentElement;
                     const bodyStyle = window.getComputedStyle(document.body);
+                    const gnb = document.getElementById('studioGnb') || document.querySelector('.gnb');
+                    const gnbStyle = gnb ? window.getComputedStyle(gnb) : null;
+                    const brand = gnb ? gnb.querySelector('.brand-logo') : null;
+                    const navLinks = gnb ? gnb.querySelector('.nav-links') : null;
+                    const utils = gnb ? gnb.querySelector('.gnb-utils') : null;
+                    const menuBtn = document.getElementById('gnbMobileMenuBtn');
+                    const drawer = document.getElementById('gnbMobileDrawer');
+                    const navItems = Array.from(document.querySelectorAll('.gnb .nav-links .nav-item'));
+                    const heroCopy = document.querySelector('.ax-hero-copy');
+                    const heroActions = document.querySelector('.hero-actions');
                     const cta = document.querySelector('.quick-live-btn');
                     const ctaStyle = cta ? window.getComputedStyle(cta) : null;
                     const scrollContainers = [];
@@ -672,6 +690,11 @@ def test_portal_tenant_astryx_playwright_responsive_audit(isolated_env, monkeypa
                             scrollContainers.push(el.tagName + '#' + el.id + '.' + el.className);
                         }
                     });
+                    const rectObj = (el) => {
+                        if (!el) return null;
+                        const r = el.getBoundingClientRect();
+                        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+                    };
                     return {
                         scrollWidth: doc.scrollWidth,
                         innerWidth: window.innerWidth,
@@ -682,6 +705,24 @@ def test_portal_tenant_astryx_playwright_responsive_audit(isolated_env, monkeypa
                         obsBase: window.__OBS_BASE_URL__ || '',
                         mallBase: window.__MALL_BASE_URL__ || '',
                         scrollContainers,
+                        quickMallCount: document.querySelectorAll('.quick-mall-btn, .quick-mall-admin-btn').length,
+                        quickLiveCount: document.querySelectorAll('.quick-live-btn').length,
+                        gnbOverflowX: gnbStyle ? gnbStyle.overflowX : '',
+                        gnbScrollWidth: gnb ? gnb.scrollWidth : 0,
+                        gnbClientWidth: gnb ? gnb.clientWidth : 0,
+                        gnbRect: rectObj(gnb),
+                        brandRect: rectObj(brand),
+                        navLinksRect: rectObj(navLinks),
+                        utilsRect: rectObj(utils),
+                        navItemCount: navItems.length,
+                        navItemTops: navItems.map((el) => Math.round(el.getBoundingClientRect().top)),
+                        menuBtnVisible: menuBtn ? window.getComputedStyle(menuBtn).display !== 'none' : false,
+                        menuBtnRect: rectObj(menuBtn),
+                        drawerOpenClass: drawer ? drawer.classList.contains('is-open') : false,
+                        drawerVisible: drawer ? window.getComputedStyle(drawer).display !== 'none' : false,
+                        heroCopyRect: rectObj(heroCopy),
+                        heroActionsRect: rectObj(heroActions),
+                        ctaRect: rectObj(cta),
                     };
                 }"""
             )
@@ -694,11 +735,146 @@ def test_portal_tenant_astryx_playwright_responsive_audit(isolated_env, monkeypa
             assert audit["serviceCards"] == 8
             assert audit["obsBase"] == "/bento-e2e/obs"
             assert audit["mallBase"] == "/bento-e2e/mall"
+            assert audit["quickMallCount"] == 0
+            assert audit["quickLiveCount"] == 1
+            assert audit["gnbOverflowX"] != "auto"
+            assert audit["gnbScrollWidth"] <= audit["gnbClientWidth"], f"GNB overflow at {width}x{height}: {audit}"
+            assert audit["gnbRect"] and audit["gnbRect"]["right"] <= audit["innerWidth"] + 1
+            assert audit["navItemCount"] == 6
+
+            if width >= 1025:
+                assert audit["menuBtnVisible"] is False
+                assert audit["brandRect"] and audit["navLinksRect"] and audit["utilsRect"]
+                assert audit["brandRect"]["right"] <= audit["navLinksRect"]["left"] + 1
+                assert audit["navLinksRect"]["right"] <= audit["utilsRect"]["left"] + 1
+                assert max(audit["navItemTops"]) - min(audit["navItemTops"]) <= 4, f"GNB wrapped at {width}: {audit['navItemTops']}"
+            else:
+                assert audit["menuBtnVisible"] is True
+                assert round(audit["menuBtnRect"]["width"]) == 44
+                assert round(audit["menuBtnRect"]["height"]) == 44
+                assert audit["drawerOpenClass"] is False
+                assert audit["drawerVisible"] is False
+
+                # Open drawer -> verify visible, 0px overflow, then close via Escape
+                page.click("#gnbMobileMenuBtn")
+                page.wait_for_selector("#gnbMobileDrawer.is-open", state="visible")
+                drawer_open_audit = page.evaluate(
+                    """() => {
+                        const doc = document.documentElement;
+                        const dr = document.getElementById('gnbMobileDrawer');
+                        const drRect = dr.getBoundingClientRect();
+                        return {
+                            scrollWidth: doc.scrollWidth,
+                            innerWidth: window.innerWidth,
+                            drawerScrollWidth: dr.scrollWidth,
+                            drawerClientWidth: dr.clientWidth,
+                            drawerRight: drRect.right,
+                        };
+                    }"""
+                )
+                assert drawer_open_audit["scrollWidth"] <= drawer_open_audit["innerWidth"], drawer_open_audit
+                assert drawer_open_audit["drawerScrollWidth"] <= drawer_open_audit["drawerClientWidth"], drawer_open_audit
+                assert drawer_open_audit["drawerRight"] <= drawer_open_audit["innerWidth"] + 1, drawer_open_audit
+
+                page.keyboard.press("Escape")
+                page.wait_for_function("() => !document.getElementById('gnbMobileDrawer').classList.contains('is-open')")
+
+                # Open again -> close via outside click
+                page.click("#gnbMobileMenuBtn")
+                page.wait_for_selector("#gnbMobileDrawer.is-open", state="visible")
+                page.locator(".ax-hero-title").click()
+                page.wait_for_function("() => !document.getElementById('gnbMobileDrawer').classList.contains('is-open')")
+
+            if width > 860:
+                assert audit["heroActionsRect"]["left"] >= audit["heroCopyRect"]["right"] - 2
+                assert audit["heroActionsRect"]["top"] < audit["heroCopyRect"]["bottom"]
+            else:
+                assert audit["heroActionsRect"]["top"] >= audit["heroCopyRect"]["bottom"] - 2
+                assert abs(audit["ctaRect"]["width"] - audit["heroActionsRect"]["width"]) <= 2
+
             assert page_errors == []
             assert console_errors == []
             assert bad_responses == []
 
             context.close()
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_gnb_subpage_active_indigo_and_drawer_link_close_playwright(isolated_env, monkeypatch):
+    import threading
+    from playwright.sync_api import sync_playwright
+    from werkzeug.serving import make_server
+
+    monkeypatch.setattr(database, "sync_to_shopping_mall", lambda *a, **kw: True)
+    tenant_user = _create_approved_tenant("gnb-sub-e2e", "gnb_sub_owner", isolated_env["tmp_dir"])
+
+    server = make_server("127.0.0.1", 0, live_commerce_server.app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+
+            # 1) Desktop lower boundary (1025x800): /inventory GNB single-row & #4f46e5 active
+            ctx_desktop = browser.new_context(viewport={"width": 1025, "height": 800})
+            page_d = ctx_desktop.new_page()
+            security_core.rate_limiter._hits.clear()
+            page_d.goto(f"{base_url}/auth/login", wait_until="domcontentloaded")
+            page_d.fill('input[name="login_id"], #login_id', tenant_user["username"])
+            page_d.fill('input[name="password"], #password', "SellerPassword123!")
+            with page_d.expect_navigation(wait_until="domcontentloaded"):
+                page_d.click('button[type="submit"]')
+
+            page_d.goto(f"{base_url}/gnb-sub-e2e/obs/inventory", wait_until="domcontentloaded")
+            page_d.wait_for_selector("#studioGnb")
+            inv_audit = page_d.evaluate(
+                """() => {
+                    const gnb = document.getElementById('studioGnb');
+                    const active = gnb.querySelector('.nav-item.active');
+                    return {
+                        overflowX: window.getComputedStyle(gnb).overflowX,
+                        gnbScrollWidth: gnb.scrollWidth,
+                        gnbClientWidth: gnb.clientWidth,
+                        gnbRight: gnb.getBoundingClientRect().right,
+                        innerWidth: window.innerWidth,
+                        activeBg: active ? window.getComputedStyle(active).backgroundColor : '',
+                        activeText: active ? active.textContent.trim() : '',
+                    };
+                }"""
+            )
+            assert inv_audit["overflowX"] != "auto"
+            assert inv_audit["gnbScrollWidth"] <= inv_audit["gnbClientWidth"]
+            assert inv_audit["gnbRight"] <= inv_audit["innerWidth"] + 1
+            assert inv_audit["activeBg"] == "rgb(79, 70, 229)"
+            assert "재고 관리" in inv_audit["activeText"]
+            ctx_desktop.close()
+
+            # 2) Mobile (390x844): drawer link click closes drawer & navigates
+            ctx_mobile = browser.new_context(viewport={"width": 390, "height": 844})
+            page_m = ctx_mobile.new_page()
+            security_core.rate_limiter._hits.clear()
+            page_m.goto(f"{base_url}/auth/login", wait_until="domcontentloaded")
+            page_m.fill('input[name="login_id"], #login_id', tenant_user["username"])
+            page_m.fill('input[name="password"], #password', "SellerPassword123!")
+            with page_m.expect_navigation(wait_until="domcontentloaded"):
+                page_m.click('button[type="submit"]')
+
+            page_m.goto(f"{base_url}/gnb-sub-e2e/obs/inventory", wait_until="domcontentloaded")
+            page_m.click("#gnbMobileMenuBtn")
+            page_m.wait_for_selector("#gnbMobileDrawer.is-open", state="visible")
+            page_m.eval_on_selector(
+                '#gnbMobileDrawer a[href*="/cs"]',
+                "el => el.addEventListener('click', (e) => e.preventDefault(), { once: true })",
+            )
+            page_m.click('#gnbMobileDrawer a[href*="/cs"]')
+            page_m.wait_for_function("() => !document.getElementById('gnbMobileDrawer').classList.contains('is-open')")
+            ctx_mobile.close()
+
             browser.close()
     finally:
         server.shutdown()

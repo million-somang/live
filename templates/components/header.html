@@ -53,6 +53,7 @@
 <link rel="stylesheet" href="/static/css/light_theme.css">
 <style>
     .gnb {
+        position: relative;
         display: flex;
         justify-content: space-between;
         align-items: center;
@@ -63,17 +64,16 @@
         box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
         margin-bottom: 20px;
         flex-wrap: nowrap;
-        gap: 10px;
-        overflow-x: auto;
-        scrollbar-width: none;
-    }
-    .gnb::-webkit-scrollbar {
-        display: none;
+        gap: 12px;
+        overflow-x: visible;
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
     }
     .brand-logo {
         font-size: clamp(0.95rem, 1.05vw, 1.15rem);
         font-weight: 900;
-        display: flex;
+        display: inline-flex;
         align-items: center;
         gap: 6px;
         color: #0f172a;
@@ -83,12 +83,40 @@
         flex-shrink: 0 !important;
     }
     .brand-logo-img {
-        height: 31px;
+        height: 29px;
         width: auto;
         display: block;
         object-fit: contain;
     }
-    .nav-links {
+    .gnb-mobile-menu-btn {
+        display: none;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        min-width: 44px;
+        min-height: 44px;
+        border-radius: 10px;
+        border: 1px solid #e2e8f0;
+        background: #f8fafc;
+        color: #0f172a;
+        cursor: pointer;
+        flex-shrink: 0;
+        padding: 0;
+        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    .gnb-mobile-menu-btn:hover {
+        background: #f1f5f9;
+        border-color: #cbd5e1;
+        color: #0f172a;
+    }
+    .gnb-mobile-menu-btn svg {
+        width: 20px;
+        height: 20px;
+        display: block;
+        pointer-events: none;
+    }
+    .gnb .nav-links {
         display: flex;
         gap: 4px;
         align-items: center;
@@ -96,58 +124,311 @@
         flex-shrink: 0;
         white-space: nowrap !important;
     }
-    .nav-item {
-        color: #475569;
+    .gnb .nav-item {
+        color: #475569 !important;
+        background: transparent !important;
+        border: 1px solid transparent;
         text-decoration: none;
         padding: 6px 10px;
         border-radius: 9px;
-        font-size: clamp(0.72rem, 0.78vw, 0.84rem);
+        font-size: clamp(0.75rem, 0.8vw, 0.84rem);
         font-weight: 700;
         letter-spacing: -0.3px;
-        transition: all 0.18s;
+        transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
         display: inline-flex;
         align-items: center;
         gap: 4px;
         white-space: nowrap !important;
         flex-shrink: 0 !important;
     }
-    .nav-item:hover {
-        color: #0f172a;
-        background: #f1f5f9;
+    .gnb .nav-item:hover {
+        color: #0f172a !important;
+        background: #f1f5f9 !important;
     }
-    .nav-item.active {
+    .gnb .nav-item.active,
+    .gnb .gnb-util-btn--admin.active {
         color: #ffffff !important;
-        background: #2563eb !important;
-        box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
+        background: #4f46e5 !important;
+        border-color: #4f46e5 !important;
+        box-shadow: 0 2px 8px rgba(79, 70, 229, 0.25) !important;
+    }
+    .gnb .gnb-utils {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+        border-left: 1px solid #e2e8f0;
+        padding-left: 12px;
+    }
+    .gnb .gnb-util-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        text-decoration: none;
+        padding: 6px 10px;
+        border-radius: 9px;
+        font-size: clamp(0.73rem, 0.76vw, 0.81rem);
+        font-weight: 700;
+        letter-spacing: -0.25px;
+        border: 1px solid #e2e8f0;
+        background: #f8fafc;
+        color: #334155;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .gnb .gnb-util-btn:hover {
+        background: #f1f5f9;
+        border-color: #cbd5e1;
+        color: #0f172a;
+    }
+    .gnb .gnb-util-btn--mall {
+        background: #eef2ff;
+        border-color: #c7d2fe;
+        color: #4338ca;
+    }
+    .gnb .gnb-util-btn--mall:hover {
+        background: #e0e7ff;
+        border-color: #a5b4fc;
+        color: #3730a3;
+    }
+    .gnb .gnb-util-btn--admin {
+        background: #ecfdf5;
+        border-color: #a7f3d0;
+        color: #047857;
+        font-weight: 800;
+    }
+    .gnb .gnb-util-btn--admin:hover {
+        background: #d1fae5;
+        border-color: #6ee7b7;
+        color: #065f46;
+    }
+    .gnb .gnb-util-btn--logout {
+        background: #fff1f2;
+        border-color: #fecdd3;
+        color: #e11d48;
+    }
+    .gnb .gnb-util-btn--logout:hover {
+        background: #ffe4e6;
+        border-color: #fda4af;
+        color: #be123c;
+    }
+    .gnb .gnb-pending-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 999px;
+        background: #059669;
+        color: #ffffff;
+        font-size: 0.7rem;
+        font-weight: 800;
+        line-height: 1;
+    }
+    .gnb .gnb-util-btn--admin.active .gnb-pending-badge {
+        background: rgba(255, 255, 255, 0.24);
+        color: #ffffff;
+    }
+
+    @media (min-width: 1025px) {
+        #gnbMobileMenuBtn {
+            display: none !important;
+        }
+        #gnbMobileDrawer {
+            display: flex !important;
+            position: static;
+            flex: 1 1 0;
+            min-width: 0;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            background: transparent;
+            border: 0;
+            padding: 0;
+            box-shadow: none;
+        }
+        .gnb .nav-links {
+            margin: 0 auto;
+        }
+    }
+
+    @media (min-width: 1025px) and (max-width: 1260px) {
+        .gnb {
+            padding: 8px 10px;
+            gap: 6px;
+        }
+        .brand-logo-img {
+            height: 21px;
+        }
+        #gnbMobileDrawer {
+            gap: 6px;
+        }
+        .gnb .nav-links {
+            gap: 2px;
+        }
+        .gnb .nav-item {
+            padding: 5px 6px;
+            font-size: 0.7rem;
+            gap: 2px;
+            letter-spacing: -0.4px;
+        }
+        .gnb .gnb-utils {
+            gap: 4px;
+            padding-left: 6px;
+        }
+        .gnb .gnb-util-btn {
+            padding: 5px 6px;
+            font-size: 0.7rem;
+            gap: 2px;
+            letter-spacing: -0.3px;
+        }
+    }
+
+    @media (max-width: 1024px) {
+        .gnb {
+            position: relative;
+            flex-wrap: wrap !important;
+            justify-content: space-between;
+            overflow-x: visible;
+            padding: 10px 14px;
+            gap: 0;
+        }
+        #gnbMobileMenuBtn {
+            display: inline-flex !important;
+        }
+        #gnbMobileDrawer {
+            display: none;
+            position: static;
+            flex: 0 0 100%;
+            width: 100%;
+            margin-top: 10px;
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 12px;
+            flex-direction: column;
+            align-items: stretch;
+            gap: 10px;
+            box-sizing: border-box;
+        }
+        #gnbMobileDrawer.is-open {
+            display: flex !important;
+        }
+        #gnbMobileDrawer .nav-links {
+            flex-direction: column;
+            align-items: stretch;
+            width: 100%;
+            gap: 4px;
+            margin: 0;
+        }
+        #gnbMobileDrawer .nav-item {
+            width: 100%;
+            justify-content: flex-start;
+            padding: 10px 12px;
+            font-size: 0.9rem;
+        }
+        #gnbMobileDrawer .gnb-utils {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            width: 100%;
+            border-left: none;
+            border-top: 1px solid #e2e8f0;
+            padding-left: 0;
+            padding-top: 10px;
+        }
+        #gnbMobileDrawer .gnb-util-btn {
+            flex: 1 1 calc(50% - 4px);
+            justify-content: center;
+            padding: 9px 10px;
+            font-size: 0.84rem;
+            min-height: 40px;
+        }
     }
 </style>
 
-<nav class="gnb">
+<nav class="gnb" id="studioGnb" aria-label="주 메뉴">
     <a href="{{ obs_base_url or '/portal' }}" class="brand-logo" aria-label="Live Bridge 홈">
         <img src="/static/images/livebridge-logo.png" alt="Live Bridge | 라이브브릿지" class="brand-logo-img">
     </a>
-    <div class="nav-links">
-        <a href="/" class="nav-item">🌐 홍보 홈</a>
-        <a href="{{ obs_base_url }}/portal" class="nav-item {% if active_page == 'portal' %}active{% endif %}">🏢 메인 포털</a>
-        <a href="{{ (obs_base_url + '/live-studio') if obs_base_url else '/live-studio' }}" class="nav-item {% if active_page in ('live_studio', 'broadcast', 'obs', 'studio') %}active{% endif %}">📡 통합 방송·OBS 스튜디오</a>
-        <a href="{{ obs_base_url }}/host" target="_blank" class="nav-item {% if active_page == 'host' %}active{% endif %}">📱 쇼호스트 뷰</a>
-        <a id="gnbMobileHostLink" href="{{ obs_base_url }}/host/mobile" target="_blank" class="nav-item {% if active_page == 'host_mobile' %}active{% endif %}">📲 모바일 호스트</a>
-        <a href="{{ obs_base_url }}/inventory" class="nav-item {% if active_page == 'inventory' %}active{% endif %}">📦 재고 관리</a>
-        <a href="{{ obs_base_url }}/cs" class="nav-item {% if active_page == 'cs' %}active{% endif %}">💬 CS 관리</a>
-        <a href="{{ obs_base_url }}/analytics" class="nav-item {% if active_page == 'analytics' %}active{% endif %}">📊 판매량 분석</a>
-        {% if mall_base_url %}
-        <a href="{{ mall_base_url }}" target="_blank" rel="noopener" class="nav-item">🛍️ 내 쇼핑몰 ↗</a>
-        <a href="{{ mall_base_url }}/admin" target="_blank" rel="noopener" class="nav-item">⚙️ 몰 관리자 ↗</a>
-        {% else %}
-        <a href="{{ mall_public_url }}" target="_blank" rel="noopener" class="nav-item">🛍️ 쇼핑몰 ↗</a>
-        {% endif %}
-        {% if current_studio_user and current_studio_user.role == 'ADMIN' %}
-        <a href="/admin" class="nav-item {% if active_page == 'admin_users' %}active{% endif %}" style="color:#059669; font-weight:800;">🛡️ 관리자 페이지{% if pending_studio_users_count %} ({{ pending_studio_users_count }}){% endif %}</a>
-        {% endif %}
-        {% if current_studio_user %}
-        <a href="/auth/logout" class="nav-item" style="color:#e11d48; font-weight:700;">로그아웃 ({{ current_studio_user.display_name }})</a>
-        {% endif %}
+    <button type="button" id="gnbMobileMenuBtn" class="gnb-mobile-menu-btn" aria-label="메뉴 열기" aria-expanded="false" aria-controls="gnbMobileDrawer">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="18" x2="20" y2="18"></line>
+        </svg>
+    </button>
+    <div id="gnbMobileDrawer" class="gnb-drawer">
+        <div class="nav-links">
+            <a href="{{ (obs_base_url + '/live-studio') if obs_base_url else '/live-studio' }}" class="nav-item {% if active_page in ('live_studio', 'broadcast', 'obs', 'studio') %}active{% endif %}">📡 OBS 스튜디오</a>
+            <a href="{{ obs_base_url }}/host" target="_blank" class="nav-item {% if active_page == 'host' %}active{% endif %}">📱 쇼호스트 뷰</a>
+            <a id="gnbMobileHostLink" href="{{ obs_base_url }}/host/mobile" target="_blank" class="nav-item {% if active_page == 'host_mobile' %}active{% endif %}">📲 모바일 호스트</a>
+            <a href="{{ obs_base_url }}/inventory" class="nav-item {% if active_page == 'inventory' %}active{% endif %}">📦 재고 관리</a>
+            <a href="{{ obs_base_url }}/cs" class="nav-item {% if active_page == 'cs' %}active{% endif %}">💬 CS 관리</a>
+            <a href="{{ obs_base_url }}/analytics" class="nav-item {% if active_page == 'analytics' %}active{% endif %}">📊 판매량 분석</a>
+        </div>
+        <div class="gnb-utils">
+            {% if mall_base_url %}
+            <a href="{{ mall_base_url }}" target="_blank" rel="noopener" class="gnb-util-btn gnb-util-btn--mall">🛍️ 내 쇼핑몰</a>
+            <a href="{{ mall_base_url }}/admin" target="_blank" rel="noopener" class="gnb-util-btn gnb-util-btn--mall">⚙️ 몰 관리자</a>
+            {% else %}
+            <a href="{{ mall_public_url }}" target="_blank" rel="noopener" class="gnb-util-btn gnb-util-btn--mall">🛍️ 쇼핑몰</a>
+            {% endif %}
+            {% if current_studio_user and current_studio_user.role == 'ADMIN' %}
+            <a href="/admin" class="gnb-util-btn gnb-util-btn--admin {% if active_page == 'admin_users' %}active{% endif %}"><span>🛡️ 관리자</span>{% if pending_studio_users_count %}<span class="gnb-pending-badge">{{ pending_studio_users_count }}</span>{% endif %}</a>
+            {% endif %}
+            {% if current_studio_user %}
+            <a href="/auth/logout" class="gnb-util-btn gnb-util-btn--logout" title="로그아웃 ({{ current_studio_user.display_name }})" aria-label="로그아웃 ({{ current_studio_user.display_name }})">로그아웃</a>
+            {% endif %}
+        </div>
     </div>
 </nav>
 
+<script>
+    (function () {
+        var gnb = document.getElementById('studioGnb');
+        var btn = document.getElementById('gnbMobileMenuBtn');
+        var drawer = document.getElementById('gnbMobileDrawer');
+        if (!gnb || !btn || !drawer) return;
+
+        function setOpen(nextOpen) {
+            var isOpen = Boolean(nextOpen);
+            drawer.classList.toggle('is-open', isOpen);
+            btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+            btn.setAttribute('aria-label', isOpen ? '메뉴 닫기' : '메뉴 열기');
+        }
+
+        btn.addEventListener('click', function () {
+            setOpen(!drawer.classList.contains('is-open'));
+        });
+
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && drawer.classList.contains('is-open')) {
+                setOpen(false);
+            }
+        });
+
+        document.addEventListener('click', function (e) {
+            if (!drawer.classList.contains('is-open')) return;
+            if (!gnb.contains(e.target)) {
+                setOpen(false);
+            }
+        });
+
+        drawer.addEventListener('click', function (e) {
+            if (e.target && e.target.closest('a')) {
+                setOpen(false);
+            }
+        });
+
+        window.addEventListener('resize', function () {
+            if (window.matchMedia('(min-width: 1025px)').matches && drawer.classList.contains('is-open')) {
+                setOpen(false);
+            }
+        });
+    })();
+</script>
 <script src="/static/js/studio_common.js"></script>
