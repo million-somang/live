@@ -138,11 +138,21 @@
     function extractRelativeApiPath(inputUrl) {
         if (!inputUrl) return '';
         const raw = String(inputUrl).trim();
+        const base = getObsBaseUrl();
+        if (base && raw.startsWith(base + '/api/')) {
+            return raw.slice(base.length);
+        }
         if (raw.startsWith('/api/')) return raw;
         try {
             const u = new URL(raw, window.location.origin);
-            if (u.origin === window.location.origin && u.pathname.startsWith('/api/')) {
-                return u.pathname + u.search;
+            if (u.origin === window.location.origin) {
+                let p = u.pathname || '';
+                if (base && p.startsWith(base + '/api/')) {
+                    p = p.slice(base.length);
+                }
+                if (p.startsWith('/api/')) {
+                    return p + u.search;
+                }
             }
         } catch (e) {}
         return '';

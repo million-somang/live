@@ -2000,4 +2000,690 @@ def test_mobile_host_camera_upload_auth_hint_and_stale_seq_guard(live_server_url
             browser.close()
 
 
+# ---------------------------------------------------------------------------
+# 3. [M3] 모바일 호스트 마이크 PCM 48kHz 오디오 송출, 백그라운드/언로드 정리 & 음소거 토글
+# ---------------------------------------------------------------------------
+
+def _make_fake_av_init_script():
+    return """() => {
+        window.__gumCalls = [];
+        window.__audioTracks = [];
+        window.__videoTracks = [];
+        window.__audioFetchCalls = [];
+        window.__frameFetchCalls = [];
+        window.__mockVisState = 'visible';
+
+        Object.defineProperty(document, 'visibilityState', {
+            configurable: true,
+            get: () => window.__mockVisState,
+        });
+
+        const origFetch = window.fetch.bind(window);
+        window.fetch = function(input, init) {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            if (url.includes('/api/camera/audio') && !url.includes('/api/camera/audio/pull')) {
+                const body = init && init.body;
+                const bodyLen = body && typeof body.byteLength === 'number'
+                    ? body.byteLength
+                    : (body && typeof body.length === 'number' ? body.length : 0);
+                window.__audioFetchCalls.push({
+                    url,
+                    method: (init && init.method) || 'GET',
+                    credentials: init && init.credentials,
+                    headers: Object.assign({}, (init && init.headers) || {}),
+                    bodyLen,
+                    vis: document.visibilityState,
+                    ts: Date.now(),
+                });
+            } else if (url.includes('/api/camera/frame')) {
+                window.__frameFetchCalls.push({
+                    url,
+                    vis: document.visibilityState,
+                    ts: Date.now(),
+                });
+            }
+            return origFetch(input, init);
+        };
+
+        window.__createSyntheticAVStream = (withAudio = true) => {
+            const c = document.createElement('canvas');
+            c.width = 180;
+            c.height = 320;
+            const ctx = c.getContext('2d');
+            let tick = 0;
+            const draw = () => {
+                tick += 1;
+                ctx.fillStyle = tick % 2 === 0 ? '#0f172a' : '#1e293b';
+                ctx.fillRect(0, 0, 180, 320);
+                ctx.fillStyle = '#4f46e5';
+                ctx.fillRect(30, 60, 120, 200);
+            };
+            draw();
+            if (!window.__fakeCamInterval) {
+                window.__fakeCamInterval = setInterval(draw, 80);
+            }
+            const vStream = c.captureStream(15);
+            const vTrack = vStream.getVideoTracks()[0];
+            if (vTrack) {
+                const origVStop = vTrack.stop.bind(vTrack);
+                vTrack.__stopped = false;
+                vTrack.stop = function() {
+                    vTrack.__stopped = true;
+                    return origVStop();
+                };
+                window.__videoTracks.push(vTrack);
+            }
+            if (!withAudio) {
+                return vStream;
+            }
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!window.__synthAudioCtx) {
+                window.__synthAudioCtx = new AC({ sampleRate: 48000 });
+            }
+            const ac = window.__synthAudioCtx;
+            if (ac.state === 'suspended') {
+                ac.resume().catch(() => {});
+            }
+            const osc = ac.createOscillator();
+            osc.frequency.value = 440;
+            const gain = ac.createGain();
+            gain.gain.value = 0.25;
+            const dest = ac.createMediaStreamDestination();
+            osc.connect(gain);
+            gain.connect(dest);
+            osc.start();
+            const aTrack = dest.stream.getAudioTracks()[0];
+            const origAStop = aTrack.stop.bind(aTrack);
+            aTrack.__stopped = false;
+            aTrack.stop = function() {
+                aTrack.__stopped = true;
+                try { osc.stop(); } catch (e) {}
+                return origAStop();
+            };
+            window.__audioTracks.push(aTrack);
+            const combined = new MediaStream();
+            if (vTrack) combined.addTrack(vTrack);
+            combined.addTrack(aTrack);
+            return combined;
+        };
+
+        window.__createSyntheticAudioOnlyStream = () => {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!window.__synthAudioCtx) {
+                window.__synthAudioCtx = new AC({ sampleRate: 48000 });
+            }
+            const ac = window.__synthAudioCtx;
+            if (ac.state === 'suspended') {
+                ac.resume().catch(() => {});
+            }
+            const osc = ac.createOscillator();
+            osc.frequency.value = 440;
+            const gain = ac.createGain();
+            gain.gain.value = 0.25;
+            const dest = ac.createMediaStreamDestination();
+            osc.connect(gain);
+            gain.connect(dest);
+            osc.start();
+            const aTrack = dest.stream.getAudioTracks()[0];
+            const origAStop = aTrack.stop.bind(aTrack);
+            aTrack.__stopped = false;
+            aTrack.stop = function() {
+                aTrack.__stopped = true;
+                try { osc.stop(); } catch (e) {}
+                return origAStop();
+            };
+            window.__audioTracks.push(aTrack);
+            const aOnly = new MediaStream();
+            aOnly.addTrack(aTrack);
+            return aOnly;
+        };
+
+        if (!navigator.mediaDevices) {
+            Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {} });
+        }
+    }"""
+
+
+def test_mobile_host_audio_constraints_and_mic_denied_fallback(live_server_url):
+    """[M3] /host/mobile 카메라 ON 시 echoCancellation/noiseSuppression 포함 오디오 요청,
+    마이크 권한 거부(NotAllowedError) 시 audio:false 영상 전용 폴백, 기존 무오디오 canvas.captureStream 회귀 방지 검증."""
+    _create_approved_tenant("guest1", "guest1_owner", tenant_provisioning.PROJECT_ROOT)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        dialogs = []
+        page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+
+        try:
+            _login_studio_playwright(page, live_server_url, username="guest1_owner", password="SellerPassword123!")
+            page.goto(f"{live_server_url}/guest1/obs/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+            page.wait_for_selector("#btnMobileHostMicToggle")
+
+            # 1) audio !== false 요청은 모두 NotAllowedError 거부 -> audio: false 영상 전용 폴백
+            page.evaluate(_make_fake_av_init_script())
+            page.evaluate(
+                """() => {
+                    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                        configurable: true,
+                        value: async (constraints) => {
+                            window.__gumCalls.push(constraints);
+                            if (constraints && constraints.audio) {
+                                throw new DOMException('Microphone permission denied', 'NotAllowedError');
+                            }
+                            return window.__createSyntheticAVStream(false);
+                        }
+                    });
+                }"""
+            )
+
+            with page.expect_response(
+                lambda r: "/guest1/obs/api/camera/frame" in r.url and r.request.method == "POST" and r.status == 200,
+                timeout=6000,
+            ):
+                page.click("#btnMobileHostCamToggle")
+
+            page.wait_for_function(
+                """() => {
+                    const v = document.getElementById('mobileHostCameraVideo');
+                    const micBtn = document.getElementById('btnMobileHostMicToggle');
+                    return v && v.srcObject && micBtn && micBtn.textContent.includes('마이크 없음');
+                }""",
+                timeout=5000,
+            )
+
+            gum_calls = page.evaluate("() => window.__gumCalls")
+            audio_attempts = [c for c in gum_calls if c and c.get("audio")]
+            fallback_attempts = [c for c in gum_calls if c and c.get("audio") is False]
+            assert len(audio_attempts) >= 1, f"오디오 활성 getUserMedia 시도가 없음: {gum_calls}"
+            first_audio = audio_attempts[0]["audio"]
+            assert isinstance(first_audio, dict), f"첫 오디오 제약이 옵션 객체가 아님: {first_audio}"
+            assert first_audio.get("echoCancellation") is True
+            assert first_audio.get("noiseSuppression") is True
+            assert first_audio.get("autoGainControl") is True
+            assert len(fallback_attempts) >= 1, f"마이크 거부 시 audio:false 폴백 미발생: {gum_calls}"
+
+            # 비차단 힌트 표시 + alert() 미발생 + 영상은 활성 + 오디오 업로드 0건
+            mic_btn_state = page.evaluate(
+                """() => {
+                    const btn = document.getElementById('btnMobileHostMicToggle');
+                    const hint = document.getElementById('mobileHostCamHint');
+                    return {
+                        text: btn ? btn.textContent.trim() : '',
+                        ariaPressed: btn ? btn.getAttribute('aria-pressed') : '',
+                        hintVisible: !!(hint && hint.classList.contains('is-visible')),
+                        audioFetchCount: window.__audioFetchCalls.length,
+                    };
+                }"""
+            )
+            assert "마이크 없음" in mic_btn_state["text"]
+            assert mic_btn_state["ariaPressed"] == "false"
+            assert mic_btn_state["hintVisible"] is True
+            assert mic_btn_state["audioFetchCount"] == 0
+            assert dialogs == [], f"마이크 거부 시 alert() 발생: {dialogs}"
+
+            # 카메라 OFF -> 힌트 정리 확인
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => !document.getElementById('mobileHostCameraVideo').srcObject", timeout=3000)
+
+            # 2) 기존 회귀 가드: getUserMedia가 오류 없이 오디오 트랙 0개 스트림(canvas.captureStream)을 반환하면 #mobileHostCamHint 미표시
+            page.evaluate(
+                """() => {
+                    window.__gumCalls = [];
+                    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                        configurable: true,
+                        value: async (constraints) => {
+                            window.__gumCalls.push(constraints);
+                            return window.__createSyntheticAVStream(false);
+                        }
+                    });
+                }"""
+            )
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => !!document.getElementById('mobileHostCameraVideo').srcObject", timeout=4000)
+            page.wait_for_timeout(150)
+            hint_after_canvas = page.evaluate(
+                "() => document.getElementById('mobileHostCamHint').classList.contains('is-visible')"
+            )
+            assert hint_after_canvas is False, "무오디오 canvas.captureStream 모의 스트림에서 #mobileHostCamHint가 노출되면 안 됩니다."
+
+            page.click("#btnMobileHostCamToggle")
+            page.evaluate("() => { if (window.__fakeCamInterval) clearInterval(window.__fakeCamInterval); }")
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="audio-constraints-fallback")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_mobile_host_pcm_audio_streaming_background_and_cleanup(live_server_url):
+    """[M3] 48kHz PCM 캡처 및 /guest1/obs/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq=... 송출,
+    CSRF/credentials:'same-origin', hidden 탭 송출 지속, 카메라 OFF 및 pagehide/beforeunload 정리 검증."""
+    _create_approved_tenant("guest1", "guest1_owner", tenant_provisioning.PROJECT_ROOT)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 375, "height": 667})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+
+        http_audio_requests = []
+
+        def _on_request(req):
+            if "/api/camera/audio" in req.url and "/pull" not in req.url and req.method == "POST":
+                http_audio_requests.append({
+                    "url": req.url,
+                    "headers": dict(req.all_headers()),
+                })
+
+        page.on("request", _on_request)
+
+        try:
+            _login_studio_playwright(page, live_server_url, username="guest1_owner", password="SellerPassword123!")
+            page.goto(f"{live_server_url}/guest1/obs/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+            page.wait_for_selector("#btnMobileHostMicToggle")
+
+            csrf_token = page.evaluate(
+                "() => window.__CSRF_TOKEN__ || (document.querySelector('meta[name=\"csrf-token\"]') || {}).content || ''"
+            )
+            assert csrf_token
+
+            page.evaluate(_make_fake_av_init_script())
+            page.evaluate(
+                """() => {
+                    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                        configurable: true,
+                        value: async (constraints) => {
+                            window.__gumCalls.push(constraints);
+                            return window.__createSyntheticAVStream(constraints && constraints.audio !== false);
+                        }
+                    });
+                }"""
+            )
+
+            # 1) 카메라 ON -> 48kHz PCM 송출 시작 및 375px 레이아웃 무넘침 확인
+            with page.expect_response(
+                lambda r: "/guest1/obs/api/camera/audio" in r.url and "/pull" not in r.url and r.request.method == "POST" and r.status == 200,
+                timeout=8000,
+            ):
+                page.click("#btnMobileHostCamToggle")
+
+            page.wait_for_function("() => window.__audioFetchCalls.length >= 2", timeout=6000)
+
+            fab_audit = page.evaluate(
+                """() => {
+                    const wrap = document.getElementById('mobileHostCamFabWrap');
+                    const micBtn = document.getElementById('btnMobileHostMicToggle');
+                    const row = wrap ? wrap.querySelector('.mh-cam-btn-row') : null;
+                    const micRect = micBtn ? micBtn.getBoundingClientRect() : null;
+                    return {
+                        inFabWrap: !!(wrap && micBtn && wrap.contains(micBtn)),
+                        inBtnRow: !!(row && micBtn && row.contains(micBtn)),
+                        ariaLabel: micBtn ? micBtn.getAttribute('aria-label') : '',
+                        ariaPressed: micBtn ? micBtn.getAttribute('aria-pressed') : '',
+                        text: micBtn ? micBtn.textContent.trim() : '',
+                        scrollWidth: document.documentElement.scrollWidth,
+                        innerWidth: window.innerWidth,
+                        micRight: micRect ? micRect.right : 0,
+                        micLeft: micRect ? micRect.left : 9999,
+                    };
+                }"""
+            )
+            assert fab_audit["inFabWrap"] and fab_audit["inBtnRow"], fab_audit
+            assert "마이크 켜기/끄기" in fab_audit["ariaLabel"], fab_audit
+            assert fab_audit["ariaPressed"] == "true", fab_audit
+            assert "마이크 켜짐" in fab_audit["text"], fab_audit
+            assert fab_audit["scrollWidth"] <= fab_audit["innerWidth"], fab_audit
+            assert fab_audit["micLeft"] >= 0 and fab_audit["micRight"] <= fab_audit["innerWidth"] + 1, fab_audit
+
+            audio_calls = page.evaluate("() => window.__audioFetchCalls")
+            seqs = []
+            for call in audio_calls:
+                assert "/guest1/obs/api/camera/audio" in call["url"], call
+                assert "sr=48000" in call["url"], call
+                assert "src=mobile_host" in call["url"], call
+                assert "cam=1" in call["url"], call
+                assert "seq=" in call["url"], call
+                seq_val = int(call["url"].split("seq=")[1].split("&")[0])
+                seqs.append(seq_val)
+                assert call["method"] == "POST"
+                assert call["credentials"] == "same-origin", call
+                assert call["headers"].get("X-CSRF-Token") == csrf_token, call
+                assert call["headers"].get("Content-Type") == "application/octet-stream", call
+                assert call["bodyLen"] > 0 and call["bodyLen"] % 2 == 0, call
+            assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs), f"seq가 단조 증가하지 않음: {seqs}"
+
+            assert len(http_audio_requests) >= 1
+            for req in http_audio_requests:
+                assert req["headers"].get("x-csrf-token") == csrf_token
+                assert "cookie" in req["headers"], "credentials:'same-origin' 쿠키 누락"
+
+            # 2) 백그라운드 탭(visibilityState === 'hidden')에서도 오디오 송출 지속
+            hidden_base = page.evaluate("() => window.__audioFetchCalls.length")
+            page.evaluate(
+                """() => {
+                    window.__mockVisState = 'hidden';
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }"""
+            )
+            page.wait_for_function(
+                "(base) => window.__audioFetchCalls.slice(base).filter(c => c.vis === 'hidden').length >= 2",
+                arg=hidden_base,
+                timeout=6000,
+            )
+            active_tracks_hidden = page.evaluate(
+                "() => window.__audioTracks.filter(t => t.readyState === 'live' && !t.__stopped).length"
+            )
+            assert active_tracks_hidden >= 1
+
+            # 3) 카메라 OFF 시 오디오/비디오 트랙 정지 및 /api/camera/audio 송출 중단
+            page.evaluate(
+                """() => {
+                    window.__mockVisState = 'visible';
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }"""
+            )
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => !document.getElementById('mobileHostCameraVideo').srcObject", timeout=4000)
+            count_at_off = page.evaluate("() => window.__audioFetchCalls.length")
+            page.wait_for_timeout(450)
+            count_after_off = page.evaluate("() => window.__audioFetchCalls.length")
+            assert count_after_off == count_at_off, f"카메라 OFF 후 오디오 전송 지속: {count_at_off} -> {count_after_off}"
+            unstopped_after_off = page.evaluate(
+                "() => window.__audioTracks.concat(window.__videoTracks).filter(t => !t.__stopped && t.readyState === 'live').length"
+            )
+            assert unstopped_after_off == 0, "카메라 OFF 후 미정지 트랙 잔존"
+
+            # 4) pagehide 정리 검증
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("(prev) => window.__audioFetchCalls.length > prev", arg=count_after_off, timeout=6000)
+            page.evaluate("() => { window.dispatchEvent(new Event('pagehide')); }")
+            count_at_pagehide = page.evaluate("() => window.__audioFetchCalls.length")
+            page.wait_for_timeout(400)
+            assert page.evaluate("() => window.__audioFetchCalls.length") == count_at_pagehide
+            assert page.evaluate(
+                "() => window.__audioTracks.concat(window.__videoTracks).filter(t => !t.__stopped && t.readyState === 'live').length"
+            ) == 0
+
+            # 5) 새 페이지 로드 후 beforeunload 정리 검증
+            page.goto(f"{live_server_url}/guest1/obs/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+            page.evaluate(_make_fake_av_init_script())
+            page.evaluate(
+                """() => {
+                    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                        configurable: true,
+                        value: async (constraints) => window.__createSyntheticAVStream(constraints && constraints.audio !== false)
+                    });
+                }"""
+            )
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => window.__audioFetchCalls.length >= 1", timeout=6000)
+            page.evaluate("() => { window.dispatchEvent(new Event('beforeunload')); }")
+            count_at_unload = page.evaluate("() => window.__audioFetchCalls.length")
+            page.wait_for_timeout(400)
+            assert page.evaluate("() => window.__audioFetchCalls.length") == count_at_unload
+            assert page.evaluate(
+                "() => window.__audioTracks.concat(window.__videoTracks).filter(t => !t.__stopped && t.readyState === 'live').length"
+            ) == 0
+
+            page.evaluate("() => { if (window.__fakeCamInterval) clearInterval(window.__fakeCamInterval); }")
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="pcm-audio-stream-cleanup")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_mobile_host_mic_toggle_mute_unmute_and_race_guard(live_server_url):
+    """[M3] #btnMobileHostMicToggle 음소거 시 오디오 트랙 및 /api/camera/audio 송출 중단(비디오 유지),
+    음소거 해제 시 오디오 트랙 및 송출 재개(비디오 유지), 비동기 경합 시 트랙 누수 0건 검증."""
+    _create_approved_tenant("guest1", "guest1_owner", tenant_provisioning.PROJECT_ROOT)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+
+        try:
+            _login_studio_playwright(page, live_server_url, username="guest1_owner", password="SellerPassword123!")
+            page.goto(f"{live_server_url}/guest1/obs/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostMicToggle")
+
+            page.evaluate(_make_fake_av_init_script())
+            page.evaluate(
+                """() => {
+                    window.__deferAudioOnlyGUM = false;
+                    window.__pendingAudioGUM = [];
+                    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                        configurable: true,
+                        value: (constraints) => {
+                            window.__gumCalls.push(constraints);
+                            if (constraints && !constraints.video && constraints.audio && window.__deferAudioOnlyGUM) {
+                                return new Promise((resolve, reject) => {
+                                    window.__pendingAudioGUM.push({
+                                        resolve: () => resolve(window.__createSyntheticAudioOnlyStream()),
+                                        reject,
+                                    });
+                                });
+                            }
+                            if (constraints && !constraints.video && constraints.audio) {
+                                return Promise.resolve(window.__createSyntheticAudioOnlyStream());
+                            }
+                            return Promise.resolve(window.__createSyntheticAVStream(constraints && constraints.audio !== false));
+                        }
+                    });
+                }"""
+            )
+
+            # 1) 카메라 + 마이크 켜기
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function(
+                "() => window.__audioFetchCalls.length >= 2 && window.__frameFetchCalls.length >= 2",
+                timeout=8000,
+            )
+
+            pre_mute_max_seq = page.evaluate(
+                """() => {
+                    const last = window.__audioFetchCalls[window.__audioFetchCalls.length - 1];
+                    return parseInt(last.url.split('seq=')[1].split('&')[0], 10);
+                }"""
+            )
+
+            # 2) 음소거 클릭 -> 오디오 트랙 정지 & /api/camera/audio 중단, 비디오는 지속
+            page.click("#btnMobileHostMicToggle")
+            page.wait_for_function(
+                """() => {
+                    const btn = document.getElementById('btnMobileHostMicToggle');
+                    const v = document.getElementById('mobileHostCameraVideo');
+                    const audioTracks = v && v.srcObject ? v.srcObject.getAudioTracks() : [];
+                    return btn && btn.textContent.includes('마이크 꺼짐')
+                        && btn.getAttribute('aria-pressed') === 'false'
+                        && audioTracks.length === 0;
+                }""",
+                timeout=4000,
+            )
+
+            mute_snapshot = page.evaluate(
+                """() => ({
+                    audioCount: window.__audioFetchCalls.length,
+                    frameCount: window.__frameFetchCalls.length,
+                    liveAudioTracks: window.__audioTracks.filter(t => !t.__stopped && t.readyState === 'live').length,
+                    liveVideoTracks: window.__videoTracks.filter(t => !t.__stopped && t.readyState === 'live').length,
+                    hasMutedClass: document.getElementById('btnMobileHostMicToggle').classList.contains('is-muted'),
+                })"""
+            )
+            assert mute_snapshot["liveAudioTracks"] == 0, mute_snapshot
+            assert mute_snapshot["liveVideoTracks"] == 1, mute_snapshot
+            assert mute_snapshot["hasMutedClass"] is True, mute_snapshot
+
+            page.wait_for_timeout(500)
+            during_mute = page.evaluate(
+                "() => ({ audioCount: window.__audioFetchCalls.length, frameCount: window.__frameFetchCalls.length })"
+            )
+            assert during_mute["audioCount"] == mute_snapshot["audioCount"], (
+                f"음소거 중 /api/camera/audio 송출이 발생함: {mute_snapshot} -> {during_mute}"
+            )
+            assert during_mute["frameCount"] > mute_snapshot["frameCount"], "음소거 중 비디오 프레임 업로드가 중단됨"
+
+            # 3) 음소거 해제 -> 오디오 전용 getUserMedia 요청, 비디오 트랙 교체 없이 오디오 송출 재개
+            video_tracks_before_unmute = page.evaluate("() => window.__videoTracks.length")
+            page.click("#btnMobileHostMicToggle")
+            page.wait_for_function(
+                """(prevAudioCount) => {
+                    const btn = document.getElementById('btnMobileHostMicToggle');
+                    const v = document.getElementById('mobileHostCameraVideo');
+                    const audioTracks = v && v.srcObject ? v.srcObject.getAudioTracks() : [];
+                    return btn && btn.textContent.includes('마이크 켜짐')
+                        && btn.getAttribute('aria-pressed') === 'true'
+                        && audioTracks.length === 1
+                        && window.__audioFetchCalls.length > prevAudioCount;
+                }""",
+                arg=during_mute["audioCount"],
+                timeout=8000,
+            )
+
+            unmute_info = page.evaluate(
+                """(prevCount) => {
+                    const lastCall = window.__audioFetchCalls[window.__audioFetchCalls.length - 1];
+                    const seq = parseInt(lastCall.url.split('seq=')[1].split('&')[0], 10);
+                    return {
+                        videoTracksTotal: window.__videoTracks.length,
+                        lastGum: window.__gumCalls[window.__gumCalls.length - 1],
+                        resumedSeq: seq,
+                        newCalls: window.__audioFetchCalls.length - prevCount,
+                    };
+                }""",
+                during_mute["audioCount"],
+            )
+            assert unmute_info["videoTracksTotal"] == video_tracks_before_unmute, "음소거 해제 시 비디오가 불필요하게 재초기화됨"
+            assert unmute_info["lastGum"].get("video") is False and bool(unmute_info["lastGum"].get("audio"))
+            assert unmute_info["resumedSeq"] > pre_mute_max_seq
+            assert unmute_info["newCalls"] >= 1
+
+            # 4) 비동기 경합 가드: 음소거 -> 지연된 음소거 해제 클릭 -> 즉시 재음소거 -> 지연 resolve 시 트랙 즉시 stop()
+            page.click("#btnMobileHostMicToggle")
+            page.wait_for_function("() => document.getElementById('btnMobileHostMicToggle').textContent.includes('마이크 꺼짐')", timeout=3000)
+            page.evaluate("() => { window.__deferAudioOnlyGUM = true; }")
+            page.click("#btnMobileHostMicToggle")
+            page.wait_for_function("() => window.__pendingAudioGUM.length === 1", timeout=3000)
+            page.click("#btnMobileHostMicToggle")
+            page.evaluate("() => { window.__pendingAudioGUM[0].resolve(); }")
+            page.wait_for_timeout(150)
+
+            race_state = page.evaluate(
+                """() => ({
+                    btnText: document.getElementById('btnMobileHostMicToggle').textContent.trim(),
+                    liveAudioTracks: window.__audioTracks.filter(t => !t.__stopped && t.readyState === 'live').length,
+                })"""
+            )
+            assert "마이크 꺼짐" in race_state["btnText"]
+            assert race_state["liveAudioTracks"] == 0, f"경합 중 지연 resolve된 오디오 트랙 누수: {race_state}"
+
+            page.click("#btnMobileHostCamToggle")
+            page.evaluate("() => { if (window.__fakeCamInterval) clearInterval(window.__fakeCamInterval); }")
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="mic-toggle-mute-unmute")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_mobile_host_unmute_while_camera_getusermedia_pending_race_regression(live_server_url):
+    """[회귀 Race 2A] 음소거 상태에서 카메라 ON 클릭 후 초기 getUserMedia 대기 중에 음소거를 해제하면,
+    카메라 resolve 이후 오디오 트랙이 정상 연결되고 /api/camera/audio 송출이 시작되어야 함."""
+    _create_approved_tenant("guest1", "guest1_owner", tenant_provisioning.PROJECT_ROOT)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+
+        try:
+            _login_studio_playwright(page, live_server_url, username="guest1_owner", password="SellerPassword123!")
+            page.goto(f"{live_server_url}/guest1/obs/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostMicToggle")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+
+            page.evaluate(_make_fake_av_init_script())
+            page.evaluate(
+                """() => {
+                    window.__pendingCamGUM = [];
+                    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                        configurable: true,
+                        value: (constraints) => {
+                            window.__gumCalls.push(constraints);
+                            if (constraints && !constraints.video && constraints.audio) {
+                                return Promise.resolve(window.__createSyntheticAudioOnlyStream());
+                            }
+                            return new Promise((resolve, reject) => {
+                                window.__pendingCamGUM.push({
+                                    constraints,
+                                    resolve: () => resolve(
+                                        window.__createSyntheticAVStream(constraints && constraints.audio !== false)
+                                    ),
+                                    reject,
+                                });
+                            });
+                        }
+                    });
+                }"""
+            )
+
+            # 1) 카메라 OFF 상태에서 먼저 음소거
+            page.click("#btnMobileHostMicToggle")
+            page.wait_for_function(
+                "() => document.getElementById('btnMobileHostMicToggle').textContent.includes('마이크 꺼짐')",
+                timeout=3000,
+            )
+
+            # 2) 카메라 ON 클릭 -> 초기 getUserMedia({ audio: false }) 대기 상태 진입
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => window.__pendingCamGUM.length === 1", timeout=3000)
+
+            # 3) 초기 getUserMedia가 아직 pending일 때 음소거 해제 클릭
+            page.click("#btnMobileHostMicToggle")
+
+            # 4) 대기 중이던 초기 getUserMedia resolve -> 오디오 트랙 자동 연결 및 /api/camera/audio 송출 시작 확인
+            page.evaluate("() => { window.__pendingCamGUM[0].resolve(); }")
+            page.wait_for_function(
+                """() => {
+                    const btn = document.getElementById('btnMobileHostMicToggle');
+                    const v = document.getElementById('mobileHostCameraVideo');
+                    const audioTracks = v && v.srcObject ? v.srcObject.getAudioTracks() : [];
+                    return btn && btn.textContent.includes('마이크 켜짐')
+                        && btn.getAttribute('aria-pressed') === 'true'
+                        && audioTracks.length >= 1
+                        && window.__audioFetchCalls.length >= 2;
+                }""",
+                timeout=8000,
+            )
+
+            race_ok = page.evaluate(
+                """() => ({
+                    btnText: document.getElementById('btnMobileHostMicToggle').textContent.trim(),
+                    liveAudioTracks: window.__audioTracks.filter(t => !t.__stopped && t.readyState === 'live').length,
+                    audioFetchCount: window.__audioFetchCalls.length,
+                    firstAudioUrl: window.__audioFetchCalls[0] ? window.__audioFetchCalls[0].url : '',
+                })"""
+            )
+            assert "마이크 켜짐" in race_ok["btnText"], race_ok
+            assert race_ok["liveAudioTracks"] >= 1, race_ok
+            assert race_ok["audioFetchCount"] >= 2, race_ok
+            assert "src=mobile_host" in race_ok["firstAudioUrl"], race_ok
+
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => !document.getElementById('mobileHostCameraVideo').srcObject", timeout=3000)
+            page.evaluate("() => { if (window.__fakeCamInterval) clearInterval(window.__fakeCamInterval); }")
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="race-2a-unmute-pending-gum")
+        finally:
+            context.close()
+            browser.close()
+
+
+
+
 

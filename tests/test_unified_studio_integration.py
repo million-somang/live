@@ -3,9 +3,11 @@
 통합 웹방송관제탑 · OBS 스튜디오 백엔드 라우팅, 테넌트 격리, GNB/포털 통합 및 DOM 계약 검증.
 """
 
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,7 @@ import database
 import live_commerce_server
 import mall_database
 import security_core
+import studio_assist_core
 import tenant_core
 import tenant_provisioning
 import tenant_runtime
@@ -1331,6 +1334,530 @@ def test_tenant_mobile_host_to_live_studio_e2e_playwright(isolated_env, monkeypa
                 mobile_page.evaluate("() => { if (window.__fakeCamTimer) clearInterval(window.__fakeCamTimer); }")
             finally:
                 # 열린 MJPEG/폴링 커넥션이 server.shutdown()을 블로킹하지 않도록 context/browser 먼저 종료
+                context.close()
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# =====================================================================
+# M3. 모바일 호스트 오디오 테넌트 격리, 브릿지 프리픽스 스트립, VU/모니터/사전점검 E2E
+# =====================================================================
+
+def _make_pcm16_sine_bytes(freq_hz: float = 440.0, sample_rate: int = 48000, samples: int = 3840, amp: float = 0.35) -> bytes:
+    frames = []
+    for i in range(samples):
+        val = int(max(-32767, min(32767, round(math.sin(2.0 * math.pi * freq_hz * i / sample_rate) * amp * 32767))))
+        frames.append(val)
+    return struct.pack("<" + "h" * len(frames), *frames)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js runtime required for local_agent_bridge.js VM check")
+def test_local_agent_bridge_extract_relative_api_path_tenant_prefix_via_node():
+    """[M3] local_agent_bridge.js extractRelativeApiPath()가 /guest1/obs 프리픽스를 제거하여
+    테넌트 스튜디오에서도 로컬 에이전트 전용(/api/camera/audio/pull 등)·이중 미러링(/api/overlay/*) 라우팅이 동작함을 검증."""
+    common_js_path = os.path.join(ROOT_DIR, "static", "js", "studio_common.js")
+    bridge_js_path = os.path.join(ROOT_DIR, "static", "js", "local_agent_bridge.js")
+
+    js_probe = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const fetchCalls = [];
+class FakeHeaders {
+    constructor(init) {
+        this._map = {};
+        if (init && typeof init === 'object') {
+            for (const [k, v] of Object.entries(init)) {
+                this._map[k.toLowerCase()] = String(v);
+            }
+        }
+    }
+    set(k, v) { this._map[String(k).toLowerCase()] = String(v); }
+    get(k) { return this._map[String(k).toLowerCase()] || null; }
+}
+class FakeResponse {
+    constructor(body, init = {}) {
+        this.body = body;
+        this.status = init.status || 200;
+        this.ok = this.status >= 200 && this.status < 300;
+        this.headers = new FakeHeaders(init.headers || {});
+    }
+    async json() { return JSON.parse(this.body || '{}'); }
+    async text() { return String(this.body || ''); }
+}
+
+const sandbox = {
+    console, URL, Date, Math, Number, String, Boolean, Array, Object, Set, Map,
+    Headers: FakeHeaders,
+    Response: FakeResponse,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    fetch: async (url, init) => {
+        fetchCalls.push({ url: String(url), init: init || {} });
+        return new FakeResponse(JSON.stringify({ ok: true, status: 'ok' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+        });
+    },
+    navigator: {},
+    document: {
+        querySelector: (sel) => (
+            sel === 'meta[name="obs-base-url"]'
+                ? { getAttribute: () => '/guest1/obs' }
+                : null
+        ),
+        querySelectorAll: () => [],
+        getElementById: () => null,
+        addEventListener: () => {},
+        visibilityState: 'visible',
+    },
+    location: {
+        hostname: 'live.example.com',
+        pathname: '/guest1/obs/live-studio',
+        origin: 'https://live.example.com',
+        protocol: 'https:',
+    },
+    __OBS_BASE_URL__: '/guest1/obs',
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+vm.runInNewContext(fs.readFileSync(process.env.COMMON_JS_PATH, 'utf8'), sandbox);
+vm.runInNewContext(fs.readFileSync(process.env.BRIDGE_JS_PATH, 'utf8'), sandbox);
+
+sandbox.__ZERO_TRAFFIC_AGENT_BRIDGE__.connected = true;
+sandbox.__ZERO_TRAFFIC_AGENT_BRIDGE__.health = { cam_token: 'tok123' };
+
+// 1) camSourceServer가 cloud일 때는 /guest1/obs/api/camera/audio/pull 이 클라우드 테넌트 경로 유지
+fetchCalls.length = 0;
+await sandbox.fetch('/guest1/obs/api/camera/audio/pull?after_seq=5&v=2');
+assert.equal(fetchCalls.length, 1);
+assert.equal(fetchCalls[0].url, '/guest1/obs/api/camera/audio/pull?after_seq=5&v=2');
+
+// 2) camSourceServer[1]='local'일 때 테넌트 프리픽스가 붙은 /guest1/obs/api/camera/audio/pull -> 로컬 에이전트 127.0.0.1:5000 직결
+sandbox.__ZERO_TRAFFIC_AGENT_BRIDGE__.camSourceServer[1] = 'local';
+fetchCalls.length = 0;
+await sandbox.fetch('/guest1/obs/api/camera/audio/pull?after_seq=5&v=2');
+assert.equal(fetchCalls.length, 1);
+assert.equal(fetchCalls[0].url, 'http://127.0.0.1:5000/api/camera/audio/pull?after_seq=5&v=2&agent_bridge=1&cam_token=tok123');
+assert.equal(fetchCalls[0].init.headers.get('x-local-agent-bridge'), '1');
+
+// 3) 테넌트 프리픽스가 붙은 POST /guest1/obs/api/overlay/data -> 클라우드 + 로컬 에이전트 이중 미러링
+fetchCalls.length = 0;
+await sandbox.fetch('/guest1/obs/api/overlay/data', { method: 'POST', body: '{}' });
+const urls = fetchCalls.map(c => c.url);
+assert.ok(urls.includes('http://127.0.0.1:5000/api/overlay/data?agent_bridge=1'), `로컬 에이전트 미러링 누락: ${urls}`);
+assert.ok(urls.includes('/guest1/obs/api/overlay/data'), `클라우드 전송 누락: ${urls}`);
+
+// 4) 테넌트 프리픽스가 붙은 GET /guest1/obs/api/camera/host-info (상대/절대 URL) -> 클라우드 + 로컬 에이전트 병합 조회
+fetchCalls.length = 0;
+await sandbox.fetch('https://live.example.com/guest1/obs/api/camera/host-info');
+const hostInfoUrls = fetchCalls.map(c => c.url);
+assert.ok(hostInfoUrls.includes('/guest1/obs/api/camera/host-info'), `클라우드 host-info 누락: ${hostInfoUrls}`);
+assert.ok(hostInfoUrls.includes('http://127.0.0.1:5000/api/camera/host-info?agent_bridge=1&cam_token=tok123'), `로컬 host-info 누락: ${hostInfoUrls}`);
+
+console.log('BRIDGE_TENANT_STRIP_OK');
+"""
+    env = dict(os.environ, COMMON_JS_PATH=common_js_path, BRIDGE_JS_PATH=bridge_js_path)
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", js_probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"Node tenant strip probe failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "BRIDGE_TENANT_STRIP_OK" in proc.stdout
+
+
+def test_tenant_audio_isolation_access_control_and_admin_exemption(isolated_env):
+    """[M3] 오디오/카메라/오버레이 테넌트 격리, 비-ADMIN 테넌트 사용자의 무프리픽스 HQ 우회 차단(루프백 포함),
+    paired 세션 HQ 우회 차단, ADMIN의 /<slug>/obs/api/camera/* & /overlay/* 접근 허용을 검증."""
+    guest1 = _create_approved_tenant("guest1", "guest1_owner", isolated_env["tmp_dir"])
+    other = _create_approved_tenant("other", "other_owner", isolated_env["tmp_dir"])
+
+    c_admin = live_commerce_server.app.test_client()
+    c_guest1 = live_commerce_server.app.test_client()
+    c_other = live_commerce_server.app.test_client()
+    _set_studio_session(c_admin, isolated_env["admin_user"])
+    _set_studio_session(c_guest1, guest1)
+    _set_studio_session(c_other, other)
+
+    g1_csrf = _extract_csrf_meta(c_guest1.get("/guest1/obs/host/mobile").get_data(as_text=True))
+    assert g1_csrf
+
+    pcm_payload = _make_pcm16_sine_bytes()
+
+    # 1) guest1이 /guest1/obs/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq=1 송출
+    push_g1 = c_guest1.post(
+        "/guest1/obs/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq=1",
+        data=pcm_payload,
+        content_type="application/octet-stream",
+        headers={"X-CSRF-Token": g1_csrf},
+    )
+    assert push_g1.status_code == 200
+
+    # 2) guest1 본인만 풀(pull) 가능; other와 root(HQ)에는 전혀 누출되지 않아야 함
+    pull_g1 = c_guest1.get("/guest1/obs/api/camera/audio/pull?after_seq=0&v=2")
+    assert pull_g1.status_code == 200
+    assert len(pull_g1.data) == len(pcm_payload)
+    assert pull_g1.headers.get("X-Audio-Sample-Rate") == "48000"
+    assert int(pull_g1.headers.get("X-Audio-Seq") or "0") >= 1
+
+    pull_other = c_other.get("/other/obs/api/camera/audio/pull?after_seq=0&v=2")
+    assert pull_other.status_code == 200
+    assert pull_other.data == b""
+
+    pull_root = c_admin.get("/api/camera/audio/pull?after_seq=0&v=2")
+    assert pull_root.status_code == 200
+    assert pull_root.data == b""
+
+    # 3) other 사용자가 guest1 경로 push/pull 시도 -> 403
+    remote_env = {"REMOTE_ADDR": "203.0.113.10"}
+    assert c_other.post(
+        "/guest1/obs/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq=2",
+        data=pcm_payload,
+        content_type="application/octet-stream",
+        environ_base=remote_env,
+    ).status_code == 403
+    assert c_other.get(
+        "/guest1/obs/api/camera/audio/pull?after_seq=0&v=2",
+        environ_base=remote_env,
+    ).status_code == 403
+
+    # 4) 비-ADMIN 테넌트 사용자가 프리픽스 없는 HQ 엔드포인트 호출 시 403 차단 (비루프백 및 루프백 127.0.0.1 모두 차단)
+    for env_base in ({"REMOTE_ADDR": "203.0.113.10"}, {"REMOTE_ADDR": "127.0.0.1"}):
+        assert c_guest1.post(
+            "/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq=3",
+            data=pcm_payload,
+            content_type="application/octet-stream",
+            headers={"X-CSRF-Token": g1_csrf},
+            environ_base=env_base,
+        ).status_code == 403
+        for blocked_get in (
+            "/api/camera/audio/pull?after_seq=0&v=2",
+            "/api/audio/scope?tap=raw",
+            "/api/overlay/data",
+            "/api/youtube/status",
+            "/api/tiktok/status",
+            "/api/instagram/status",
+        ):
+            r_blocked = c_guest1.get(blocked_get, environ_base=env_base)
+            assert r_blocked.status_code == 403, f"{blocked_get} ({env_base}) -> {r_blocked.status_code}"
+
+    # 5) cam_paired / overlay_paired 테넌트 세션으로도 무프리픽스 HQ 우회 불가
+    c_paired = live_commerce_server.app.test_client()
+    with c_paired.session_transaction() as sess:
+        sess["cam_paired"] = True
+        sess["cam_paired_tenant"] = "guest1"
+        sess["cam_paired_epoch"] = tenant_runtime.get_tenant_token_epoch("guest1")
+        sess["overlay_paired"] = True
+        sess["overlay_paired_tenant"] = "guest1"
+        sess["overlay_paired_epoch"] = tenant_runtime.get_tenant_token_epoch("guest1")
+
+    assert c_paired.post(
+        "/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq=4",
+        data=pcm_payload,
+        content_type="application/octet-stream",
+        environ_base={"REMOTE_ADDR": "203.0.113.10"},
+    ).status_code in (401, 403)
+    assert c_paired.get(
+        "/api/camera/audio/pull?after_seq=0&v=2",
+        environ_base={"REMOTE_ADDR": "203.0.113.10"},
+    ).status_code in (401, 403)
+    assert c_paired.get(
+        "/api/overlay/data",
+        environ_base={"REMOTE_ADDR": "203.0.113.10"},
+    ).status_code in (401, 403)
+
+    # 6) ADMIN은 비루프백 환경에서도 /guest1/obs/api/camera/* 및 /guest1/obs/api/overlay/* 접근 허용
+    for admin_path in (
+        "/guest1/obs/api/camera/host-info",
+        "/guest1/obs/api/camera/audio/pull?after_seq=0&v=2",
+        "/guest1/obs/api/overlay/data",
+    ):
+        r_adm = c_admin.get(admin_path, environ_base={"REMOTE_ADDR": "203.0.113.10"})
+        assert r_adm.status_code == 200, f"ADMIN {admin_path} -> {r_adm.status_code}"
+
+
+def test_mobile_host_audio_vu_meter_and_preflight_mic_detection(isolated_env):
+    """[M3] src=mobile_host 48kHz PCM 수신 시 테넌트 스코프 youtube_direct_streamer VU 메트릭(audio_active, audio_source='mobile', audio_level_pct)과
+    /api/studio/preflight 및 studio_assist_core.evaluate_preflight()의 mic_ok 감지가 격리·동작하는지 검증."""
+    guest1 = _create_approved_tenant("guest1", "guest1_owner", isolated_env["tmp_dir"])
+    other = _create_approved_tenant("other", "other_owner", isolated_env["tmp_dir"])
+
+    c_admin = live_commerce_server.app.test_client()
+    c_guest1 = live_commerce_server.app.test_client()
+    c_other = live_commerce_server.app.test_client()
+    _set_studio_session(c_admin, isolated_env["admin_user"])
+    _set_studio_session(c_guest1, guest1)
+    _set_studio_session(c_other, other)
+
+    g1_csrf = _extract_csrf_meta(c_guest1.get("/guest1/obs/host/mobile").get_data(as_text=True))
+    pcm_payload = _make_pcm16_sine_bytes(freq_hz=520.0, amp=0.45)
+
+    for seq in (1, 2, 3):
+        resp = c_guest1.post(
+            f"/guest1/obs/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq={seq}",
+            data=pcm_payload,
+            content_type="application/octet-stream",
+            headers={"X-CSRF-Token": g1_csrf},
+        )
+        assert resp.status_code == 200
+
+    # 1) guest1 상태에만 audio_active / audio_source='mobile' / VU level 반영
+    g1_status = c_guest1.get("/guest1/obs/api/youtube/status").get_json()
+    g1_rtmp = g1_status["rtmp"]
+    assert g1_rtmp["audio_active"] is True
+    assert g1_rtmp["audio_source"] == "mobile"
+    assert g1_rtmp["audio_level_pct"] > 0.0
+    assert g1_rtmp["audio_db"] > -55.0
+
+    # 2) other 및 root(HQ)는 무음 상태 유지
+    for cli, url in ((c_other, "/other/obs/api/youtube/status"), (c_admin, "/api/youtube/status")):
+        st = cli.get(url).get_json()["rtmp"]
+        assert st["audio_active"] is False
+        assert st["audio_source"] == "none"
+        assert st["audio_level_pct"] == 0.0
+
+    # 3) /guest1/obs/api/studio/preflight -> mic ok=True (other/root -> mic ok=False)
+    def _mic_check(client, url: str) -> dict:
+        pf = client.get(url).get_json()
+        checks = {c["id"]: c for c in pf.get("checks", [])}
+        return checks["mic"]
+
+    assert _mic_check(c_guest1, "/guest1/obs/api/studio/preflight")["ok"] is True
+    assert _mic_check(c_other, "/other/obs/api/studio/preflight")["ok"] is False
+    assert _mic_check(c_admin, "/api/studio/preflight")["ok"] is False
+
+    # 4) studio_assist_core.evaluate_preflight 단위 검증
+    pf_off = studio_assist_core.evaluate_preflight(
+        camera_channels={},
+        vdo_state={},
+        audio_diagnostics={"source": "none", "stage1_mic_capture": {"source_code": "none", "packets_total": 0}, "sensitivity": {"level_pct": 0.0}},
+        client_cam=False,
+        client_mic=False,
+        client_mic_db=-100.0,
+    )
+    assert next(c for c in pf_off["checks"] if c["id"] == "mic")["ok"] is False
+
+    pf_on = studio_assist_core.evaluate_preflight(
+        camera_channels={},
+        vdo_state={},
+        audio_diagnostics={"source": "mobile", "stage1_mic_capture": {"source_code": "mobile", "packets_total": 3}, "sensitivity": {"level_pct": 42.0}},
+        client_cam=False,
+        client_mic=False,
+        client_mic_db=-100.0,
+    )
+    assert next(c for c in pf_on["checks"] if c["id"] == "mic")["ok"] is True
+
+
+def test_tenant_mobile_host_audio_to_live_studio_e2e_playwright(isolated_env, monkeypatch):
+    """[M3 E2E] /guest1/obs/host/mobile 48kHz PCM 오디오 송출 -> /guest1/obs/live-studio VU 미터(📱 폰 마이크),
+    phoneAudioMonitorEnabled(/guest1/obs/api/camera/audio/pull), 사전 점검 마이크 감지(mic_ok) 및 음소거 중단 검증."""
+    import threading
+    from playwright.sync_api import sync_playwright
+    from werkzeug.serving import make_server
+
+    monkeypatch.setattr(database, "sync_to_shopping_mall", lambda *a, **kw: True)
+    tenant_user = _create_approved_tenant("guest1", "guest1_owner", isolated_env["tmp_dir"])
+
+    server = make_server("127.0.0.1", 0, live_commerce_server.app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+
+    page_errors = []
+    console_errors = []
+    bad_responses = []
+    audio_post_urls = []
+    audio_pull_responses = []
+
+    def _attach(page):
+        def _on_console(msg):
+            if msg.type == "error":
+                txt = msg.text or ""
+                if "127.0.0.1:5000" in txt or "ERR_CONNECTION_REFUSED" in txt:
+                    return
+                console_errors.append(txt)
+
+        def _on_resp(resp):
+            url = resp.url or ""
+            if not url.startswith(base_url) or ":5000/" in url:
+                return
+            if "/guest1/obs/api/camera/audio/pull" in url and resp.status == 200:
+                audio_pull_responses.append({"url": url, "status": resp.status, "seq": resp.headers.get("x-audio-seq")})
+            elif "/guest1/obs/api/camera/audio" in url and resp.request.method == "POST" and resp.status == 200:
+                audio_post_urls.append(url)
+            if resp.status >= 500 or (resp.status >= 400 and resp.status not in (404,)):
+                bad_responses.append(f"{resp.status} {url}")
+            elif resp.status == 404 and "/favicon.ico" not in url and "/uploads/" not in url:
+                bad_responses.append(f"{resp.status} {url}")
+
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.on("console", _on_console)
+        page.on("response", _on_resp)
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 800})
+            try:
+                # 1) 탭 1: /guest1/obs/host/mobile 에서 합성 카메라 + 48kHz 마이크 송출 시작
+                mobile_page = context.new_page()
+                _attach(mobile_page)
+
+                security_core.rate_limiter._hits.clear()
+                mobile_page.goto(f"{base_url}/auth/login", wait_until="domcontentloaded")
+                mobile_page.fill('input[name="login_id"], #login_id', tenant_user["username"])
+                mobile_page.fill('input[name="password"], #password', "SellerPassword123!")
+                with mobile_page.expect_navigation(wait_until="domcontentloaded"):
+                    mobile_page.click('button[type="submit"]')
+
+                mobile_page.goto(f"{base_url}/guest1/obs/host/mobile", wait_until="domcontentloaded")
+                mobile_page.wait_for_selector("#btnMobileHostCamToggle")
+                mobile_page.wait_for_selector("#btnMobileHostMicToggle")
+
+                mobile_page.evaluate(
+                    """() => {
+                        const c = document.createElement('canvas');
+                        c.width = 180;
+                        c.height = 320;
+                        const ctx = c.getContext('2d');
+                        const draw = () => {
+                            ctx.fillStyle = '#0f172a';
+                            ctx.fillRect(0, 0, 180, 320);
+                            ctx.fillStyle = '#4f46e5';
+                            ctx.fillRect(30, 50, 120, 220);
+                        };
+                        draw();
+                        window.__fakeCamTimer = setInterval(draw, 80);
+                        const vStream = c.captureStream(15);
+
+                        const AC = window.AudioContext || window.webkitAudioContext;
+                        const ac = new AC({ sampleRate: 48000 });
+                        if (ac.state === 'suspended') ac.resume().catch(() => {});
+                        const osc = ac.createOscillator();
+                        osc.frequency.value = 440;
+                        const gain = ac.createGain();
+                        gain.gain.value = 0.35;
+                        const dest = ac.createMediaStreamDestination();
+                        osc.connect(gain);
+                        gain.connect(dest);
+                        osc.start();
+                        window.__synthAc = ac;
+                        window.__synthOsc = osc;
+
+                        const combined = new MediaStream();
+                        vStream.getVideoTracks().forEach(t => combined.addTrack(t));
+                        dest.stream.getAudioTracks().forEach(t => combined.addTrack(t));
+
+                        if (!navigator.mediaDevices) {
+                            Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {} });
+                        }
+                        Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                            configurable: true,
+                            value: async (constraints) => {
+                                if (constraints && constraints.audio === false) {
+                                    return vStream;
+                                }
+                                return combined;
+                            }
+                        });
+                    }"""
+                )
+
+                with mobile_page.expect_response(
+                    lambda r: "/guest1/obs/api/camera/audio" in r.url and "/pull" not in r.url and r.request.method == "POST" and r.status == 200,
+                    timeout=8000,
+                ):
+                    mobile_page.click("#btnMobileHostCamToggle")
+
+                assert len(audio_post_urls) >= 1
+                assert "src=mobile_host" in audio_post_urls[0]
+
+                # 2) 탭 2: /guest1/obs/live-studio 에서 VU 미터, 폰 음성 듣기(pull), 사전점검 마이크 감지 확인
+                studio_page = context.new_page()
+                _attach(studio_page)
+                studio_page.goto(f"{base_url}/guest1/obs/live-studio", wait_until="domcontentloaded")
+                studio_page.wait_for_selector("#unifiedWorkspace")
+                studio_page.wait_for_selector("#ytTelMicSourceBadge")
+                studio_page.wait_for_selector("#btnQuickPhoneAudioMonitor")
+
+                studio_page.wait_for_function(
+                    """() => {
+                        const badge = document.getElementById('ytTelMicSourceBadge');
+                        const telVu = document.getElementById('ytTelVuTrack');
+                        const cardVu = document.getElementById('ytCardVuTrack');
+                        const tel = window.getStudioTelemetryState ? window.getStudioTelemetryState() : null;
+                        const sig = window.StudioAssist && window.StudioAssist.getClientMediaSignals
+                            ? window.StudioAssist.getClientMediaSignals()
+                            : null;
+                        const hasLitTel = !!(telVu && telVu.querySelector('.on-green, .on-yellow, .on-red'));
+                        const hasLitCard = !!(cardVu && cardVu.querySelector('.on-green, .on-yellow, .on-red'));
+                        return badge && badge.textContent.includes('폰 마이크')
+                            && hasLitTel && hasLitCard
+                            && tel && tel.micSource === 'mobile' && tel.audioLevelPct > 0
+                            && sig && sig.client_mic === '1';
+                    }""",
+                    timeout=10000,
+                )
+
+                # phoneAudioMonitorEnabled 활성화 -> /guest1/obs/api/camera/audio/pull?after_seq=...&v=2 풀링 확인
+                studio_page.click("#btnQuickPhoneAudioMonitor")
+                studio_page.wait_for_function(
+                    """() => {
+                        const btn = document.getElementById('btnQuickPhoneAudioMonitor');
+                        return btn && btn.textContent.includes('폰 음성 듣기 (');
+                    }""",
+                    timeout=5000,
+                )
+                for _ in range(50):
+                    if len(audio_pull_responses) >= 1:
+                        break
+                    studio_page.wait_for_timeout(100)
+                assert len(audio_pull_responses) >= 1, "/guest1/obs/api/camera/audio/pull 요청이 발생하지 않았습니다."
+                assert "/guest1/obs/api/camera/audio/pull" in audio_pull_responses[0]["url"]
+
+                # 사전 점검(preflight) 마이크 감지 확인
+                preflight_res = studio_page.evaluate(
+                    """async () => {
+                        const sig = window.StudioAssist.getClientMediaSignals();
+                        const qs = new URLSearchParams(sig).toString();
+                        const r = await fetch('/guest1/obs/api/studio/preflight?' + qs);
+                        return await r.json();
+                    }"""
+                )
+                mic_chk = next(c for c in preflight_res["checks"] if c["id"] == "mic")
+                assert mic_chk["ok"] is True, preflight_res
+
+                # 3) 모바일 호스트에서 음소거 시 오디오 업로드 중단 확인
+                mobile_page.click("#btnMobileHostMicToggle")
+                mobile_page.wait_for_function(
+                    "() => document.getElementById('btnMobileHostMicToggle').textContent.includes('마이크 꺼짐')",
+                    timeout=4000,
+                )
+                posts_after_mute = len(audio_post_urls)
+                mobile_page.wait_for_timeout(450)
+                assert len(audio_post_urls) == posts_after_mute
+
+                mobile_page.click("#btnMobileHostCamToggle")
+                mobile_page.evaluate(
+                    """() => {
+                        if (window.__fakeCamTimer) clearInterval(window.__fakeCamTimer);
+                        try { if (window.__synthOsc) window.__synthOsc.stop(); } catch (e) {}
+                        try { if (window.__synthAc) window.__synthAc.close(); } catch (e) {}
+                    }"""
+                )
+                assert page_errors == [], f"pageerror: {page_errors}"
+                assert console_errors == [], f"console.error: {console_errors}"
+                assert bad_responses == [], f"bad HTTP responses: {bad_responses}"
+            finally:
                 context.close()
                 browser.close()
     finally:

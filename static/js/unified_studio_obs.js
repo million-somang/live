@@ -21,18 +21,68 @@
     })();
 
     function getObsBase() {
-        if (global.StudioCommon && typeof global.StudioCommon.getObsBase === 'function') {
-            return global.StudioCommon.getObsBase();
+        if (global.StudioCommon && typeof global.StudioCommon.getObsBaseUrl === 'function') {
+            const b = String(global.StudioCommon.getObsBaseUrl() || '').replace(/\/+$/, '');
+            if (b) return b;
         }
-        return String(global.__OBS_BASE_URL__ || '').replace(/\/+$/, '');
+        if (typeof global.__OBS_BASE_URL__ === 'string' && global.__OBS_BASE_URL__) {
+            return global.__OBS_BASE_URL__.replace(/\/+$/, '');
+        }
+        if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+            const meta = document.querySelector('meta[name="obs-base-url"]');
+            if (meta) {
+                const c = String(meta.getAttribute('content') || '').trim().replace(/\/+$/, '');
+                if (c) return c;
+            }
+        }
+        const pathname = (global.location && global.location.pathname) ? String(global.location.pathname) : '';
+        const m = pathname.match(/^\/([^/]+)\/obs(?:\/|$)/i);
+        return m ? `/${m[1]}/obs` : '';
+    }
+
+    function obsUrl(path) {
+        const raw = String(path || '').trim();
+        if (!raw) return '';
+        if (/^(?:https?:)?\/\//i.test(raw) || raw.startsWith('data:') || raw.startsWith('blob:')) {
+            return raw;
+        }
+        const cleanPath = raw.startsWith('/') ? raw : `/${raw}`;
+        const base = getObsBase();
+        if (base && (cleanPath === base || cleanPath.startsWith(base + '/'))) {
+            return cleanPath;
+        }
+        if (global.StudioCommon && typeof global.StudioCommon.obsUrl === 'function') {
+            const viaCommon = global.StudioCommon.obsUrl(cleanPath);
+            if (viaCommon && viaCommon !== cleanPath) return viaCommon;
+        }
+        if (!base) return cleanPath;
+        if (cleanPath.startsWith('/overlay/obs')) {
+            return `${base}/overlay${cleanPath.slice('/overlay/obs'.length)}`;
+        }
+        return `${base}${cleanPath}`;
+    }
+
+    function getObsCsrfToken() {
+        if (global.StudioCommon && typeof global.StudioCommon.getCsrfToken === 'function') {
+            return global.StudioCommon.getCsrfToken();
+        }
+        if (typeof global.__CSRF_TOKEN__ === 'string' && global.__CSRF_TOKEN__) {
+            return global.__CSRF_TOKEN__.trim();
+        }
+        if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+            const meta = document.querySelector('meta[name="csrf-token"]');
+            if (meta) return String(meta.getAttribute('content') || '').trim();
+        }
+        return '';
     }
 
     async function safeFetchJson(url, options) {
+        const targetUrl = obsUrl(url);
         if (global.StudioCommon && typeof global.StudioCommon.studioFetchJson === 'function') {
-            return await global.StudioCommon.studioFetchJson(url, options);
+            return await global.StudioCommon.studioFetchJson(targetUrl, options);
         }
         const opts = Object.assign({}, options || {});
-        const res = await global.fetch(url, opts);
+        const res = await global.fetch(targetUrl, opts);
         const ct = (res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '').toLowerCase();
         let data = null;
         if (ct.includes('application/json')) {
@@ -69,17 +119,16 @@
     }
 
     function resolveCameraUrl(rawUrl, camSlot) {
-        if (typeof global.resolveStudioCameraUrl === 'function') {
-            return global.resolveStudioCameraUrl(rawUrl, camSlot);
+        if (typeof global.resolveStudioCameraUrl === 'function' && global.resolveStudioCameraUrl !== resolveCameraUrl) {
+            const resolved = global.resolveStudioCameraUrl(rawUrl, camSlot);
+            return obsUrl(resolved);
         }
         const url = String(rawUrl || '').trim();
         if (!url) return '';
         if (/^(?:https?:)?\/\//i.test(url) || url.startsWith('data:') || url.startsWith('blob:')) {
             return url;
         }
-        const base = getObsBase();
-        if (!base || url === base || url.startsWith(base + '/')) return url;
-        return url.startsWith('/api/') ? `${base}${url}` : url;
+        return obsUrl(url);
     }
     if (typeof global.resolveStudioCameraUrl !== 'function') {
         global.resolveStudioCameraUrl = resolveCameraUrl;
@@ -4901,9 +4950,13 @@
                 let off = 0;
                 for (const c of chunks) { merged.set(c, off); off += c.length; }
                 const payload = total > 24000 ? merged.subarray(total - 24000) : merged;
-                fetch(`/api/camera/audio?sr=48000&src=pc&seq=${mySeq}`, {
+                const hdrs = { 'Content-Type': 'application/octet-stream' };
+                const csrf = getObsCsrfToken();
+                if (csrf) hdrs['X-CSRF-Token'] = csrf;
+                fetch(resolveCameraUrl(`/api/camera/audio?sr=48000&src=pc&seq=${mySeq}`), {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/octet-stream' },
+                    credentials: 'same-origin',
+                    headers: hdrs,
                     body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
                 }).catch(() => {}).finally(() => {
                     studioMicSendInFlight = false;
@@ -4995,9 +5048,13 @@
                 let off = 0;
                 for (const c of chunks) { merged.set(c, off); off += c.length; }
                 const payload = total > 24000 ? merged.subarray(total - 24000) : merged;
-                fetch(`/api/camera/audio?sr=48000&src=${effSrc}&subsrc=${effSub}&seq=${mySeq}`, {
+                const hdrs = { 'Content-Type': 'application/octet-stream' };
+                const csrf = getObsCsrfToken();
+                if (csrf) hdrs['X-CSRF-Token'] = csrf;
+                fetch(resolveCameraUrl(`/api/camera/audio?sr=48000&src=${effSrc}&subsrc=${effSub}&seq=${mySeq}`), {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/octet-stream' },
+                    credentials: 'same-origin',
+                    headers: hdrs,
                     body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
                 }).catch(() => {}).finally(() => {
                     extAudioSendInFlight = false;
@@ -5136,7 +5193,7 @@
         if (!ctx || ctx.state !== 'running') return;
         phoneMonitorInFlight = true;
         try {
-            const res = await fetch(`/api/camera/audio/pull?after_seq=${phoneMonitorLastSeq}&v=2`, { cache: 'no-store' });
+            const res = await fetch(resolveCameraUrl(`/api/camera/audio/pull?after_seq=${phoneMonitorLastSeq}&v=2`), { cache: 'no-store' });
             if (!res.ok) return;
             const seqHdr = parseInt(res.headers.get('X-Audio-Seq') || '0', 10);
             if (seqHdr > 0) phoneMonitorLastSeq = seqHdr;
@@ -5339,7 +5396,7 @@
         try {
             const data = {};
             await Promise.all(SCOPE_TAPS.map(async (t) => {
-                const res = await fetch(`/api/audio/scope?tap=${t}&ms=200`, { cache: 'no-store' });
+                const res = await fetch(obsUrl(`/api/audio/scope?tap=${t}&ms=200`), { cache: 'no-store' });
                 if (!res.ok) return;
                 if (t === 'raw') scopeBypass = res.headers.get('X-Dsp-Bypass') === '1';
                 const buf = await res.arrayBuffer();
@@ -5420,9 +5477,9 @@
     async function scopeSaveSnapshot() {
         const box = document.getElementById('scopeSnapshotBox');
         try {
-            const { ok, data: d } = await safeFetchJson('/api/audio/scope/snapshot', { method: 'POST' });
+            const { ok, data: d } = await safeFetchJson(obsUrl('/api/audio/scope/snapshot'), { method: 'POST' });
             if (!ok || d.status !== 'ok') throw new Error(d.message || '실패');
-            const links = (d.files || []).map((f) => `<a href="/api/audio/scope/snapshot/${encodeURIComponent(f.file)}" style="color:${escapeStudioHtml(SCOPE_COLORS[f.tap] || '#38bdf8')}; margin-right:8px;">${escapeStudioHtml(SCOPE_LABELS[f.tap] || f.tap)} ${Number(f.seconds || 0)}s</a>`).join('');
+            const links = (d.files || []).map((f) => `<a href="${escapeStudioHtml(obsUrl(`/api/audio/scope/snapshot/${encodeURIComponent(f.file)}`))}" style="color:${escapeStudioHtml(SCOPE_COLORS[f.tap] || '#38bdf8')}; margin-right:8px;">${escapeStudioHtml(SCOPE_LABELS[f.tap] || f.tap)} ${Number(f.seconds || 0)}s</a>`).join('');
             if (box) box.innerHTML = `💾 저장 완료: ${links}`;
             toast('💾 10초 WAV 스냅샷이 저장되었습니다.');
         } catch (e) {

@@ -327,6 +327,16 @@ def _is_direct_loopback_request() -> bool:
     return (remote in ("127.0.0.1", "::1", "localhost")) and not forwarded
 
 
+def _is_studio_user_authorized_for_req_slug(u, req_slug: str) -> bool:
+    if not u or str(u.get("status") or "").upper() != "APPROVED":
+        return False
+    is_admin = (str(u.get("role") or "").upper() == "ADMIN")
+    u_slug = tenant_core.normalize_tenant_slug(u.get("tenant_slug"))
+    if req_slug:
+        return is_admin or (u_slug == req_slug)
+    return is_admin or (not u_slug)
+
+
 def _has_valid_cam_access() -> bool:
     req_slug = _current_tenant_slug()
 
@@ -335,6 +345,9 @@ def _has_valid_cam_access() -> bool:
         or request.headers.get("X-Local-Agent-Bridge") == "1"
         or request.args.get("vdo") == "1"
     ):
+        u_lb = get_current_studio_user()
+        if u_lb is not None and not _is_studio_user_authorized_for_req_slug(u_lb, req_slug):
+            return False
         if not req_slug or _is_tenant_approved_in_db(req_slug):
             return True
         return False
@@ -382,30 +395,28 @@ def _has_valid_cam_access() -> bool:
         # 서명 검증 실패 시 어떠한 미검증 폴백도 허용하지 않음
         return False
 
+    u = get_current_studio_user()
     if session.get("cam_paired") is True:
         paired_slug = tenant_core.normalize_tenant_slug(session.get("cam_paired_tenant") or "")
         if req_slug:
-            if paired_slug != req_slug:
-                return False
-            if not _is_tenant_approved_in_db(req_slug):
-                session.pop("cam_paired", None)
-                return False
-            if int(session.get("cam_paired_epoch") or 0) != tenant_runtime.get_tenant_token_epoch(req_slug):
-                session.pop("cam_paired", None)
-                return False
-            return True
-        u = get_current_studio_user()
-        if u and str(u.get("status") or "").upper() == "APPROVED":
-            return True
-        if paired_slug and _is_tenant_approved_in_db(paired_slug):
-            if int(session.get("cam_paired_epoch") or 0) == tenant_runtime.get_tenant_token_epoch(paired_slug):
+            if paired_slug == req_slug:
+                if not _is_tenant_approved_in_db(req_slug):
+                    session.pop("cam_paired", None)
+                    return False
+                if int(session.get("cam_paired_epoch") or 0) != tenant_runtime.get_tenant_token_epoch(req_slug):
+                    session.pop("cam_paired", None)
+                    return False
+                if u is not None and not _is_studio_user_authorized_for_req_slug(u, req_slug):
+                    return False
                 return True
-        session.pop("cam_paired", None)
-        return False
+        else:
+            if not paired_slug and int(session.get("cam_paired_epoch") or 0) == 1:
+                if u is not None and not _is_studio_user_authorized_for_req_slug(u, ""):
+                    return False
+                return True
 
-    u = get_current_studio_user()
-    if u and str(u.get("status") or "").upper() == "APPROVED":
-        if not req_slug or tenant_core.normalize_tenant_slug(u.get("tenant_slug")) == req_slug:
+    if _is_studio_user_authorized_for_req_slug(u, req_slug):
+        if not req_slug or _is_tenant_approved_in_db(req_slug):
             return True
     return False
 
@@ -443,25 +454,30 @@ def _has_valid_overlay_access() -> bool:
             return True
         return False
 
+    u = get_current_studio_user()
     if session.get("overlay_paired") is True:
         paired_slug = tenant_core.normalize_tenant_slug(session.get("overlay_paired_tenant") or "")
         if req_slug:
-            if paired_slug != req_slug:
-                return False
-            if not _is_tenant_approved_in_db(req_slug):
-                session.pop("overlay_paired", None)
-                return False
-            if int(session.get("overlay_paired_epoch") or 0) != tenant_runtime.get_tenant_token_epoch(req_slug):
-                session.pop("overlay_paired", None)
-                return False
-            return True
-        u = get_current_studio_user()
-        if u and str(u.get("status") or "").upper() == "APPROVED":
-            return True
-        if paired_slug and _is_tenant_approved_in_db(paired_slug):
-            if int(session.get("overlay_paired_epoch") or 0) == tenant_runtime.get_tenant_token_epoch(paired_slug):
+            if paired_slug == req_slug:
+                if not _is_tenant_approved_in_db(req_slug):
+                    session.pop("overlay_paired", None)
+                    return False
+                if int(session.get("overlay_paired_epoch") or 0) != tenant_runtime.get_tenant_token_epoch(req_slug):
+                    session.pop("overlay_paired", None)
+                    return False
+                if u is not None and not _is_studio_user_authorized_for_req_slug(u, req_slug):
+                    return False
                 return True
-        session.pop("overlay_paired", None)
+        else:
+            if not paired_slug and int(session.get("overlay_paired_epoch") or 0) == 1:
+                if u is not None and not _is_studio_user_authorized_for_req_slug(u, ""):
+                    return False
+                return True
+
+    if u is not None:
+        if _is_studio_user_authorized_for_req_slug(u, req_slug):
+            if not req_slug or _is_tenant_approved_in_db(req_slug):
+                return True
         return False
 
     if _is_direct_loopback_request():
@@ -469,10 +485,6 @@ def _has_valid_overlay_access() -> bool:
             return True
         return False
 
-    u = get_current_studio_user()
-    if u and str(u.get("status") or "").upper() == "APPROVED":
-        if not req_slug or tenant_core.normalize_tenant_slug(u.get("tenant_slug")) == req_slug:
-            return True
     return False
 
 
@@ -731,6 +743,17 @@ def _studio_security_gateway():
             ):
                 return None
             if path.startswith("/api/"):
+                if not explicit_cam_tok:
+                    u_cam = get_current_studio_user()
+                    if u_cam and str(u_cam.get("status") or "").upper() == "APPROVED":
+                        is_admin_cam = (str(u_cam.get("role") or "").upper() == "ADMIN")
+                        u_cam_slug = tenant_core.normalize_tenant_slug(u_cam.get("tenant_slug"))
+                        if not is_admin_cam and u_cam_slug and (not req_slug or u_cam_slug != req_slug):
+                            return jsonify({
+                                "status": "error",
+                                "code": "TENANT_FORBIDDEN",
+                                "message": "테넌트 계정은 전용 스튜디오 경로(/<slug>/obs/api/...)만 호출할 수 있습니다.",
+                            }), 403
                 return jsonify({"status": "error", "message": "무선 카메라 보안 페어링 토큰(cam_token)이 필요합니다."}), 403
             return Response("🔒 무선 카메라 보안 토큰(cam_token)이 없거나 만료되었습니다. OBS 스튜디오에서 QR 코드를 다시 스캔해 주세요.", status=403, mimetype="text/plain; charset=utf-8")
 
@@ -772,15 +795,20 @@ def _studio_security_gateway():
                 return jsonify({"status": "error", "code": "TENANT_FORBIDDEN", "message": "해당 테넌트 공간에 대한 접근 권한이 없습니다."}), 403
             return Response("접근 권한이 없습니다.", status=403, mimetype="text/plain; charset=utf-8")
 
-    # 7-1-b. 테넌트 계정이 프리픽스 없는 /api/studio/* 또는 /api/host/* 로 본사(HQ) DB/미디어에 접근하는 우회 차단
+    # 7-1-b. 테넌트 계정이 프리픽스 없는 API 경로로 본사(HQ) DB/미디어에 접근하는 우회 차단
     if not req_slug and str(user.get("role") or "").upper() != "ADMIN":
         user_slug = tenant_core.normalize_tenant_slug(user.get("tenant_slug"))
-        if user_slug and (
-            path.startswith("/api/studio/")
-            or path == "/api/studio"
-            or path.startswith("/api/host/")
-            or path == "/api/host"
-        ):
+        _tenant_only_api_bases = (
+            "/api/studio",
+            "/api/host",
+            "/api/audio",
+            "/api/youtube",
+            "/api/tiktok",
+            "/api/instagram",
+            "/api/overlay",
+            "/api/camera",
+        )
+        if user_slug and any(path == base or path.startswith(base + "/") for base in _tenant_only_api_bases):
             return jsonify({
                 "status": "error",
                 "code": "TENANT_FORBIDDEN",

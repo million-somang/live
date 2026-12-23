@@ -198,7 +198,9 @@
 
         .mh-cam-btn-row {
             display: flex;
+            flex-wrap: wrap;
             align-items: center;
+            justify-content: flex-end;
             gap: 6px;
             pointer-events: auto;
         }
@@ -229,6 +231,18 @@
         .mh-cam-pill.is-active {
             background: rgba(220, 38, 38, 0.88);
             border-color: rgba(254, 202, 202, 0.7);
+            color: #ffffff;
+        }
+
+        .mh-cam-pill.is-mic-on {
+            background: rgba(5, 150, 105, 0.86);
+            border-color: rgba(167, 243, 208, 0.7);
+            color: #ffffff;
+        }
+
+        .mh-cam-pill.is-muted {
+            background: rgba(217, 119, 6, 0.88);
+            border-color: rgba(253, 230, 138, 0.75);
             color: #ffffff;
         }
 
@@ -1044,6 +1058,7 @@
 
             <div id="mobileHostCamFabWrap">
                 <div class="mh-cam-btn-row">
+                    <button type="button" id="btnMobileHostMicToggle" class="mh-cam-pill" aria-label="🎤 마이크 켜기/끄기" title="🎤 마이크 켜기/끄기" aria-pressed="true">🎤 마이크 켜기/끄기</button>
                     <button type="button" id="btnMobileHostCamFlip" class="mh-cam-pill">🔄 전환</button>
                     <button type="button" id="btnMobileHostCamToggle" class="mh-cam-pill">📷 카메라 켜기</button>
                 </div>
@@ -1245,6 +1260,29 @@
         let cameraUploadAbortCtrl = null;
         let cameraUploadAuthErrorCount = 0;
         let cameraUploadAuthHintShown = false;
+
+        // 호스트 마이크 PCM 캡처 & 송출 상태
+        let isHostMicMuted = false;
+        let hasHostAudioTrack = false;
+        let micRequestSeq = 0;
+        let micHintShown = false;
+        let audioCtx = null;
+        let audioSourceNode = null;
+        let audioProcessorNode = null;
+        let audioGainNode = null;
+        let audioWorkletReady = false;
+        let hostWorkletWatchdogTimer = null;
+        let hostInlineWorkletBlobUrl = '';
+        let hostPendingPcmChunks = [];
+        let hostPendingPcmSamples = 0;
+        let hostAudioInFlightCount = 0;
+        let hostAudioPipelineGen = 0;
+        let hostAudioSeq = 0;
+        const HOST_AUDIO_SAMPLE_RATE = 48000;
+        const HOST_AUDIO_PACKET_SAMPLES = 3840;
+        const MAX_HOST_AUDIO_BUFFER_SAMPLES = 48000;
+        const MAX_HOST_AUDIO_IN_FLIGHT = 2;
+        const hostAudioAbortCtrls = new Set();
 
         let monitorFrameTimer = null;
         let monitorFrameInFlight = false;
@@ -1970,6 +2008,7 @@
         const videoModeBadgeEl = document.getElementById('mobileHostVideoModeBadge');
         const btnCamToggleEl = document.getElementById('btnMobileHostCamToggle');
         const btnCamFlipEl = document.getElementById('btnMobileHostCamFlip');
+        const btnMicToggleEl = document.getElementById('btnMobileHostMicToggle');
         const camHintEl = document.getElementById('mobileHostCamHint');
         const camHintTextEl = document.getElementById('mobileHostCamHintText');
         const btnSwitchHttpsCameraEl = document.getElementById('btnSwitchHttpsCamera');
@@ -1989,6 +2028,20 @@
                 camHintEl.classList.remove('is-visible');
             } else {
                 camHintEl.classList.add('is-visible');
+            }
+        }
+
+        function showMicHint(msg) {
+            micHintShown = true;
+            cameraUploadAuthHintShown = false;
+            setCamHint(msg, false);
+        }
+
+        function clearMicHint() {
+            if (!micHintShown) return;
+            micHintShown = false;
+            if (!cameraUploadAuthHintShown) {
+                setCamHint('');
             }
         }
 
@@ -2241,6 +2294,9 @@
 
         function stopLocalCameraTracks() {
             cameraRequestSeq++;
+            micRequestSeq++;
+            stopHostAudioPipeline({ closeContext: true });
+            hasHostAudioTrack = false;
             if (cameraUploadTimer) {
                 clearTimeout(cameraUploadTimer);
                 cameraUploadTimer = null;
@@ -2265,6 +2321,26 @@
             }
         }
 
+        function updateHostMicButtonUi() {
+            if (!btnMicToggleEl) return;
+            btnMicToggleEl.classList.remove('is-mic-on', 'is-muted');
+            if (isHostMicMuted) {
+                btnMicToggleEl.textContent = '🔇 마이크 꺼짐';
+                btnMicToggleEl.setAttribute('aria-pressed', 'false');
+                btnMicToggleEl.classList.add('is-muted');
+            } else if (isLocalCameraActive && hasHostAudioTrack) {
+                btnMicToggleEl.textContent = '🎤 마이크 켜짐';
+                btnMicToggleEl.setAttribute('aria-pressed', 'true');
+                btnMicToggleEl.classList.add('is-mic-on');
+            } else if (isLocalCameraActive && !hasHostAudioTrack) {
+                btnMicToggleEl.textContent = '🔇 마이크 없음';
+                btnMicToggleEl.setAttribute('aria-pressed', 'false');
+            } else {
+                btnMicToggleEl.textContent = '🎤 마이크 켜기/끄기';
+                btnMicToggleEl.setAttribute('aria-pressed', 'true');
+            }
+        }
+
         function updateCamControlButtons() {
             if (btnCamToggleEl) {
                 btnCamToggleEl.classList.toggle('is-active', isLocalCameraActive);
@@ -2276,6 +2352,7 @@
             if (camVideoEl) {
                 camVideoEl.classList.toggle('mirrored', isLocalCameraActive && currentFacingMode === 'user');
             }
+            updateHostMicButtonUi();
         }
 
         function getCameraCsrfToken() {
@@ -2382,6 +2459,7 @@
                             cameraUploadAuthErrorCount += 1;
                             if (cameraUploadAuthErrorCount >= 2) {
                                 cameraUploadAuthHintShown = true;
+                                micHintShown = false;
                                 setCamHint(`카메라 송출 인증이 만료되었거나 권한이 없습니다 (HTTP ${res.status}). 페이지를 새로고침하거나 다시 로그인해 주세요.`);
                             }
                         }
@@ -2396,14 +2474,495 @@
             }, 'image/jpeg', 0.58);
         }
 
+        function getHostAudioConstraints() {
+            return {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+                channelCount: { ideal: 1 },
+                sampleRate: { ideal: 48000 }
+            };
+        }
+
+        function stopHostAudioPipeline(options = {}) {
+            const closeContext = options.closeContext !== false;
+            hostAudioPipelineGen++;
+            if (hostWorkletWatchdogTimer) {
+                clearInterval(hostWorkletWatchdogTimer);
+                hostWorkletWatchdogTimer = null;
+            }
+            if (audioProcessorNode) {
+                try {
+                    if ('onaudioprocess' in audioProcessorNode) {
+                        audioProcessorNode.onaudioprocess = null;
+                    }
+                    if (audioProcessorNode.port) {
+                        audioProcessorNode.port.onmessage = null;
+                    }
+                    audioProcessorNode.disconnect();
+                } catch (e) {}
+                audioProcessorNode = null;
+            }
+            if (audioSourceNode) {
+                try { audioSourceNode.disconnect(); } catch (e) {}
+                audioSourceNode = null;
+            }
+            if (audioGainNode) {
+                try { audioGainNode.disconnect(); } catch (e) {}
+                audioGainNode = null;
+            }
+            for (const ctrl of Array.from(hostAudioAbortCtrls)) {
+                try { ctrl.abort(); } catch (e) {}
+            }
+            hostAudioAbortCtrls.clear();
+            hostPendingPcmChunks = [];
+            hostPendingPcmSamples = 0;
+            hostAudioInFlightCount = 0;
+
+            if (closeContext && audioCtx) {
+                try { audioCtx.onstatechange = null; } catch (e) {}
+                try {
+                    if (audioCtx.state !== 'closed' && typeof audioCtx.close === 'function') {
+                        audioCtx.close().catch(() => {});
+                    }
+                } catch (e) {}
+                audioCtx = null;
+                audioWorkletReady = false;
+            }
+            if (closeContext && hostInlineWorkletBlobUrl) {
+                try { URL.revokeObjectURL(hostInlineWorkletBlobUrl); } catch (e) {}
+                hostInlineWorkletBlobUrl = '';
+            }
+        }
+
+        function pushHostPcmChunk(pcm16) {
+            if (isPageUnloading || !isLocalCameraActive || isHostMicMuted || !hasHostAudioTrack) return;
+            if (!pcm16 || !pcm16.length) return;
+            hostPendingPcmChunks.push(pcm16);
+            hostPendingPcmSamples += pcm16.length;
+
+            // 네트워크 지연 시 최신 48000 샘플(1초)만 유지해 backlog 메모리 및 지연 폭증 방지
+            while (hostPendingPcmSamples > MAX_HOST_AUDIO_BUFFER_SAMPLES && hostPendingPcmChunks.length > 1) {
+                const oldest = hostPendingPcmChunks[0];
+                if (hostPendingPcmSamples - oldest.length >= MAX_HOST_AUDIO_BUFFER_SAMPLES) {
+                    hostPendingPcmChunks.shift();
+                    hostPendingPcmSamples -= oldest.length;
+                } else {
+                    const excess = hostPendingPcmSamples - MAX_HOST_AUDIO_BUFFER_SAMPLES;
+                    hostPendingPcmChunks[0] = oldest.subarray(excess);
+                    hostPendingPcmSamples -= excess;
+                    break;
+                }
+            }
+            if (hostPendingPcmSamples > MAX_HOST_AUDIO_BUFFER_SAMPLES && hostPendingPcmChunks.length === 1) {
+                const only = hostPendingPcmChunks[0];
+                hostPendingPcmChunks[0] = only.subarray(only.length - MAX_HOST_AUDIO_BUFFER_SAMPLES);
+                hostPendingPcmSamples = hostPendingPcmChunks[0].length;
+            }
+
+            if (hostPendingPcmSamples >= HOST_AUDIO_PACKET_SAMPLES && hostAudioInFlightCount < MAX_HOST_AUDIO_IN_FLIGHT) {
+                flushHostAudioPcmChunks();
+            }
+        }
+
+        async function flushHostAudioPcmChunks() {
+            if (isPageUnloading || !isLocalCameraActive || isHostMicMuted || !hasHostAudioTrack) return;
+            if (hostAudioInFlightCount >= MAX_HOST_AUDIO_IN_FLIGHT || hostPendingPcmSamples < HOST_AUDIO_PACKET_SAMPLES) return;
+
+            hostAudioInFlightCount++;
+            const myPipelineGen = hostAudioPipelineGen;
+            const seq = ++hostAudioSeq;
+            const reqSeq = cameraRequestSeq;
+            const reqMicSeq = micRequestSeq;
+            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            if (ctrl) hostAudioAbortCtrls.add(ctrl);
+            const timeoutId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 1500) : null;
+
+            try {
+                const chunks = hostPendingPcmChunks;
+                const totalSamples = hostPendingPcmSamples;
+                hostPendingPcmChunks = [];
+                hostPendingPcmSamples = 0;
+
+                const merged = new Int16Array(totalSamples);
+                let offset = 0;
+                for (const c of chunks) {
+                    merged.set(c, offset);
+                    offset += c.length;
+                }
+                const payload = totalSamples > MAX_HOST_AUDIO_BUFFER_SAMPLES
+                    ? merged.subarray(totalSamples - MAX_HOST_AUDIO_BUFFER_SAMPLES)
+                    : merged;
+
+                const headers = { 'Content-Type': 'application/octet-stream' };
+                const csrfToken = getCameraCsrfToken();
+                if (csrfToken) {
+                    headers['X-CSRF-Token'] = csrfToken;
+                }
+
+                const res = await fetch(obsUrl(`/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq=${seq}`), {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: headers,
+                    body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength),
+                    signal: ctrl ? ctrl.signal : undefined
+                });
+                if (isPageUnloading || !isLocalCameraActive || isHostMicMuted || myPipelineGen !== hostAudioPipelineGen || reqSeq !== cameraRequestSeq || reqMicSeq !== micRequestSeq) {
+                    return;
+                }
+                void res;
+            } catch (e) {
+            } finally {
+                if (timeoutId) clearTimeout(timeoutId);
+                if (ctrl) hostAudioAbortCtrls.delete(ctrl);
+                if (myPipelineGen === hostAudioPipelineGen) {
+                    hostAudioInFlightCount = Math.max(0, hostAudioInFlightCount - 1);
+                }
+                if (
+                    !isPageUnloading &&
+                    isLocalCameraActive &&
+                    !isHostMicMuted &&
+                    hasHostAudioTrack &&
+                    myPipelineGen === hostAudioPipelineGen &&
+                    reqSeq === cameraRequestSeq &&
+                    reqMicSeq === micRequestSeq &&
+                    hostPendingPcmSamples >= HOST_AUDIO_PACKET_SAMPLES &&
+                    hostAudioInFlightCount < MAX_HOST_AUDIO_IN_FLIGHT
+                ) {
+                    flushHostAudioPcmChunks();
+                }
+            }
+        }
+
+        function attachHostScriptProcessorFallback(inRate, myCtx, myCamSeq, myMicSeq) {
+            if (
+                isPageUnloading ||
+                !isLocalCameraActive ||
+                isHostMicMuted ||
+                !hasHostAudioTrack ||
+                myCamSeq !== cameraRequestSeq ||
+                myMicSeq !== micRequestSeq ||
+                !audioCtx ||
+                audioCtx !== myCtx ||
+                audioCtx.state === 'closed' ||
+                !audioSourceNode ||
+                !audioGainNode
+            ) {
+                return;
+            }
+            try {
+                if (audioProcessorNode) {
+                    try {
+                        if (audioProcessorNode.port) audioProcessorNode.port.onmessage = null;
+                        if ('onaudioprocess' in audioProcessorNode) audioProcessorNode.onaudioprocess = null;
+                        audioProcessorNode.disconnect();
+                    } catch (e) {}
+                }
+                if (typeof audioCtx.createScriptProcessor !== 'function') return;
+                audioProcessorNode = audioCtx.createScriptProcessor(4096, 1, 1);
+                const effRate = inRate || audioCtx.sampleRate || HOST_AUDIO_SAMPLE_RATE;
+                const ratio = effRate / HOST_AUDIO_SAMPLE_RATE;
+                let spDcX = 0, spDcY = 0, spPrevSample = 0, spHasPrev = false, spSrcPos = 0;
+
+                audioProcessorNode.onaudioprocess = (event) => {
+                    if (
+                        isPageUnloading ||
+                        !isLocalCameraActive ||
+                        isHostMicMuted ||
+                        !hasHostAudioTrack ||
+                        myCamSeq !== cameraRequestSeq ||
+                        myMicSeq !== micRequestSeq
+                    ) {
+                        return;
+                    }
+                    const inputData = event.inputBuffer && event.inputBuffer.getChannelData(0);
+                    if (!inputData || inputData.length === 0) return;
+                    const inLen = inputData.length;
+                    const fBuf = new Float32Array(inLen);
+                    for (let i = 0; i < inLen; i++) {
+                        const x = inputData[i];
+                        spDcY = x - spDcX + 0.995 * spDcY;
+                        spDcX = x;
+                        fBuf[i] = spDcY;
+                    }
+
+                    let pcm16;
+                    if (Math.abs(ratio - 1.0) < 0.001) {
+                        pcm16 = new Int16Array(inLen);
+                        for (let i = 0; i < inLen; i++) {
+                            let s = fBuf[i];
+                            if (s > 0.98) s = 0.98;
+                            else if (s < -0.98) s = -0.98;
+                            pcm16[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7FFF);
+                        }
+                        spPrevSample = fBuf[inLen - 1];
+                        spHasPrev = true;
+                    } else {
+                        if (!spHasPrev) {
+                            spPrevSample = fBuf[0];
+                            spHasPrev = true;
+                            spSrcPos = 0;
+                        }
+                        const maxOut = Math.ceil((inLen + 2) / ratio) + 2;
+                        const tmp = new Int16Array(maxOut);
+                        let outIdx = 0;
+                        const limit = inLen - 1;
+                        while (spSrcPos < limit) {
+                            const idx = Math.floor(spSrcPos);
+                            const frac = spSrcPos - idx;
+                            const s0 = idx < 0 ? spPrevSample : fBuf[idx];
+                            const s1 = idx < 0 ? fBuf[0] : fBuf[idx + 1];
+                            let s = s0 * (1 - frac) + s1 * frac;
+                            if (s > 0.98) s = 0.98;
+                            else if (s < -0.98) s = -0.98;
+                            tmp[outIdx++] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7FFF);
+                            spSrcPos += ratio;
+                        }
+                        spPrevSample = fBuf[inLen - 1];
+                        spSrcPos -= inLen;
+                        pcm16 = tmp.subarray(0, outIdx);
+                    }
+
+                    pushHostPcmChunk(pcm16);
+                };
+
+                audioSourceNode.connect(audioProcessorNode);
+                audioProcessorNode.connect(audioGainNode);
+                audioGainNode.connect(audioCtx.destination);
+            } catch (e) {}
+        }
+
+        async function setupHostAudioCapture(stream) {
+            const myCamSeq = cameraRequestSeq;
+            const myMicSeq = micRequestSeq;
+            try {
+                const audioTracks = stream ? stream.getAudioTracks() : [];
+                if (audioTracks.length === 0 || isHostMicMuted) {
+                    hasHostAudioTrack = false;
+                    stopHostAudioPipeline({ closeContext: true });
+                    updateHostMicButtonUi();
+                    return;
+                }
+                hasHostAudioTrack = true;
+                audioTracks.forEach(t => { t.enabled = !isHostMicMuted && isLocalCameraActive; });
+                updateHostMicButtonUi();
+
+                stopHostAudioPipeline({ closeContext: false });
+
+                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContextClass) return;
+
+                if (!audioCtx || audioCtx.state === 'closed') {
+                    audioWorkletReady = false;
+                    try {
+                        audioCtx = new AudioContextClass({ sampleRate: HOST_AUDIO_SAMPLE_RATE });
+                    } catch (e) {
+                        audioCtx = new AudioContextClass();
+                    }
+                    audioCtx.onstatechange = () => {
+                        updateHostMicButtonUi();
+                    };
+                }
+                const myCtx = audioCtx;
+                if (audioCtx.state === 'suspended') {
+                    audioCtx.resume().catch(() => {});
+                }
+
+                const dedicatedAudioStream = new MediaStream([audioTracks[0]]);
+                audioSourceNode = audioCtx.createMediaStreamSource(dedicatedAudioStream);
+                audioGainNode = audioCtx.createGain();
+                audioGainNode.gain.value = 0;
+
+                const inRate = audioCtx.sampleRate || HOST_AUDIO_SAMPLE_RATE;
+
+                if (audioCtx.audioWorklet && window.AudioWorkletNode) {
+                    try {
+                        if (!audioWorkletReady) {
+                            try {
+                                await audioCtx.audioWorklet.addModule(obsUrl('/api/camera/mic-worklet.js'));
+                                audioWorkletReady = true;
+                            } catch (modErr) {
+                                if (
+                                    isPageUnloading ||
+                                    !isLocalCameraActive ||
+                                    isHostMicMuted ||
+                                    !hasHostAudioTrack ||
+                                    myCamSeq !== cameraRequestSeq ||
+                                    myMicSeq !== micRequestSeq ||
+                                    audioCtx !== myCtx ||
+                                    audioCtx.state === 'closed'
+                                ) {
+                                    return;
+                                }
+                                const workletCode = `
+                                    class MicPcmWorklet extends AudioWorkletProcessor {
+                                        constructor() {
+                                            super();
+                                            this.outBuf = new Int16Array(1920);
+                                            this.outIdx = 0;
+                                            this.srcPos = 0;
+                                            this.dcX = 0;
+                                            this.dcY = 0;
+                                            this.prevSample = 0;
+                                            this.hasPrev = false;
+                                            this.filteredBuf = new Float32Array(256);
+                                        }
+                                        emitSample(s) {
+                                            if (s > 0.98) s = 0.98;
+                                            else if (s < -0.98) s = -0.98;
+                                            this.outBuf[this.outIdx++] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7FFF);
+                                            if (this.outIdx >= 1920) {
+                                                const chunk = this.outBuf.slice(0);
+                                                this.port.postMessage(chunk, [chunk.buffer]);
+                                                this.outIdx = 0;
+                                            }
+                                        }
+                                        process(inputs) {
+                                            const input = inputs[0];
+                                            if (!input || !input[0] || input[0].length === 0) return true;
+                                            const ch = input[0];
+                                            const inLen = ch.length;
+                                            if (this.filteredBuf.length < inLen) {
+                                                this.filteredBuf = new Float32Array(inLen);
+                                            }
+                                            let dcX = this.dcX, dcY = this.dcY;
+                                            for (let i = 0; i < inLen; i++) {
+                                                const x = ch[i];
+                                                dcY = x - dcX + 0.995 * dcY;
+                                                dcX = x;
+                                                this.filteredBuf[i] = dcY;
+                                            }
+                                            this.dcX = dcX;
+                                            this.dcY = dcY;
+                                            const fBuf = this.filteredBuf;
+                                            if (sampleRate === 48000) {
+                                                for (let i = 0; i < inLen; i++) {
+                                                    this.emitSample(fBuf[i]);
+                                                }
+                                                this.prevSample = fBuf[inLen - 1];
+                                                this.hasPrev = true;
+                                                return true;
+                                            }
+                                            const ratio = sampleRate / 48000;
+                                            if (!this.hasPrev) {
+                                                this.prevSample = fBuf[0];
+                                                this.hasPrev = true;
+                                                this.srcPos = 0;
+                                            }
+                                            const limit = inLen - 1;
+                                            while (this.srcPos < limit) {
+                                                const idx = Math.floor(this.srcPos);
+                                                const frac = this.srcPos - idx;
+                                                const s0 = idx < 0 ? this.prevSample : fBuf[idx];
+                                                const s1 = idx < 0 ? fBuf[0] : fBuf[idx + 1];
+                                                this.emitSample(s0 * (1 - frac) + s1 * frac);
+                                                this.srcPos += ratio;
+                                            }
+                                            this.prevSample = fBuf[inLen - 1];
+                                            this.srcPos -= inLen;
+                                            return true;
+                                        }
+                                    }
+                                    registerProcessor('mic-pcm-worklet', MicPcmWorklet);
+                                `;
+                                const blob = new Blob([workletCode], { type: 'application/javascript' });
+                                if (hostInlineWorkletBlobUrl) {
+                                    try { URL.revokeObjectURL(hostInlineWorkletBlobUrl); } catch (e) {}
+                                }
+                                hostInlineWorkletBlobUrl = URL.createObjectURL(blob);
+                                await audioCtx.audioWorklet.addModule(hostInlineWorkletBlobUrl);
+                                audioWorkletReady = true;
+                            }
+                        }
+
+                        if (
+                            isPageUnloading ||
+                            !isLocalCameraActive ||
+                            isHostMicMuted ||
+                            !hasHostAudioTrack ||
+                            myCamSeq !== cameraRequestSeq ||
+                            myMicSeq !== micRequestSeq ||
+                            audioCtx !== myCtx ||
+                            audioCtx.state === 'closed'
+                        ) {
+                            return;
+                        }
+
+                        let workletDeliveries = 0;
+                        const workletNode = new AudioWorkletNode(audioCtx, 'mic-pcm-worklet');
+                        audioProcessorNode = workletNode;
+                        workletNode.port.onmessage = (ev) => {
+                            workletDeliveries++;
+                            if (ev.data === 'alive') return;
+                            if (
+                                isPageUnloading ||
+                                !isLocalCameraActive ||
+                                isHostMicMuted ||
+                                !hasHostAudioTrack ||
+                                myCamSeq !== cameraRequestSeq ||
+                                myMicSeq !== micRequestSeq
+                            ) {
+                                return;
+                            }
+                            const pcm16 = ev.data;
+                            if (!pcm16 || !pcm16.length) return;
+                            pushHostPcmChunk(pcm16);
+                        };
+                        audioSourceNode.connect(workletNode);
+                        workletNode.connect(audioGainNode);
+                        audioGainNode.connect(audioCtx.destination);
+
+                        let runningWaitTicks = 0;
+                        if (hostWorkletWatchdogTimer) {
+                            clearInterval(hostWorkletWatchdogTimer);
+                        }
+                        hostWorkletWatchdogTimer = setInterval(() => {
+                            if (
+                                workletDeliveries > 0 ||
+                                audioProcessorNode !== workletNode ||
+                                isPageUnloading ||
+                                !isLocalCameraActive ||
+                                isHostMicMuted ||
+                                !hasHostAudioTrack ||
+                                myCamSeq !== cameraRequestSeq ||
+                                myMicSeq !== micRequestSeq ||
+                                !audioCtx ||
+                                audioCtx !== myCtx ||
+                                audioCtx.state === 'closed'
+                            ) {
+                                clearInterval(hostWorkletWatchdogTimer);
+                                hostWorkletWatchdogTimer = null;
+                                return;
+                            }
+                            if (audioCtx.state === 'running') {
+                                runningWaitTicks++;
+                                if (runningWaitTicks >= 5) {
+                                    clearInterval(hostWorkletWatchdogTimer);
+                                    hostWorkletWatchdogTimer = null;
+                                    attachHostScriptProcessorFallback(inRate, myCtx, myCamSeq, myMicSeq);
+                                }
+                            }
+                        }, 500);
+                        return;
+                    } catch (wErr) {
+                        // AudioWorklet 지원 불가 시 아래 ScriptProcessor로 즉시 폴백
+                    }
+                }
+
+                attachHostScriptProcessorFallback(inRate, myCtx, myCamSeq, myMicSeq);
+            } catch (e) {}
+        }
+
         async function startLocalCamera(userTriggered = false) {
             cameraUploadAuthErrorCount = 0;
             cameraUploadAuthHintShown = false;
+            micHintShown = false;
             setCamHint('');
             // 기존 카메라 트랙과 WebRTC 정리 및 진행 중 요청 무효화 (OBS 모니터 폴링은 백그라운드 유지)
             stopLocalCameraTracks();
             stopMonitorWebRtc();
             const mySeq = ++cameraRequestSeq;
+            const myMicSeq = ++micRequestSeq;
 
             if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
                 if (isInsecureNonLocalHttp()) {
@@ -2412,6 +2971,7 @@
                         return;
                     }
                     isLocalCameraActive = false;
+                    hasHostAudioTrack = false;
                     updateCamControlButtons();
                     updateVideoVisibility();
                     showHttpsCameraSwitchHint();
@@ -2419,6 +2979,7 @@
                     return;
                 }
                 isLocalCameraActive = false;
+                hasHostAudioTrack = false;
                 updateCamControlButtons();
                 updateVideoVisibility();
                 setCamHint('이 브라우저/환경에서는 카메라를 열 수 없습니다. 방송 모니터 모드를 유지합니다.');
@@ -2427,14 +2988,25 @@
             }
 
             try {
-                const constraintsList = [
+                const audioConstraints = getHostAudioConstraints();
+                const videoOnlyCandidates = [
                     { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 } }, audio: false },
                     { video: { facingMode: { ideal: currentFacingMode }, aspectRatio: { ideal: 9 / 16 } }, audio: false },
                     { video: { facingMode: currentFacingMode }, audio: false },
                     { video: true, audio: false }
                 ];
+                const constraintsList = isHostMicMuted
+                    ? videoOnlyCandidates
+                    : [
+                        { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 } }, audio: audioConstraints },
+                        { video: { facingMode: { ideal: currentFacingMode }, aspectRatio: { ideal: 9 / 16 } }, audio: audioConstraints },
+                        { video: { facingMode: currentFacingMode }, audio: true },
+                        { video: true, audio: true },
+                        ...videoOnlyCandidates
+                    ];
                 let stream = null;
                 let lastErr = null;
+                let lastAudioCandidateErr = null;
                 for (const c of constraintsList) {
                     if (isPageUnloading || mySeq !== cameraRequestSeq) return;
                     try {
@@ -2452,6 +3024,9 @@
                     } catch (err) {
                         if (isPageUnloading || mySeq !== cameraRequestSeq) return;
                         lastErr = err;
+                        if (c.audio !== false) {
+                            lastAudioCandidateErr = err;
+                        }
                     }
                 }
                 if (!stream) {
@@ -2460,6 +3035,14 @@
                 if (isPageUnloading || mySeq !== cameraRequestSeq) {
                     stream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
                     return;
+                }
+
+                // 음소거 상태에서 혹시 오디오 트랙이 포함되어 반환되었다면 즉시 정지/제거
+                if (isHostMicMuted) {
+                    stream.getAudioTracks().forEach(t => {
+                        try { t.stop(); } catch (e) {}
+                        try { stream.removeTrack(t); } catch (e) {}
+                    });
                 }
 
                 localMediaStream = stream;
@@ -2474,14 +3057,33 @@
                     } catch (e) {}
                 }
                 isLocalCameraActive = true;
+                const audioTracks = stream.getAudioTracks();
+                hasHostAudioTrack = !isHostMicMuted && audioTracks.length > 0;
+                if (!isHostMicMuted && !hasHostAudioTrack && lastAudioCandidateErr) {
+                    const micErrName = lastAudioCandidateErr.name ? String(lastAudioCandidateErr.name) : '';
+                    if (
+                        micErrName === 'NotAllowedError' ||
+                        micErrName === 'PermissionDeniedError' ||
+                        micErrName === 'NotFoundError' ||
+                        micErrName === 'DevicesNotFoundError'
+                    ) {
+                        showMicHint('마이크 권한이 없거나 장치를 찾을 수 없어 영상만 송출합니다.');
+                    }
+                }
                 updateCamControlButtons();
                 updateVideoVisibility();
                 scheduleCameraFrameUpload();
                 startMonitorFallback();
+                if (hasHostAudioTrack && !isHostMicMuted) {
+                    setupHostAudioCapture(stream);
+                } else if (!isHostMicMuted && audioTracks.length === 0 && myMicSeq !== micRequestSeq) {
+                    await acquireHostAudioTrack(mySeq, micRequestSeq);
+                }
             } catch (err) {
                 if (isPageUnloading || mySeq !== cameraRequestSeq) return;
                 stopLocalCameraTracks();
                 isLocalCameraActive = false;
+                hasHostAudioTrack = false;
                 updateCamControlButtons();
                 updateVideoVisibility();
                 const errName = (err && err.name) ? String(err.name) : '';
@@ -2497,12 +3099,144 @@
         function stopLocalCamera() {
             stopLocalCameraTracks();
             isLocalCameraActive = false;
+            hasHostAudioTrack = false;
             cameraUploadAuthErrorCount = 0;
             cameraUploadAuthHintShown = false;
+            micHintShown = false;
             setCamHint('');
             updateCamControlButtons();
             updateVideoVisibility();
             startMonitorFallback();
+        }
+
+        async function acquireHostAudioTrack(myCamSeq, myMicSeq) {
+            if (
+                isPageUnloading ||
+                !isLocalCameraActive ||
+                isHostMicMuted ||
+                !localMediaStream ||
+                myCamSeq !== cameraRequestSeq ||
+                myMicSeq !== micRequestSeq
+            ) {
+                return;
+            }
+
+            if (localMediaStream.getAudioTracks().length > 0) {
+                hasHostAudioTrack = true;
+                clearMicHint();
+                updateHostMicButtonUi();
+                await setupHostAudioCapture(localMediaStream);
+                return;
+            }
+
+            if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+                hasHostAudioTrack = false;
+                updateHostMicButtonUi();
+                showMicHint('이 브라우저/환경에서는 마이크를 열 수 없어 영상만 송출합니다.');
+                return;
+            }
+
+            let audioStream = null;
+            let micErr = null;
+            const audioConstraints = getHostAudioConstraints();
+            for (const c of [{ audio: audioConstraints, video: false }, { audio: true, video: false }]) {
+                if (isPageUnloading || !isLocalCameraActive || isHostMicMuted || myCamSeq !== cameraRequestSeq || myMicSeq !== micRequestSeq) {
+                    return;
+                }
+                try {
+                    const candidate = await navigator.mediaDevices.getUserMedia(c);
+                    if (isPageUnloading || !isLocalCameraActive || isHostMicMuted || myCamSeq !== cameraRequestSeq || myMicSeq !== micRequestSeq || !localMediaStream) {
+                        if (candidate) {
+                            candidate.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+                        }
+                        return;
+                    }
+                    if (candidate) {
+                        audioStream = candidate;
+                        break;
+                    }
+                } catch (err) {
+                    micErr = err;
+                }
+            }
+
+            if (isPageUnloading || !isLocalCameraActive || isHostMicMuted || myCamSeq !== cameraRequestSeq || myMicSeq !== micRequestSeq || !localMediaStream) {
+                if (audioStream) {
+                    audioStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+                }
+                return;
+            }
+
+            const newAudioTracks = audioStream ? audioStream.getAudioTracks() : [];
+            if (newAudioTracks.length === 0) {
+                if (audioStream) {
+                    audioStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+                }
+                hasHostAudioTrack = false;
+                updateHostMicButtonUi();
+                const errName = micErr && micErr.name ? String(micErr.name) : '';
+                if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+                    showMicHint('마이크 권한이 거부되어 영상만 송출합니다.');
+                } else {
+                    showMicHint('사용 가능한 마이크가 없어 영상만 송출합니다.');
+                }
+                return;
+            }
+
+            try {
+                localMediaStream.getAudioTracks().forEach(t => {
+                    try { t.stop(); } catch (e) {}
+                    try { localMediaStream.removeTrack(t); } catch (e) {}
+                });
+                localMediaStream.addTrack(newAudioTracks[0]);
+                for (let i = 1; i < newAudioTracks.length; i++) {
+                    try { newAudioTracks[i].stop(); } catch (e) {}
+                }
+                audioStream.getVideoTracks().forEach(t => {
+                    try { t.stop(); } catch (e) {}
+                });
+            } catch (e) {}
+
+            hasHostAudioTrack = true;
+            clearMicHint();
+            updateHostMicButtonUi();
+            await setupHostAudioCapture(localMediaStream);
+        }
+
+        async function toggleHostMicMute() {
+            if (isPageUnloading) return;
+            isHostMicMuted = !isHostMicMuted;
+            const myMicSeq = ++micRequestSeq;
+            const myCamSeq = cameraRequestSeq;
+
+            if (isHostMicMuted) {
+                clearMicHint();
+                hasHostAudioTrack = false;
+                if (localMediaStream) {
+                    try {
+                        localMediaStream.getAudioTracks().forEach(t => {
+                            try { t.stop(); } catch (e) {}
+                            try { localMediaStream.removeTrack(t); } catch (e) {}
+                        });
+                    } catch (e) {}
+                }
+                stopHostAudioPipeline({ closeContext: true });
+                updateHostMicButtonUi();
+                return;
+            }
+
+            updateHostMicButtonUi();
+            if (!isLocalCameraActive || !localMediaStream) {
+                return;
+            }
+
+            await acquireHostAudioTrack(myCamSeq, myMicSeq);
+        }
+
+        if (btnMicToggleEl) {
+            btnMicToggleEl.addEventListener('click', () => {
+                toggleHostMicMute();
+            });
         }
 
         if (btnCamToggleEl) {
@@ -2690,6 +3424,9 @@
 
         document.addEventListener('visibilitychange', () => {
             if (isPageUnloading) return;
+            if (isLocalCameraActive && !isHostMicMuted && hasHostAudioTrack && audioCtx && audioCtx.state === 'suspended') {
+                audioCtx.resume().catch(() => {});
+            }
             if (document.visibilityState === 'visible') {
                 fetchHostData(true);
                 if (isLocalCameraActive) {
@@ -2702,6 +3439,9 @@
                     } else {
                         scheduleCameraFrameUpload();
                     }
+                    if (!isHostMicMuted && hasHostAudioTrack && hostPendingPcmSamples >= HOST_AUDIO_PACKET_SAMPLES && hostAudioInFlightCount < MAX_HOST_AUDIO_IN_FLIGHT) {
+                        flushHostAudioPcmChunks();
+                    }
                 }
                 startMonitorFallback();
             } else {
@@ -2710,6 +3450,14 @@
                     scheduleCameraFrameUpload();
                 }
             }
+        });
+
+        ['pointerdown', 'click', 'touchstart', 'keydown'].forEach(evtName => {
+            window.addEventListener(evtName, () => {
+                if (!isPageUnloading && isLocalCameraActive && !isHostMicMuted && hasHostAudioTrack && audioCtx && audioCtx.state === 'suspended') {
+                    audioCtx.resume().catch(() => {});
+                }
+            }, { passive: true });
         });
 
         function cleanupAllResources() {
@@ -2738,6 +3486,7 @@
         }
 
         window.addEventListener('pagehide', cleanupAllResources);
+        window.addEventListener('beforeunload', cleanupAllResources);
 
         // 초기 구동
         setActiveBottomPanel('chat');
