@@ -321,6 +321,53 @@
         </div>
     </div>
 
+    <div id="adminStoreLogoSection" class="ax-admin-modal-section"
+         data-logo-url="{{ (mall_logo_url or '') | tojson | forceescape }}"
+         data-raw-logo-url="{{ (store_info.logo_url or '') | tojson | forceescape }}"
+         data-default-og-url="{{ mall_abs_url('/static/og-default.png') | tojson | forceescape }}">
+        <div class="ax-admin-modal-section-head">
+            <span class="ax-admin-modal-section-title">0. 쇼핑몰 브랜드 로고 설정</span>
+            <span class="ax-badge ax-badge-indigo">헤더 · 푸터 · 파비콘 · OG</span>
+        </div>
+        <div class="ax-admin-logo-grid">
+            <div class="ax-admin-logo-control-col">
+                <div id="asLogoPreviewBox" class="ax-admin-logo-preview-box">
+                    {% if mall_logo_url %}
+                    <img id="asLogoPreviewImg" src="{{ mall_logo_url }}" alt="현재 브랜드 로고 미리보기" class="ax-admin-logo-preview-img">
+                    <div id="asLogoPreviewFallback" class="ax-admin-logo-fallback ax-is-hidden">
+                        <span class="ax-logo-mark">G</span>
+                        <span>골라방 <span class="ax-brand-accent">LIVE</span></span>
+                    </div>
+                    {% else %}
+                    <img id="asLogoPreviewImg" alt="현재 브랜드 로고 미리보기" class="ax-admin-logo-preview-img ax-is-hidden">
+                    <div id="asLogoPreviewFallback" class="ax-admin-logo-fallback">
+                        <span class="ax-logo-mark">G</span>
+                        <span>골라방 <span class="ax-brand-accent">LIVE</span></span>
+                    </div>
+                    {% endif %}
+                </div>
+                <div id="asLogoStatusText" class="ax-admin-logo-status">
+                    {% if mall_logo_url %}커스텀 브랜드 로고가 적용되어 있습니다. ({{ store_info.logo_url }}){% else %}현재 기본 브랜드 마크(골라방 LIVE)가 적용되어 있습니다.{% endif %}
+                </div>
+                <input type="file" id="asLogoFileInput" class="ax-is-hidden" accept=".png,.webp,.jpg,.jpeg,image/png,image/webp,image/jpeg">
+                <div class="ax-admin-logo-actions">
+                    <button type="button" id="btnUploadStoreLogo" class="ax-btn ax-btn-primary ax-btn-sm">로고 이미지 업로드</button>
+                    <button type="button" id="btnResetStoreLogo" class="ax-btn ax-btn-secondary ax-btn-sm">기본 로고로 초기화</button>
+                </div>
+            </div>
+            <div class="ax-admin-logo-spec-card ax-surface-muted">
+                <div class="ax-admin-logo-spec-title">로고 제작 및 업로드 규격 안내</div>
+                <ul class="ax-admin-logo-spec-list">
+                    <li><strong>지원 포맷:</strong> PNG · WebP · JPG (<strong>투명 배경 PNG/WebP 권장</strong>, SVG/스크립트 차단)</li>
+                    <li><strong>권장 사이즈:</strong> 가로형 <span class="ax-num">360×96px</span> (<span class="ax-num">4:1 ~ 3:1</span>) 또는 정사각형 <span class="ax-num">240×240px</span></li>
+                    <li><strong>허용 해상도 범위:</strong> 최소 <span class="ax-num">48×48px</span> ~ 최대 <span class="ax-num">2000×2000px</span></li>
+                    <li><strong>최대 파일 용량:</strong> <span class="ax-num">2MB</span> 이하 (파일 선택 즉시 업로드·반영)</li>
+                    <li><strong>적용 범위:</strong> 상단 헤더, 하단 푸터, 브라우저 파비콘, SNS 공유 대표 이미지(<code>og:image</code>)</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
     <form id="adminStoreInfoForm" onsubmit="saveAdminStoreInfo(event)">
         <div class="ax-admin-modal-section">
             <div class="ax-admin-modal-section-head">
@@ -1617,5 +1664,5 @@
      data-suppliers="{{ (suppliers or []) | tojson | forceescape }}"
      data-carriers="{{ (carrier_catalog or []) | tojson | forceescape }}"
      data-current-user-id="{{ (current_mall_user.id if current_mall_user else 0) | tojson | forceescape }}"></div>
-<script src="{{ mall_base_url }}/static/js/mall_admin.js?v=20261218m3"></script>
+<script src="{{ mall_base_url }}/static/js/mall_admin.js?v=20261223m1"></script>
 {% endblock %}

@@ -65,6 +65,11 @@ UPLOAD_PRODUCTS_DIR = os.path.abspath(
 os.makedirs(UPLOAD_PRODUCTS_DIR, exist_ok=True)
 _MAX_PRODUCT_IMAGE_BYTES = 10 * 1024 * 1024
 _MAX_TRACKING_CSV_BYTES = 5 * 1024 * 1024
+_ALLOWED_STORE_LOGO_EXTS = ("png", "webp", "jpg", "jpeg")
+_MAX_STORE_LOGO_BYTES = 2 * 1024 * 1024
+_MIN_STORE_LOGO_DIM = 48
+_MAX_STORE_LOGO_DIM = 2000
+_STORE_LOGO_FILENAME_RE = re.compile(r"^logo_[0-9]+_[0-9a-f]{8}\.(?:png|webp|jpe?g)\Z", re.IGNORECASE)
 
 
 def _get_upload_products_dir() -> str:
@@ -117,6 +122,17 @@ def resolve_mall_public_url() -> str:
             pass
     scheme, hostname = _extract_mall_request_hostname_and_scheme()
     return f"{scheme}://{hostname}:{port}"
+
+
+def _resolve_mall_static_url(raw_path: str) -> str:
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return ""
+    if has_request_context():
+        mall_base = str(getattr(g, "mall_base_url", "") or "").rstrip("/")
+        if mall_base and raw.startswith("/static/") and not raw.startswith(mall_base + "/"):
+            return f"{mall_base}{raw}"
+    return raw
 
 
 def build_mall_absolute_url(path_or_url: str) -> str:
@@ -362,18 +378,22 @@ def _jinja_plain_text(val):
 @app.context_processor
 def _inject_mall_globals():
     u = get_current_mall_user()
+    store_info = mall_database.get_mall_store_info()
+    raw_logo_url = str(store_info.get("logo_url") or "").strip()
+    mall_logo_url = _resolve_mall_static_url(raw_logo_url)
     return {
         "current_mall_user": u,
         "csrf_token": mall_security.get_csrf_token(session),
         "studio_public_url": resolve_studio_public_url(),
         "mall_public_url": resolve_mall_public_url(),
-        "og_default_image_url": build_mall_absolute_url("/static/og-default.png"),
+        "og_default_image_url": build_mall_absolute_url(raw_logo_url or "/static/og-default.png"),
+        "mall_logo_url": mall_logo_url,
         "mall_abs_url": build_mall_absolute_url,
         "live_order_token": create_live_order_token(),
         "mall_categories": mall_database.get_mall_categories(active_only=True),
         "category_labels": mall_database.get_mall_category_label_map(),
         "user_wishlist_nums": mall_database.get_user_wishlist_nums(int(u["id"])) if u else [],
-        "store_info": mall_database.get_mall_store_info(),
+        "store_info": store_info,
         "mall_base_url": getattr(g, "mall_base_url", "") or "",
         "obs_base_url": getattr(g, "obs_base_url", "") or "",
         "tenant_slug": getattr(g, "tenant_slug", None),
@@ -2735,6 +2755,69 @@ def _parse_store_non_negative_int(raw_val, max_val: int) -> Optional[int]:
     )
 
 
+def _validate_store_logo_bytes(raw_bytes: bytes, ext: str) -> tuple[bool, str, int, int]:
+    e = str(ext or "").lower()
+    if e not in _ALLOWED_STORE_LOGO_EXTS:
+        return False, "브랜드 로고는 PNG, WebP, JPG 파일만 업로드할 수 있습니다.", 0, 0
+    ok_img, img_err = mall_common.validate_uploaded_image_bytes(
+        raw_bytes,
+        e,
+        _MAX_STORE_LOGO_BYTES,
+        label="브랜드 로고 이미지",
+    )
+    if not ok_img:
+        return False, img_err, 0, 0
+    try:
+        from PIL import Image
+    except ImportError:
+        return False, "이미지 검증 모듈(Pillow)이 설치되어 있지 않습니다.", 0, 0
+
+    expected_fmt = "JPEG" if e in ("jpg", "jpeg") else e.upper()
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            fmt = str(im.format or "").upper()
+            if fmt not in ("PNG", "WEBP", "JPEG") or fmt != expected_fmt:
+                return False, "이미지 포맷 검증에 실패했습니다.", 0, 0
+            width, height = im.size
+            if not (
+                _MIN_STORE_LOGO_DIM <= int(width) <= _MAX_STORE_LOGO_DIM
+                and _MIN_STORE_LOGO_DIM <= int(height) <= _MAX_STORE_LOGO_DIM
+            ):
+                return (
+                    False,
+                    f"브랜드 로고 해상도는 가로·세로 각 {_MIN_STORE_LOGO_DIM}px ~ {_MAX_STORE_LOGO_DIM}px 범위여야 합니다. (현재: {width}×{height}px)",
+                    0,
+                    0,
+                )
+            im.load()
+            return True, "", int(width), int(height)
+    except Exception:
+        return False, "손상되었거나 유효하지 않은 이미지 파일입니다.", 0, 0
+
+
+def _cleanup_previous_store_logo_file(prev_logo_url: str, keep_filename: str = "") -> None:
+    raw_prev = str(prev_logo_url or "").strip()
+    if not raw_prev.startswith("/static/uploads/products/"):
+        return
+    prev_name = os.path.basename(raw_prev.split("?")[0])
+    if not prev_name or not _STORE_LOGO_FILENAME_RE.fullmatch(prev_name):
+        return
+    if keep_filename and prev_name == keep_filename:
+        return
+    upload_dir = os.path.abspath(_get_upload_products_dir())
+    candidate = os.path.abspath(os.path.join(upload_dir, prev_name))
+    try:
+        if os.path.commonpath([upload_dir, candidate]) != upload_dir:
+            return
+    except ValueError:
+        return
+    if os.path.isfile(candidate):
+        try:
+            os.remove(candidate)
+        except OSError:
+            pass
+
+
 @app.route("/api/admin/store-info", methods=["GET", "POST"])
 def api_mall_admin_store_info():
     if request.method == "GET":
@@ -2742,6 +2825,26 @@ def api_mall_admin_store_info():
     data, err_resp = _read_json_dict()
     if err_resp:
         return err_resp
+    has_logo_field = "logo_url" in data
+    prev_logo_url = (
+        str(mall_database.get_mall_store_info().get("logo_url") or "").strip()
+        if has_logo_field
+        else ""
+    )
+    if has_logo_field:
+        raw_logo_val = data.get("logo_url")
+        if raw_logo_val is None:
+            data["logo_url"] = ""
+        elif not isinstance(raw_logo_val, str):
+            return jsonify({
+                "status": "error",
+                "message": "로고 경로는 빈 값 또는 안전한 /static/uploads/... 상대 경로만 허용됩니다.",
+            }), 400
+        elif raw_logo_val.strip() and mall_database.sanitize_store_logo_url(raw_logo_val) == "":
+            return jsonify({
+                "status": "error",
+                "message": "로고 경로는 빈 값 또는 안전한 /static/uploads/... 상대 경로만 허용됩니다.",
+            }), 400
     for field, max_val in (("shipping_fee", 1_000_000), ("free_shipping_threshold", 100_000_000)):
         if field in data and data.get(field) is not None and str(data.get(field)).strip() != "":
             parsed = _parse_store_non_negative_int(data.get(field), max_val)
@@ -2771,6 +2874,14 @@ def api_mall_admin_store_info():
             return jsonify({"status": "error", "message": "적립률(%)은 0~100 사이의 숫자로 입력해 주세요."}), 400
         data["point_earn_rate"] = int(rate_val) if rate_val.is_integer() else round(rate_val, 2)
     saved = mall_database.set_mall_store_info(data)
+    if has_logo_field and saved.get("logo_url") == "" and prev_logo_url:
+        _cleanup_previous_store_logo_file(prev_logo_url)
+        mall_ops.log_current_admin_action(
+            action="STORE_LOGO_RESET",
+            target_type="store_info",
+            target_id="store_logo",
+            detail_dict={"previous_logo_url": prev_logo_url},
+        )
     mall_ops.log_current_admin_action(
         action="STORE_INFO_UPDATE",
         target_type="store_info",
@@ -2784,6 +2895,92 @@ def api_mall_admin_store_info():
         },
     )
     return jsonify({"status": "ok", "store_info": saved}), 200
+
+
+@app.route("/api/admin/store-info/logo", methods=["POST"])
+def api_mall_admin_store_logo_upload():
+    file = None
+    for field_name in ("logo", "image", "file"):
+        cand = request.files.get(field_name)
+        if cand is not None and str(cand.filename or "").strip():
+            file = cand
+            break
+    if file is None:
+        return jsonify({"status": "error", "message": "업로드할 브랜드 로고 파일을 선택해 주세요."}), 400
+    base_name = os.path.basename(str(file.filename or "").strip())
+    ext = base_name.rsplit(".", 1)[-1].lower() if "." in base_name else ""
+    if ext not in _ALLOWED_STORE_LOGO_EXTS:
+        return jsonify({
+            "status": "error",
+            "message": "지원하지 않는 로고 파일 형식입니다. (PNG, WebP, JPG만 업로드 가능)",
+        }), 400
+    raw_bytes = file.read(_MAX_STORE_LOGO_BYTES + 1)
+    ok_logo, err_msg, width, height = _validate_store_logo_bytes(raw_bytes, ext)
+    if not ok_logo:
+        return jsonify({"status": "error", "message": err_msg}), 400
+
+    import uuid
+
+    unique_name = f"logo_{int(time.time())}_{uuid.uuid4().hex[:8]}.{ext}"
+    upload_dir = _get_upload_products_dir()
+    os.makedirs(upload_dir, exist_ok=True)
+    save_path = os.path.join(upload_dir, unique_name)
+    with open(save_path, "wb") as f:
+        f.write(raw_bytes)
+
+    prev_logo_url = str(mall_database.get_mall_store_info().get("logo_url") or "").strip()
+    logo_url = f"/static/uploads/products/{unique_name}"
+    try:
+        saved = mall_database.set_mall_store_info({"logo_url": logo_url})
+    except Exception:
+        try:
+            os.remove(save_path)
+        except OSError:
+            pass
+        raise
+
+    _cleanup_previous_store_logo_file(prev_logo_url, keep_filename=unique_name)
+    mall_ops.log_current_admin_action(
+        action="STORE_LOGO_UPDATE",
+        target_type="store_info",
+        target_id="store_logo",
+        detail_dict={
+            "logo_url": logo_url,
+            "previous_logo_url": prev_logo_url,
+            "width": width,
+            "height": height,
+            "size_bytes": len(raw_bytes),
+            "format": ext,
+        },
+    )
+    return jsonify({
+        "status": "ok",
+        "logo_url": logo_url,
+        "resolved_logo_url": _resolve_mall_static_url(logo_url),
+        "width": width,
+        "height": height,
+        "store_info": saved,
+    }), 200
+
+
+@app.route("/api/admin/store-info/logo", methods=["DELETE"])
+@app.route("/api/admin/store-info/logo/reset", methods=["POST"])
+def api_mall_admin_store_logo_reset():
+    prev_logo_url = str(mall_database.get_mall_store_info().get("logo_url") or "").strip()
+    saved = mall_database.set_mall_store_info({"logo_url": ""})
+    _cleanup_previous_store_logo_file(prev_logo_url)
+    mall_ops.log_current_admin_action(
+        action="STORE_LOGO_RESET",
+        target_type="store_info",
+        target_id="store_logo",
+        detail_dict={"previous_logo_url": prev_logo_url},
+    )
+    return jsonify({
+        "status": "ok",
+        "logo_url": "",
+        "resolved_logo_url": "",
+        "store_info": saved,
+    }), 200
 
 
 @app.route("/api/admin/banners", methods=["GET"])

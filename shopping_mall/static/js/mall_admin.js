@@ -3293,6 +3293,215 @@ async function loadAdminAuditLogs(page = 1) {
     }
 }
 
+const STORE_LOGO_ALLOWED_EXTS = new Set(['png', 'webp', 'jpg', 'jpeg']);
+const STORE_LOGO_MAX_BYTES = 2 * 1024 * 1024;
+
+function _syncStoreLogoDom(resolvedLogoUrl, rawLogoUrl, brandName) {
+    const sectionEl = document.getElementById('adminStoreLogoSection');
+    const previewImg = document.getElementById('asLogoPreviewImg');
+    const fallbackEl = document.getElementById('asLogoPreviewFallback');
+    const statusTextEl = document.getElementById('asLogoStatusText');
+    const resetBtn = document.getElementById('btnResetStoreLogo');
+    const safeResolved = window.mallSafeImageUrl(resolvedLogoUrl || '');
+    const safeRaw = String(rawLogoUrl || '').trim();
+    const brandLabel = String(
+        brandName || document.getElementById('asBrandName')?.value || '골라방 LIVE'
+    ).trim() || '골라방 LIVE';
+    const defaultOgUrl = String(mallParseDataset(sectionEl, 'defaultOgUrl', '') || '').trim();
+
+    if (previewImg) {
+        if (safeResolved) {
+            previewImg.src = safeResolved;
+            previewImg.classList.remove('ax-is-hidden');
+        } else {
+            previewImg.removeAttribute('src');
+            previewImg.classList.add('ax-is-hidden');
+        }
+    }
+    if (fallbackEl) {
+        fallbackEl.classList.toggle('ax-is-hidden', Boolean(safeResolved));
+    }
+
+    const headerBrand = document.querySelector('.ax-header .ax-brand') || document.querySelector('.ax-brand');
+    if (headerBrand) {
+        if (safeResolved) {
+            const img = document.createElement('img');
+            img.src = safeResolved;
+            img.alt = brandLabel;
+            img.className = 'ax-brand-logo-img';
+            headerBrand.replaceChildren(img);
+        } else {
+            const mark = document.createElement('span');
+            mark.className = 'ax-logo-mark';
+            mark.textContent = 'G';
+            const textWrap = document.createElement('span');
+            textWrap.appendChild(document.createTextNode('골라방 '));
+            const accent = document.createElement('span');
+            accent.className = 'ax-brand-accent';
+            accent.textContent = 'LIVE';
+            textWrap.appendChild(accent);
+            headerBrand.replaceChildren(mark, textWrap);
+        }
+    }
+
+    const footerBrand = document.querySelector('.ax-footer-brand');
+    if (footerBrand) {
+        const oldMarkOrImg = footerBrand.querySelector('.ax-footer-logo-img, .ax-logo-mark');
+        let nextNode;
+        if (safeResolved) {
+            nextNode = document.createElement('img');
+            nextNode.src = safeResolved;
+            nextNode.alt = brandLabel;
+            nextNode.className = 'ax-footer-logo-img';
+        } else {
+            nextNode = document.createElement('span');
+            nextNode.className = 'ax-logo-mark ax-footer-logo-mark';
+            nextNode.textContent = 'G';
+        }
+        if (oldMarkOrImg) {
+            oldMarkOrImg.replaceWith(nextNode);
+        } else {
+            footerBrand.insertBefore(nextNode, footerBrand.firstChild);
+        }
+    }
+
+    if (document.head) {
+        const iconLink = document.head.querySelector('link[rel="icon"]');
+        if (safeResolved) {
+            if (iconLink) {
+                iconLink.setAttribute('href', safeResolved);
+            } else {
+                const newIcon = document.createElement('link');
+                newIcon.setAttribute('rel', 'icon');
+                newIcon.setAttribute('href', safeResolved);
+                document.head.appendChild(newIcon);
+            }
+        } else if (iconLink) {
+            iconLink.remove();
+        }
+
+        const ogImageMeta = document.head.querySelector('meta[property="og:image"]');
+        if (ogImageMeta) {
+            if (safeResolved) {
+                const absOg = /^https?:\/\//i.test(safeResolved)
+                    ? safeResolved
+                    : (window.location.origin + safeResolved);
+                ogImageMeta.setAttribute('content', absOg);
+            } else if (defaultOgUrl) {
+                ogImageMeta.setAttribute('content', defaultOgUrl);
+            } else {
+                const slug = String(window.MALL_TENANT_SLUG || '').trim();
+                const fallbackPath = slug ? `/${slug}/mall/static/og-default.png` : '/static/og-default.png';
+                ogImageMeta.setAttribute('content', window.location.origin + fallbackPath);
+            }
+        }
+    }
+
+    if (sectionEl) {
+        sectionEl.dataset.logoUrl = JSON.stringify(safeResolved || '');
+        sectionEl.dataset.rawLogoUrl = JSON.stringify(safeRaw || '');
+    }
+    if (resetBtn) {
+        resetBtn.disabled = !safeResolved;
+    }
+    if (statusTextEl) {
+        statusTextEl.textContent = safeResolved
+            ? `커스텀 브랜드 로고가 적용되어 있습니다. (${safeRaw || safeResolved})`
+            : '현재 기본 브랜드 마크(골라방 LIVE)가 적용되어 있습니다.';
+    }
+}
+
+function initAdminStoreLogoSettings() {
+    const sectionEl = document.getElementById('adminStoreLogoSection');
+    const fileInput = document.getElementById('asLogoFileInput');
+    const uploadBtn = document.getElementById('btnUploadStoreLogo');
+    const resetBtn = document.getElementById('btnResetStoreLogo');
+    if (!sectionEl) return;
+
+    const initialLogoUrl = String(mallParseDataset(sectionEl, 'logoUrl', '') || '').trim();
+    if (resetBtn) {
+        resetBtn.disabled = !initialLogoUrl;
+    }
+
+    if (uploadBtn && fileInput) {
+        uploadBtn.addEventListener('click', () => {
+            fileInput.click();
+        });
+    }
+
+    if (fileInput) {
+        fileInput.addEventListener('change', async () => {
+            const file = fileInput.files && fileInput.files[0];
+            if (!file) return;
+
+            const fileName = String(file.name || '');
+            const ext = fileName.includes('.') ? fileName.split('.').pop().toLowerCase() : '';
+            if (!STORE_LOGO_ALLOWED_EXTS.has(ext)) {
+                alert('PNG, WebP, JPG 형식의 이미지 파일만 업로드할 수 있습니다.');
+                fileInput.value = '';
+                return;
+            }
+            if (Number(file.size || 0) > STORE_LOGO_MAX_BYTES) {
+                alert('브랜드 로고 파일 크기는 2MB 이하여야 합니다.');
+                fileInput.value = '';
+                return;
+            }
+
+            if (uploadBtn) uploadBtn.disabled = true;
+            if (resetBtn) resetBtn.disabled = true;
+            const fd = new FormData();
+            fd.append('logo', file);
+            try {
+                const { ok, data } = await mallFetchJson('/api/admin/store-info/logo', {
+                    method: 'POST',
+                    body: fd
+                });
+                if (!ok || !data || data.status !== 'ok') {
+                    alert((data && data.message) || '브랜드 로고 업로드에 실패했습니다.');
+                    return;
+                }
+                const nextResolved = data.resolved_logo_url || data.logo_url || '';
+                const nextRaw = data.logo_url || '';
+                _syncStoreLogoDom(nextResolved, nextRaw, data.store_info && data.store_info.brand_name);
+                showMallToast('브랜드 로고가 업로드되어 즉시 반영되었습니다.');
+            } catch (err) {
+                alert('브랜드 로고 업로드 오류: ' + err.message);
+            } finally {
+                fileInput.value = '';
+                if (uploadBtn) uploadBtn.disabled = false;
+                if (resetBtn) {
+                    const curLogoUrl = String(mallParseDataset(sectionEl, 'logoUrl', '') || '').trim();
+                    resetBtn.disabled = !curLogoUrl;
+                }
+            }
+        });
+    }
+
+    if (resetBtn) {
+        resetBtn.addEventListener('click', async () => {
+            if (uploadBtn) uploadBtn.disabled = true;
+            resetBtn.disabled = true;
+            try {
+                const { ok, data } = await mallFetchJson('/api/admin/store-info/logo', {
+                    method: 'DELETE'
+                });
+                if (!ok || !data || data.status !== 'ok') {
+                    alert((data && data.message) || '기본 로고 초기화에 실패했습니다.');
+                    return;
+                }
+                _syncStoreLogoDom('', '', data.store_info && data.store_info.brand_name);
+                showMallToast('기본 브랜드 로고로 초기화되었습니다.');
+            } catch (err) {
+                alert('기본 로고 초기화 오류: ' + err.message);
+            } finally {
+                if (uploadBtn) uploadBtn.disabled = false;
+                const curLogoUrl = String(mallParseDataset(sectionEl, 'logoUrl', '') || '').trim();
+                resetBtn.disabled = !curLogoUrl;
+            }
+        });
+    }
+}
+
 document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') {
         closeAdminProductModal();
@@ -3754,4 +3963,5 @@ document.addEventListener('DOMContentLoaded', () => {
     renderAdminOrdersPanel();
     renderAdminClaimsPanel();
     renderAdminBannersList();
+    initAdminStoreLogoSettings();
 });

@@ -5365,6 +5365,165 @@ img {
 }
 
 /* --------------------------------------------------------------------------
+   Store Brand Logo (Header, Footer, Admin Logo Settings)
+   -------------------------------------------------------------------------- */
+.ax-brand-logo-img {
+    display: block;
+    height: 32px;
+    width: auto;
+    max-width: 180px;
+    object-fit: contain;
+    flex-shrink: 0;
+}
+
+.ax-footer-logo-img {
+    display: block;
+    height: 24px;
+    width: auto;
+    max-width: 150px;
+    object-fit: contain;
+    flex-shrink: 0;
+}
+
+.ax-logo-mark.ax-footer-logo-mark {
+    width: 24px;
+    height: 24px;
+    font-size: 0.75rem;
+    border-radius: 7px;
+}
+
+.ax-admin-logo-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    gap: 16px;
+    align-items: start;
+}
+
+.ax-admin-logo-grid > * {
+    min-width: 0;
+}
+
+.ax-admin-logo-control-col {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.ax-admin-logo-preview-box {
+    min-height: 92px;
+    padding: 14px 18px;
+    border-radius: 12px;
+    border: 1px solid var(--ax-border-strong);
+    background: var(--ax-surface-primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.ax-admin-logo-preview-img {
+    display: block;
+    max-width: 100%;
+    max-height: 60px;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+}
+
+.ax-admin-logo-fallback {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 1.05rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--ax-text-primary);
+    white-space: nowrap;
+}
+
+.ax-admin-logo-status {
+    font-size: 0.8rem;
+    color: var(--ax-text-secondary);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.ax-admin-logo-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ax-admin-logo-spec-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.ax-admin-logo-spec-title {
+    font-size: 0.86rem;
+    font-weight: 800;
+    color: var(--ax-text-primary);
+}
+
+.ax-admin-logo-spec-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    color: var(--ax-text-secondary);
+}
+
+.ax-admin-logo-spec-list li {
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+}
+
+.ax-admin-logo-spec-list strong {
+    color: var(--ax-text-primary);
+    font-weight: 700;
+}
+
+.ax-admin-logo-spec-list code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 0.76rem;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--ax-surface-tertiary);
+    border: 1px solid var(--ax-border-subtle);
+    color: var(--ax-accent-primary);
+}
+
+@media (max-width: 1024px) {
+    .ax-brand-logo-img {
+        height: 30px;
+        max-width: 160px;
+    }
+}
+
+@media (max-width: 768px) {
+    .ax-brand-logo-img {
+        height: 28px;
+        max-width: 140px;
+    }
+    .ax-footer-logo-img {
+        height: 22px;
+        max-width: 132px;
+    }
+    .ax-admin-logo-grid {
+        grid-template-columns: 1fr;
+    }
+    .ax-admin-logo-actions .ax-btn {
+        flex: 1 1 auto;
+    }
+}
+
+/* --------------------------------------------------------------------------
    Promotional Landing Hub (/) — Scoped under body.ax-promo-page / .ax-promo-*
    -------------------------------------------------------------------------- */
 body.ax-promo-page {

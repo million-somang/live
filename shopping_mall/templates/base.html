@@ -6,6 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="mall-base-url" content="{{ mall_base_url }}">
     <title>{% block title %}골라방 LIVE — 공식 온라인 스토어{% endblock %}</title>
+    {% if mall_logo_url %}<link rel="icon" href="{{ mall_logo_url }}">{% endif %}
     {% block og_meta %}
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="{{ store_info.brand_name or '골라방 LIVE' }}">
@@ -17,7 +18,7 @@
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link rel="stylesheet"
         href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-    <link rel="stylesheet" href="{{ mall_base_url }}/static/css/astryx_mall.css?v=20261126m5">
+    <link rel="stylesheet" href="{{ mall_base_url }}/static/css/astryx_mall.css?v=20261223m1">
     <script>
         (function () {
             var meta = document.querySelector('meta[name="mall-base-url"]');
@@ -62,8 +63,12 @@
     <header class="ax-header">
         <div class="ax-container ax-header-inner">
             <a href="{{ mall_base_url or '/' }}" class="ax-brand">
+                {% if mall_logo_url %}
+                <img src="{{ mall_logo_url }}" alt="{{ store_info.brand_name or '골라방 LIVE' }}" class="ax-brand-logo-img">
+                {% else %}
                 <span class="ax-logo-mark">G</span>
                 <span>골라방 <span class="ax-brand-accent">LIVE</span></span>
+                {% endif %}
             </a>
 
             <nav class="ax-nav" aria-label="주 메뉴">
@@ -395,8 +400,12 @@
 
             <div class="ax-footer-grid">
                 <div class="ax-footer-col">
-                    <div class="ax-footer-brand-row">
-                        <span class="ax-logo-mark" style="width:24px; height:24px; font-size:0.75rem;">G</span>
+                    <div class="ax-footer-brand-row ax-footer-brand">
+                        {% if mall_logo_url %}
+                        <img src="{{ mall_logo_url }}" alt="{{ store_info.brand_name or '골라방 LIVE' }}" class="ax-footer-logo-img">
+                        {% else %}
+                        <span class="ax-logo-mark ax-footer-logo-mark">G</span>
+                        {% endif %}
                         <strong>{{ store_info.brand_name }}</strong>
                         <span class="ax-footer-brand-sub">{{ store_info.brand_name }} 공식 온라인 스토어</span>
                     </div>

@@ -201,6 +201,7 @@ DEFAULT_STORE_INFO = {
     "hosting_provider": "자체 운영 서버 (골라방 LIVE)",
     "escrow_notice": "고객님은 안전거래를 위해 현금 등으로 결제 시 쇼핑몰에서 안내하는 구매안전서비스(주문조회·교환/환불 보장)를 이용하실 수 있습니다.",
     "effective_date": "2026-01-01",
+    "logo_url": "",
     "shipping_fee": mall_shipping.DEFAULT_SHIPPING_FEE,
     "free_shipping_threshold": mall_shipping.DEFAULT_FREE_SHIPPING_THRESHOLD,
     "point_earn_rate": 1,
@@ -233,7 +234,42 @@ _STORE_INFO_MAX_LEN = {
     "hosting_provider": 100,
     "escrow_notice": 400,
     "effective_date": 40,
+    "logo_url": 300,
 }
+
+_STORE_LOGO_ALLOWED_EXTS = frozenset({"png", "webp", "jpg", "jpeg"})
+_STORE_LOGO_PATH_RE = re.compile(r"^/static/uploads/[A-Za-z0-9_./-]+\Z")
+_STORE_LOGO_STRIP_CHARS = "".join(chr(i) for i in range(33)) + "\x7f"
+
+
+def sanitize_store_logo_url(raw_val: Any) -> str:
+    """스토어 브랜드 로고 경로를 검증·정규화합니다 (빈 문자열 또는 안전한 /static/uploads/... 상대 경로만 허용)."""
+    if not isinstance(raw_val, str):
+        return ""
+    s = raw_val.strip(_STORE_LOGO_STRIP_CHARS)
+    if not s or len(s) > 300:
+        return ""
+    if not s.startswith("/static/uploads/"):
+        return ""
+    if ".." in s or "\\" in s or "//" in s or "?" in s or "#" in s:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in s):
+        return ""
+    if not _STORE_LOGO_PATH_RE.fullmatch(s):
+        return ""
+    segments = s.lstrip("/").split("/")
+    if any(seg in ("", ".", "..") for seg in segments):
+        return ""
+    basename = segments[-1]
+    if not basename or basename.startswith(".") or "." not in basename:
+        return ""
+    stem, ext = basename.rsplit(".", 1)
+    if not stem or ext.lower() not in _STORE_LOGO_ALLOWED_EXTS:
+        return ""
+    return s
+
+
+_sanitize_store_logo_url = sanitize_store_logo_url
 
 
 def bump_state_version(bump_catalog=False):
@@ -1953,6 +1989,9 @@ def _normalize_store_info(raw: Any) -> dict:
     info = {}
     for key, default_val in DEFAULT_STORE_INFO.items():
         if key in _STORE_INFO_INT_FIELDS or key in _STORE_INFO_FLOAT_FIELDS:
+            continue
+        if key == "logo_url":
+            info[key] = sanitize_store_logo_url(src.get("logo_url"))
             continue
         max_len = _STORE_INFO_MAX_LEN.get(key, 200)
         val = str(src.get(key) or "").strip()
