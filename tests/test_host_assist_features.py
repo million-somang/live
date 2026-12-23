@@ -761,3 +761,172 @@ def test_r6_tenant_isolation_csrf_auth_traversal_and_private_storage(isolated_en
             studio_assist_core.resolve_safe_media_path("audio", bad_name, tenant_slug="iso-a", base_dir=isolated_env)
         with pytest.raises(ValueError):
             studio_assist_core.resolve_safe_media_path("clips", bad_name, tenant_slug="iso-a", base_dir=isolated_env)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js runtime required for studio_assist.js VM check")
+def test_r1_js_get_client_media_signals_live_img_and_standby_guard_via_node():
+    """[M3] studio_assist.js getClientMediaSignals()가 활성 #monitorStreamImg/#cam1MultiviewImg 라이브 프레임은
+    client_cam='1'로 감지하고, 대기(standby)/미로드/숨김/플레이스홀더 상태에서는 client_cam='0'을 반환하는지 검증."""
+    assist_js_path = os.path.join(ROOT_DIR, "static", "js", "studio_assist.js")
+    assert os.path.isfile(assist_js_path)
+
+    js_probe = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+function makeImgEl(overrides = {}) {
+    const classes = new Set(overrides.classes || []);
+    const attrs = Object.assign({}, overrides.attrs || {});
+    const srcVal = overrides.src !== undefined ? overrides.src : '/guest1/obs/api/camera/latest-frame?cam=1&t=1';
+    if (attrs.src === undefined && overrides.omitSrcAttr !== true) {
+        attrs.src = srcVal;
+    }
+    return {
+        style: Object.assign({ display: 'block' }, overrides.style || {}),
+        dataset: Object.assign({}, overrides.dataset || {}),
+        classList: {
+            contains: (c) => classes.has(c),
+        },
+        src: srcVal,
+        complete: overrides.complete !== undefined ? overrides.complete : true,
+        naturalWidth: overrides.naturalWidth !== undefined ? overrides.naturalWidth : 360,
+        naturalHeight: overrides.naturalHeight !== undefined ? overrides.naturalHeight : 640,
+        getAttribute(name) {
+            return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null;
+        },
+    };
+}
+
+let elements = {};
+let telemetryState = { isCameraConnected: true, audioDb: -60, localPcDb: -60, audioLevelPct: 0, localPcLevelPct: 0, micSource: 'none' };
+
+const sandbox = {
+    console, Date, Math, Number, String, Boolean, Array, Object, Set, Map,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    getStudioTelemetryState: () => telemetryState,
+    getStudioMicStream: () => null,
+    document: {
+        getElementById: (id) => elements[id] || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        createElement: () => ({ style: {}, className: '', children: [], appendChild() {} }),
+    },
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+
+vm.runInNewContext(fs.readFileSync(process.env.ASSIST_JS_PATH, 'utf8'), sandbox);
+
+const { StudioAssist } = sandbox;
+assert.equal(typeof StudioAssist.getClientMediaSignals, 'function', 'StudioAssist.getClientMediaSignals must be exported');
+
+// 1) 활성 #monitorStreamImg 라이브 프레임 -> client_cam === '1'
+elements = { monitorStreamImg: makeImgEl() };
+telemetryState = { isCameraConnected: true };
+assert.equal(StudioAssist.getClientMediaSignals().client_cam, '1');
+
+// 2) 활성 #cam1MultiviewImg 라이브 프레임 (#monitorStreamImg 없음) -> client_cam === '1'
+elements = { cam1MultiviewImg: makeImgEl() };
+telemetryState = { isCameraConnected: true };
+assert.equal(StudioAssist.getClientMediaSignals().client_cam, '1');
+
+// 3) 텔레메트리 비활성(tel === null) + 정상 라이브 <img> -> client_cam === '1'
+sandbox.getStudioTelemetryState = () => null;
+elements = { monitorStreamImg: makeImgEl() };
+assert.equal(StudioAssist.getClientMediaSignals().client_cam, '1');
+sandbox.getStudioTelemetryState = () => telemetryState;
+
+// 4) 대기 플레이스홀더 상태들 -> 모두 client_cam === '0'
+const standbyCases = [
+    {
+        name: 'tel.isCameraConnected === false with 720x1280 waiting frame',
+        tel: { isCameraConnected: false },
+        els: {
+            monitorStreamImg: makeImgEl({ naturalWidth: 720, naturalHeight: 1280 }),
+            cam1MultiviewImg: makeImgEl({ naturalWidth: 720, naturalHeight: 1280 }),
+        },
+    },
+    {
+        name: 'data-standby="1"',
+        tel: null,
+        els: { monitorStreamImg: makeImgEl({ dataset: { standby: '1' } }) },
+    },
+    {
+        name: 'data-placeholder="1"',
+        tel: null,
+        els: { cam1MultiviewImg: makeImgEl({ dataset: { placeholder: '1' } }) },
+    },
+    {
+        name: 'class="is-standby"',
+        tel: null,
+        els: { monitorStreamImg: makeImgEl({ classes: ['is-standby'] }) },
+    },
+    {
+        name: 'class="is-placeholder"',
+        tel: null,
+        els: { cam1MultiviewImg: makeImgEl({ classes: ['is-placeholder'] }) },
+    },
+    {
+        name: 'standby URL',
+        tel: null,
+        els: { monitorStreamImg: makeImgEl({ src: '/static/images/camera_standby.jpg' }) },
+    },
+    {
+        name: 'placeholder URL',
+        tel: null,
+        els: { cam1MultiviewImg: makeImgEl({ src: '/static/images/placeholder_cam.png' }) },
+    },
+    {
+        name: 'waiting-frame URL',
+        tel: null,
+        els: { monitorStreamImg: makeImgEl({ src: '/api/camera/waiting-frame?cam=1' }) },
+    },
+    {
+        name: 'complete === false',
+        tel: null,
+        els: { monitorStreamImg: makeImgEl({ complete: false }) },
+    },
+    {
+        name: 'naturalWidth === 0',
+        tel: null,
+        els: { monitorStreamImg: makeImgEl({ naturalWidth: 0, naturalHeight: 0 }) },
+    },
+    {
+        name: 'display: none',
+        tel: null,
+        els: { monitorStreamImg: makeImgEl({ style: { display: 'none' } }) },
+    },
+    {
+        name: 'empty src',
+        tel: null,
+        els: { monitorStreamImg: makeImgEl({ src: '   ' }) },
+    },
+];
+
+for (const tc of standbyCases) {
+    telemetryState = tc.tel;
+    elements = tc.els;
+    const sig = StudioAssist.getClientMediaSignals();
+    assert.equal(sig.client_cam, '0', `Expected client_cam='0' for standby case: ${tc.name}`);
+}
+
+console.log('ASSIST_SIGNALS_OK');
+"""
+    env = dict(os.environ, ASSIST_JS_PATH=assist_js_path)
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", js_probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"Node assist probe failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "ASSIST_SIGNALS_OK" in proc.stdout
+

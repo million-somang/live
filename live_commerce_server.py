@@ -5354,7 +5354,8 @@ def api_remote_cam_webrtc_signal():
             return jsonify({"status": "pending", "answered": False}), 200
 
         with latest_camera_lock:
-            latest_webrtc_heartbeat = now
+            if not _current_runtime_slug():
+                latest_webrtc_heartbeat = now
             camera_channels[cam_slot]["webrtc_heartbeat"] = now
         pending = []
         with webrtc_lock:
@@ -5382,7 +5383,8 @@ def api_remote_cam_webrtc_signal():
         if not answer:
             return jsonify({"status": "error", "message": "answer missing"}), 400
         with latest_camera_lock:
-            latest_webrtc_heartbeat = now
+            if not _current_runtime_slug():
+                latest_webrtc_heartbeat = now
             camera_channels[cam_slot]["webrtc_heartbeat"] = now
         with webrtc_lock:
             if peer_id in webrtc_sessions:
@@ -5541,10 +5543,26 @@ def api_camera_host_info():
     switcher_info = get_camera_switcher_state()
     main_slot = switcher_info.get("active_main_cam", 1)
 
+    is_root_runtime = not _current_runtime_slug()
     with latest_camera_lock:
-        ts = max(latest_camera_timestamp, latest_webrtc_heartbeat)
-        has_frame = (latest_camera_frame is not None) or (latest_webrtc_heartbeat > 0)
-        cur_seq = latest_camera_seq
+        if is_root_runtime:
+            ts = max(latest_camera_timestamp, latest_webrtc_heartbeat)
+            has_frame = (latest_camera_frame is not None) or (latest_webrtc_heartbeat > 0)
+            cur_seq = latest_camera_seq
+        else:
+            c1 = camera_channels[1]
+            c2 = camera_channels[2]
+            ts = max(
+                float(c1.get("timestamp") or 0.0),
+                float(c1.get("webrtc_heartbeat") or 0.0),
+                float(c2.get("timestamp") or 0.0),
+                float(c2.get("webrtc_heartbeat") or 0.0),
+            )
+            has_frame = (
+                (c1.get("frame") is not None) or (float(c1.get("webrtc_heartbeat") or 0.0) > 0) or
+                (c2.get("frame") is not None) or (float(c2.get("webrtc_heartbeat") or 0.0) > 0)
+            )
+            cur_seq = max(int(c1.get("seq") or 0), int(c2.get("seq") or 0))
     vdo_state = vdo_ninja_receiver.get_state() if 'vdo_ninja_receiver' in globals() else {}
     vdo_conn = bool(vdo_state.get("connected", False))
     cam1_active = bool(cameras_info.get("1", {}).get("active", False))
@@ -5637,12 +5655,14 @@ def api_camera_switcher():
 
         # 메인 카메라 변경 즉시 전역 latest_camera_frame을 새 메인 카메라 프레임으로 동기화 및 스트림 깨우기
         main_slot = switcher["active_main_cam"]
+        is_root_runtime = not _current_runtime_slug()
         with latest_camera_cond:
-            ch = camera_channels.get(main_slot)
-            if ch and ch.get("frame") is not None:
-                latest_camera_frame = ch["frame"]
-                latest_camera_timestamp = time.time()
-                latest_camera_source = ch.get("source") or f"cam_{main_slot}"
+            if is_root_runtime:
+                ch = camera_channels.get(main_slot)
+                if ch and ch.get("frame") is not None:
+                    latest_camera_frame = ch["frame"]
+                    latest_camera_timestamp = time.time()
+                    latest_camera_source = ch.get("source") or f"cam_{main_slot}"
             latest_camera_seq += 1
             latest_camera_cond.notify_all()
 
@@ -6710,7 +6730,8 @@ def api_camera_webrtc_get_offers():
     cam_slot = _parse_cam_slot(request.args.get("cam", 1), 1)
     now = time.time()
     with latest_camera_lock:
-        latest_webrtc_heartbeat = now
+        if not _current_runtime_slug():
+            latest_webrtc_heartbeat = now
         camera_channels[cam_slot]["webrtc_heartbeat"] = now
     pending = []
     with webrtc_lock:
@@ -6741,7 +6762,8 @@ def api_camera_webrtc_post_answer():
         return jsonify({"status": "error", "message": "peer_id or answer missing"}), 400
     now = time.time()
     with latest_camera_lock:
-        latest_webrtc_heartbeat = now
+        if not _current_runtime_slug():
+            latest_webrtc_heartbeat = now
         camera_channels[cam_slot]["webrtc_heartbeat"] = now
     with webrtc_lock:
         if peer_id in webrtc_sessions:
@@ -6821,23 +6843,27 @@ def api_camera_upload_frame():
             )
             is_effective_main = (cam_slot == active_main) or (not main_alive)
 
+            is_root_runtime = not _current_runtime_slug()
             if ch_updated:
                 ch["client_state"] = "streaming"
                 ch["client_message"] = "실시간 영상 송출 중"
                 ch["client_ip"] = str(request.remote_addr or ch.get("client_ip") or "")
                 ch["client_updated_at"] = now_f
                 if is_effective_main:
-                    prev_ts = latest_camera_timestamp
-                    latest_camera_seq += 1
-                    latest_camera_frame = frame_data
-                    latest_camera_timestamp = now_f
-                    latest_camera_source = src_tag
-                    if prev_ts > 0:
-                        dt_ms = (now_f - prev_ts) * 1000.0
-                        if 1.0 <= dt_ms <= 2000.0:
-                            latest_camera_intervals_ms.append(dt_ms)
-                            if len(latest_camera_intervals_ms) > 30:
-                                del latest_camera_intervals_ms[:-30]
+                    if is_root_runtime:
+                        prev_ts = latest_camera_timestamp
+                        latest_camera_seq += 1
+                        latest_camera_frame = frame_data
+                        latest_camera_timestamp = now_f
+                        latest_camera_source = src_tag
+                        if prev_ts > 0:
+                            dt_ms = (now_f - prev_ts) * 1000.0
+                            if 1.0 <= dt_ms <= 2000.0:
+                                latest_camera_intervals_ms.append(dt_ms)
+                                if len(latest_camera_intervals_ms) > 30:
+                                    del latest_camera_intervals_ms[:-30]
+                    else:
+                        latest_camera_seq += 1
                 elif layout_mode != "single":
                     # PIP 또는 2분할 모드에서는 서브 카메라 프레임이 갱신될 때도 서버 합성기가 즉시 리빌드하도록 시퀀스 증가
                     latest_camera_seq += 1
@@ -7094,12 +7120,16 @@ def api_camera_latest_frame():
     """최신 스마트폰 카메라 단일 프레임 JPEG 반환 (?cam=1|2 지원, 프레임 수신 전에는 안내 대기 화면 반환)"""
     from flask import Response
     raw_cam = request.args.get('cam')
+    is_root_runtime = not _current_runtime_slug()
     slot = int(raw_cam) if raw_cam in ('1', '2') else get_camera_switcher_state().get("active_main_cam", 1)
     with latest_camera_lock:
         if raw_cam in ('1', '2'):
             f_bytes = camera_channels[slot]["frame"]
         else:
-            f_bytes = camera_channels[slot]["frame"] or latest_camera_frame
+            other_slot = 2 if slot == 1 else 1
+            f_bytes = camera_channels[slot]["frame"] or camera_channels[other_slot]["frame"]
+            if not f_bytes and is_root_runtime:
+                f_bytes = latest_camera_frame
     if not f_bytes:
         f_bytes = get_waiting_camera_frame(slot)
     if f_bytes:
@@ -7115,51 +7145,61 @@ def api_camera_stream():
     from flask import Response
     raw_cam = request.args.get('cam', '').strip()
     fixed_slot = int(raw_cam) if raw_cam in ('1', '2') else None
+    tenant_slug = _current_runtime_slug()
+    obs_db_path = database.get_obs_db_path() if tenant_slug else None
 
     def generate():
-        last_sent_key = None
-        last_waiting_sent = 0.0
-        last_yield_ts = 0.0
-        while True:
-            switcher = get_camera_switcher_state()
-            target_slot = fixed_slot if fixed_slot in (1, 2) else switcher.get("active_main_cam", 1)
-            with latest_camera_cond:
-                ch = camera_channels[target_slot]
-                cur_key = (target_slot, ch["timestamp"], ch["seq"], latest_camera_seq if fixed_slot is None else 0)
-                if cur_key == last_sent_key:
-                    latest_camera_cond.wait(timeout=0.05)
-                    switcher = get_camera_switcher_state()
-                    target_slot = fixed_slot if fixed_slot in (1, 2) else switcher.get("active_main_cam", 1)
+        slug_tok = database.set_tenant_slug_context(tenant_slug) if tenant_slug else None
+        db_tok = database.set_obs_db_path_context(obs_db_path) if obs_db_path else None
+        try:
+            last_sent_key = None
+            last_waiting_sent = 0.0
+            last_yield_ts = 0.0
+            while True:
+                switcher = get_camera_switcher_state()
+                target_slot = fixed_slot if fixed_slot in (1, 2) else switcher.get("active_main_cam", 1)
+                with latest_camera_cond:
                     ch = camera_channels[target_slot]
                     cur_key = (target_slot, ch["timestamp"], ch["seq"], latest_camera_seq if fixed_slot is None else 0)
-                frame = ch["frame"]
-                ts = ch["timestamp"]
-                # 메인 스트림(fixed_slot is None)인데 선택된 메인 카메라에 프레임이 없으면 보조 카메라 프레임 폴백
-                if fixed_slot is None and not frame:
-                    other_slot = 2 if target_slot == 1 else 1
-                    other_ch = camera_channels[other_slot]
-                    if other_ch["frame"] is not None:
-                        frame = other_ch["frame"]
-                        ts = other_ch["timestamp"]
-                    elif latest_camera_frame is not None:
-                        frame = latest_camera_frame
-                        ts = latest_camera_timestamp
-            now = time.time()
-            # 스마트폰이 한 번이라도 프레임을 보냈다면 마지막 프레임을 최대 60초간 유지하여 대기 화면으로 깜빡이지 않도록 보장
-            if frame and (ts == 0 or (now - ts) < 60.0):
-                if cur_key != last_sent_key or (now - last_yield_ts) >= 0.5:
-                    last_sent_key = cur_key
-                    last_yield_ts = now
-                    yield (b'--frame\r\n'
-                           b'Content-Type: image/jpeg\r\n\r\n' + frame + b'\r\n')
-            else:
-                if now - last_waiting_sent >= 0.5:
-                    waiting_frame = get_waiting_camera_frame(target_slot)
-                    if waiting_frame:
+                    if cur_key == last_sent_key:
+                        latest_camera_cond.wait(timeout=0.05)
+                        switcher = get_camera_switcher_state()
+                        target_slot = fixed_slot if fixed_slot in (1, 2) else switcher.get("active_main_cam", 1)
+                        ch = camera_channels[target_slot]
+                        cur_key = (target_slot, ch["timestamp"], ch["seq"], latest_camera_seq if fixed_slot is None else 0)
+                    frame = ch["frame"]
+                    ts = ch["timestamp"]
+                    # 메인 스트림(fixed_slot is None)인데 선택된 메인 카메라에 프레임이 없으면 보조 카메라 프레임 폴백
+                    if fixed_slot is None and not frame:
+                        other_slot = 2 if target_slot == 1 else 1
+                        other_ch = camera_channels[other_slot]
+                        if other_ch["frame"] is not None:
+                            frame = other_ch["frame"]
+                            ts = other_ch["timestamp"]
+                        elif not tenant_slug and latest_camera_frame is not None:
+                            frame = latest_camera_frame
+                            ts = latest_camera_timestamp
+                now = time.time()
+                # 스마트폰이 한 번이라도 프레임을 보냈다면 마지막 프레임을 최대 60초간 유지하여 대기 화면으로 깜빡이지 않도록 보장
+                if frame and (ts == 0 or (now - ts) < 60.0):
+                    if cur_key != last_sent_key or (now - last_yield_ts) >= 0.5:
+                        last_sent_key = cur_key
+                        last_yield_ts = now
                         yield (b'--frame\r\n'
-                               b'Content-Type: image/jpeg\r\n\r\n' + waiting_frame + b'\r\n')
-                    last_waiting_sent = now
-                time.sleep(0.05)
+                               b'Content-Type: image/jpeg\r\n\r\n' + frame + b'\r\n')
+                else:
+                    if now - last_waiting_sent >= 0.5:
+                        waiting_frame = get_waiting_camera_frame(target_slot)
+                        if waiting_frame:
+                            yield (b'--frame\r\n'
+                                   b'Content-Type: image/jpeg\r\n\r\n' + waiting_frame + b'\r\n')
+                        last_waiting_sent = now
+                    time.sleep(0.05)
+        finally:
+            if db_tok is not None:
+                database.reset_obs_db_path_context(db_tok)
+            if slug_tok is not None:
+                database.reset_tenant_slug_context(slug_tok)
 
     resp = Response(generate(), mimetype='multipart/x-mixed-replace; boundary=frame')
     resp.direct_passthrough = True
@@ -8020,14 +8060,17 @@ def api_host_broadcast_frame():
             except Exception:
                 frame = None
     if not frame:
+        is_root_runtime = not _current_runtime_slug()
         with latest_camera_lock:
             sw_state = get_camera_switcher_state()
             try:
                 active_cam = int(sw_state.get("active_main_cam", 1) or 1)
             except (TypeError, ValueError):
                 active_cam = 1
+            other_cam = 2 if active_cam == 1 else 1
             ch = camera_channels.get(active_cam) or {}
-            frame = ch.get("frame") or latest_camera_frame
+            other_ch = camera_channels.get(other_cam) or {}
+            frame = ch.get("frame") or other_ch.get("frame") or (latest_camera_frame if is_root_runtime else None)
     if not frame:
         frame = host_site_mirror.get_waiting_frame() or b""
     resp = Response(frame, mimetype='image/jpeg')
@@ -9492,13 +9535,14 @@ class YouTubeDirectStreamer:
             pip_pos = switcher.get("pip_position", "bottom-right")
             pip_scale = float(switcher.get("pip_scale") or 0.32)
 
+            is_root_runtime = not _current_runtime_slug()
             with latest_camera_lock:
                 c1_bytes = camera_channels[1]["frame"]
                 c2_bytes = camera_channels[2]["frame"]
                 c1_ts = camera_channels[1]["timestamp"]
                 c2_ts = camera_channels[2]["timestamp"]
-                fallback_bytes = latest_camera_frame
-                fallback_ts = latest_camera_timestamp
+                fallback_bytes = latest_camera_frame if is_root_runtime else None
+                fallback_ts = latest_camera_timestamp if is_root_runtime else 0
 
             main_bytes = c1_bytes if main_slot == 1 else c2_bytes
             sub_bytes = c2_bytes if main_slot == 1 else c1_bytes
@@ -10744,7 +10788,7 @@ class YouTubeDirectStreamer:
         for _ in range(20):
             with self.lock:
                 init_frame = self._latest_server_built_frame or self.latest_composite_frame
-            if init_frame is None:
+            if init_frame is None and not _current_runtime_slug():
                 with latest_camera_lock:
                     init_frame = latest_camera_frame
             if init_frame is None:
@@ -10808,10 +10852,17 @@ class YouTubeDirectStreamer:
                         frame = popped_frame
                         f_source = "studio_canvas"
 
+            is_root_runtime = not _current_runtime_slug()
             with latest_camera_lock:
-                cur_cam_ts = latest_camera_timestamp
-                cur_cam_seq = latest_camera_seq
-                if frame is None and latest_camera_frame is not None:
+                cur_cam_ts = latest_camera_timestamp if is_root_runtime else max(
+                    float(camera_channels[1].get("timestamp") or 0.0),
+                    float(camera_channels[2].get("timestamp") or 0.0),
+                )
+                cur_cam_seq = latest_camera_seq if is_root_runtime else max(
+                    int(camera_channels[1].get("seq") or 0),
+                    int(camera_channels[2].get("seq") or 0),
+                )
+                if frame is None and is_root_runtime and latest_camera_frame is not None:
                     frame = latest_camera_frame
                     f_source = "raw_camera"
 

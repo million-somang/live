@@ -84,7 +84,7 @@
     window.resolveStudioCameraUrl = function (relPath, camSlot) {
         if (!relPath) return '';
         if (!isRemoteCloudHost || !bridgeState.connected) {
-            return relPath;
+            return withObsBase(relPath);
         }
         const slot = Number(camSlot) === 2 ? 2 : 1;
         const activeSource = bridgeState.camSourceServer[slot];

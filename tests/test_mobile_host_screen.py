@@ -1658,3 +1658,346 @@ def test_host_mobile_capture_canvas_916_normalization_e2e(live_server_url):
             browser.close()
 
 
+def test_tenant_mobile_host_camera_upload_csrf_and_background_visibility(live_server_url):
+    """[M3] 테넌트(/guest1/obs/host/mobile) 카메라 업로드 시 X-CSRF-Token + credentials:'same-origin' 전송,
+    visibilityState='hidden' 상태에서도 250ms 주기로 송출 지속, 'visible' 복귀 시 즉시 100ms 주기로 재가속되는지 검증."""
+    _create_approved_tenant("guest1", "guest1_owner", tenant_provisioning.PROJECT_ROOT)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+
+        recorded_http_requests = []
+
+        def _on_request(req):
+            if "/api/camera/frame" in req.url and req.method == "POST":
+                recorded_http_requests.append({
+                    "url": req.url,
+                    "headers": dict(req.all_headers()),
+                })
+
+        page.on("request", _on_request)
+
+        try:
+            _login_studio_playwright(page, live_server_url, username="guest1_owner", password="SellerPassword123!")
+            page.goto(f"{live_server_url}/guest1/obs/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+
+            page_meta = page.evaluate(
+                """() => {
+                    const meta = document.querySelector('meta[name="csrf-token"]');
+                    const csrf = window.__CSRF_TOKEN__ || (meta ? meta.getAttribute('content') : '') || '';
+                    return {
+                        obsBase: window.__OBS_BASE_URL__ || '',
+                        csrf,
+                    };
+                }"""
+            )
+            assert page_meta["obsBase"] == "/guest1/obs"
+            assert page_meta["csrf"]
+
+            # 가짜 카메라 스트림 + fetch(credentials/headers) + setTimeout(100ms/250ms) + visibilityState 제어 주입
+            page.evaluate(
+                """() => {
+                    window.__mockVisState = 'visible';
+                    Object.defineProperty(document, 'visibilityState', {
+                        configurable: true,
+                        get: () => window.__mockVisState,
+                    });
+
+                    window.__camFetchCalls = [];
+                    const origFetch = window.fetch.bind(window);
+                    window.fetch = function(input, init) {
+                        const url = typeof input === 'string' ? input : (input && input.url) || '';
+                        if (url.includes('/api/camera/frame')) {
+                            window.__camFetchCalls.push({
+                                url,
+                                method: (init && init.method) || 'GET',
+                                credentials: init && init.credentials,
+                                headers: Object.assign({}, (init && init.headers) || {}),
+                                vis: document.visibilityState,
+                                ts: Date.now(),
+                            });
+                        }
+                        return origFetch(input, init);
+                    };
+
+                    window.__camTimerDelays = [];
+                    const origSetTimeout = window.setTimeout.bind(window);
+                    window.setTimeout = function(fn, delay, ...args) {
+                        if (typeof fn === 'function' && fn.name === 'uploadLocalCameraFrameOnce') {
+                            window.__camTimerDelays.push({
+                                delay: Number(delay),
+                                vis: document.visibilityState,
+                                ts: Date.now(),
+                            });
+                        }
+                        return origSetTimeout(fn, delay, ...args);
+                    };
+
+                    const c = document.createElement('canvas');
+                    c.width = 180;
+                    c.height = 320;
+                    const ctx = c.getContext('2d');
+                    let tick = 0;
+                    const draw = () => {
+                        tick += 1;
+                        ctx.fillStyle = tick % 2 === 0 ? '#1e293b' : '#312e81';
+                        ctx.fillRect(0, 0, 180, 320);
+                        ctx.fillStyle = '#38bdf8';
+                        ctx.fillRect(30, 60, 120, 200);
+                    };
+                    draw();
+                    window.__fakeCamInterval = origSetTimeout ? setInterval(draw, 60) : null;
+                    const fakeStream = c.captureStream(15);
+                    if (!navigator.mediaDevices) {
+                        Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {} });
+                    }
+                    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                        configurable: true,
+                        value: async () => fakeStream,
+                    });
+                }"""
+            )
+
+            with page.expect_response(
+                lambda r: "/guest1/obs/api/camera/frame" in r.url and r.request.method == "POST",
+                timeout=5000,
+            ) as first_resp_info:
+                page.click("#btnMobileHostCamToggle")
+            assert first_resp_info.value.status == 200
+
+            # visible 상태에서 최소 2회 이상 전송 및 100ms 스케줄 확인
+            page.wait_for_function("() => window.__camFetchCalls.length >= 2 && window.__camTimerDelays.some(d => d.vis === 'visible' && d.delay === 100)", timeout=5000)
+
+            visible_calls = page.evaluate("() => window.__camFetchCalls")
+            assert len(visible_calls) >= 2
+            for call in visible_calls:
+                assert "/guest1/obs/api/camera/frame" in call["url"], call
+                assert "src=mobile_host" in call["url"], call
+                assert call["credentials"] == "same-origin", call
+                assert call["headers"].get("X-CSRF-Token") == page_meta["csrf"], call
+
+            assert len(recorded_http_requests) >= 1
+            for req in recorded_http_requests:
+                assert "/guest1/obs/api/camera/frame" in req["url"]
+                assert req["headers"].get("x-csrf-token") == page_meta["csrf"]
+                assert "cookie" in req["headers"], "credentials:'same-origin' 세션 쿠키가 전송되지 않았습니다."
+
+            # 백그라운드 탭 전환(hidden): 송출 중단 없이 250ms 주기로 계속 전송되어야 함
+            hidden_start_count = page.evaluate("() => { window.__camTimerDelays = []; return window.__camFetchCalls.length; }")
+            page.evaluate(
+                """() => {
+                    window.__mockVisState = 'hidden';
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }"""
+            )
+            page.wait_for_function(
+                """(startCount) => {
+                    const hiddenCalls = window.__camFetchCalls.slice(startCount).filter(c => c.vis === 'hidden');
+                    const has250 = window.__camTimerDelays.some(d => d.vis === 'hidden' && d.delay === 250);
+                    return hiddenCalls.length >= 2 && has250;
+                }""",
+                arg=hidden_start_count,
+                timeout=5000,
+            )
+
+            # visible 복귀: visibilitychange 즉시 업로드 재개 및 100ms 주기 재가속 확인
+            reaccel_start = page.evaluate("() => { window.__camTimerDelays = []; window.__revisTs = Date.now(); return window.__camFetchCalls.length; }")
+            page.evaluate(
+                """() => {
+                    window.__mockVisState = 'visible';
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }"""
+            )
+            page.wait_for_function(
+                """(startCount) => {
+                    const visCalls = window.__camFetchCalls.slice(startCount).filter(c => c.vis === 'visible');
+                    const has100 = window.__camTimerDelays.some(d => d.vis === 'visible' && d.delay === 100);
+                    return visCalls.length >= 2 && has100;
+                }""",
+                arg=reaccel_start,
+                timeout=5000,
+            )
+            first_reaccel_delta = page.evaluate(
+                """(startCount) => {
+                    const first = window.__camFetchCalls.slice(startCount).find(c => c.vis === 'visible');
+                    return first ? (first.ts - window.__revisTs) : 9999;
+                }""",
+                arg=reaccel_start,
+            )
+            assert first_reaccel_delta < 200, f"visible 복귀 후 즉시 재가속되지 않음: delta={first_reaccel_delta}ms"
+
+            # 정리
+            page.click("#btnMobileHostCamToggle")
+            page.evaluate("() => { if (window.__fakeCamInterval) clearInterval(window.__fakeCamInterval); }")
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="tenant-bg-upload")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_mobile_host_camera_upload_auth_hint_and_stale_seq_guard(live_server_url):
+    """[M3] /api/camera/frame 연속 401/403 시 #mobileHostCamHint 안내 표시, 단발 401 후 200 무표시,
+    복구 200 시 힌트 해제, 카메라 stop/restart 후 지연 응답(reqSeq !== cameraRequestSeq) 상태 오염 방지를 검증."""
+    _create_approved_tenant("guest1", "guest1_owner", tenant_provisioning.PROJECT_ROOT)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+
+        try:
+            _login_studio_playwright(page, live_server_url, username="guest1_owner", password="SellerPassword123!")
+            page.goto(f"{live_server_url}/guest1/obs/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#btnMobileHostCamToggle")
+
+            # 수동 제어 가능한 fetch 큐 + 가짜 스트림 설정
+            page.evaluate(
+                """() => {
+                    window.__camQueue = [];
+                    const origFetch = window.fetch.bind(window);
+                    window.fetch = function(input, init) {
+                        const url = typeof input === 'string' ? input : (input && input.url) || '';
+                        if (url.includes('/api/camera/frame')) {
+                            return new Promise((resolve, reject) => {
+                                window.__camQueue.push({
+                                    url,
+                                    resolveStatus: (status) => resolve(
+                                        new Response(JSON.stringify({ status: status === 200 ? 'ok' : 'error' }), {
+                                            status,
+                                            headers: { 'Content-Type': 'application/json' },
+                                        })
+                                    ),
+                                    reject,
+                                });
+                            });
+                        }
+                        return origFetch(input, init);
+                    };
+
+                    const c = document.createElement('canvas');
+                    c.width = 180;
+                    c.height = 320;
+                    const ctx = c.getContext('2d');
+                    const draw = () => {
+                        ctx.fillStyle = '#0f172a';
+                        ctx.fillRect(0, 0, 180, 320);
+                    };
+                    draw();
+                    window.__fakeCamInterval = setInterval(draw, 80);
+                    const fakeStream = c.captureStream(15);
+                    if (!navigator.mediaDevices) {
+                        Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {} });
+                    }
+                    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                        configurable: true,
+                        value: async () => fakeStream,
+                    });
+                }"""
+            )
+
+            def resolve_next_upload(status: int):
+                page.wait_for_function("() => window.__camQueue.length > 0", timeout=5000)
+                page.evaluate("(st) => { const item = window.__camQueue.shift(); item.resolveStatus(st); }", status)
+                page.wait_for_timeout(40)
+
+            def hint_state():
+                return page.evaluate(
+                    """() => {
+                        const el = document.getElementById('mobileHostCamHint');
+                        const txt = document.getElementById('mobileHostCamHintText');
+                        return {
+                            visible: !!(el && el.classList.contains('is-visible')),
+                            text: txt ? txt.textContent.trim() : (el ? el.textContent.trim() : ''),
+                        };
+                    }"""
+                )
+
+            # 카메라 시작
+            page.click("#btnMobileHostCamToggle")
+
+            # 1) 단발 401 -> 힌트 미표시, 후속 200 -> 카운터 초기화
+            resolve_next_upload(401)
+            assert hint_state()["visible"] is False
+            resolve_next_upload(200)
+            assert hint_state()["visible"] is False
+
+            # 다시 단발 401만 발생해도 누적되지 않아야 함 (총 1회이므로 미표시)
+            resolve_next_upload(401)
+            assert hint_state()["visible"] is False
+
+            # 2) 연속 두 번째 401 -> #mobileHostCamHint 안내 표시
+            resolve_next_upload(401)
+            st_401 = hint_state()
+            assert st_401["visible"] is True
+            assert "401" in st_401["text"]
+
+            # 3) 복구 200 -> #mobileHostCamHint 자동 해제
+            resolve_next_upload(200)
+            st_rec = hint_state()
+            assert st_rec["visible"] is False
+            assert st_rec["text"] == ""
+
+            # 4) 단발 403 -> 미표시, 연속 두 번째 403 -> 안내 표시, 복구 200 -> 해제
+            resolve_next_upload(403)
+            assert hint_state()["visible"] is False
+            resolve_next_upload(403)
+            st_403 = hint_state()
+            assert st_403["visible"] is True
+            assert "403" in st_403["text"]
+            resolve_next_upload(200)
+            assert hint_state()["visible"] is False
+
+            # 5) Stale in-flight 응답(reqSeq !== cameraRequestSeq) 무효화 검증:
+            # 5-a) 세션 1에서 1회 401 후 다음 요청이 in-flight일 때 Stop -> Restart 후 stale 401 도착
+            resolve_next_upload(401)
+            page.wait_for_function("() => window.__camQueue.length > 0", timeout=5000)
+            page.evaluate("() => { window.__staleReq = window.__camQueue.shift(); }")
+
+            # Stop & Restart (cameraRequestSeq 증가 + 에러 카운터 초기화)
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => document.getElementById('btnMobileHostCamToggle').textContent.includes('켜기')", timeout=3000)
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => document.getElementById('btnMobileHostCamToggle').textContent.includes('끄기')", timeout=3000)
+
+            # 이전 세션의 stale 401이 뒤늦게 도착해도 새 세션 에러 카운트/힌트를 오염시키면 안 됨
+            page.evaluate("() => { window.__staleReq.resolveStatus(401); }")
+            page.wait_for_timeout(60)
+            assert hint_state()["visible"] is False
+
+            # 새 세션에서 첫 401만 발생했을 때도 여전히 힌트 미표시 (stale 401이 합산되지 않음 증명)
+            resolve_next_upload(401)
+            assert hint_state()["visible"] is False
+
+            # 5-b) 반대로 새 세션에서 연속 403으로 힌트가 켜진 상태에서 이전 세션의 stale 200이 도착해도 힌트가 꺼지면 안 됨
+            resolve_next_upload(200)
+            page.wait_for_function("() => window.__camQueue.length > 0", timeout=5000)
+            page.evaluate("() => { window.__staleOkReq = window.__camQueue.shift(); }")
+
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => document.getElementById('btnMobileHostCamToggle').textContent.includes('켜기')", timeout=3000)
+            page.click("#btnMobileHostCamToggle")
+            page.wait_for_function("() => document.getElementById('btnMobileHostCamToggle').textContent.includes('끄기')", timeout=3000)
+
+            resolve_next_upload(403)
+            resolve_next_upload(403)
+            assert hint_state()["visible"] is True
+
+            page.evaluate("() => { window.__staleOkReq.resolveStatus(200); }")
+            page.wait_for_timeout(60)
+            assert hint_state()["visible"] is True, "이전 카메라 세션의 stale 200 응답이 현재 힌트를 지웠습니다."
+
+            # 정리
+            page.click("#btnMobileHostCamToggle")
+            page.evaluate("() => { if (window.__fakeCamInterval) clearInterval(window.__fakeCamInterval); }")
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="auth-hint-stale-seq")
+        finally:
+            context.close()
+            browser.close()
+
+
+

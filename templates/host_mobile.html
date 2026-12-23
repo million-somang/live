@@ -1243,6 +1243,8 @@
         let cameraUploadInFlight = false;
         let cameraUploadTimer = null;
         let cameraUploadAbortCtrl = null;
+        let cameraUploadAuthErrorCount = 0;
+        let cameraUploadAuthHintShown = false;
 
         let monitorFrameTimer = null;
         let monitorFrameInFlight = false;
@@ -2276,14 +2278,31 @@
             }
         }
 
+        function getCameraCsrfToken() {
+            if (window.StudioCommon && typeof window.StudioCommon.getCsrfToken === 'function') {
+                const tok = window.StudioCommon.getCsrfToken();
+                if (tok) return String(tok).trim();
+            }
+            if (typeof window.__CSRF_TOKEN__ === 'string' && window.__CSRF_TOKEN__.trim()) {
+                return window.__CSRF_TOKEN__.trim();
+            }
+            const meta = document.querySelector('meta[name="csrf-token"]');
+            if (meta) {
+                const c = String(meta.getAttribute('content') || '').trim();
+                if (c) return c;
+            }
+            return '';
+        }
+
         function scheduleCameraFrameUpload() {
-            if (isPageUnloading || !isLocalCameraActive || document.visibilityState !== 'visible') return;
+            if (isPageUnloading || !isLocalCameraActive) return;
             if (cameraUploadTimer) clearTimeout(cameraUploadTimer);
-            cameraUploadTimer = setTimeout(uploadLocalCameraFrameOnce, 100);
+            const delayMs = document.visibilityState === 'visible' ? 100 : 250;
+            cameraUploadTimer = setTimeout(uploadLocalCameraFrameOnce, delayMs);
         }
 
         function uploadLocalCameraFrameOnce() {
-            if (isPageUnloading || !isLocalCameraActive || document.visibilityState !== 'visible') return;
+            if (isPageUnloading || !isLocalCameraActive) return;
             if (cameraUploadInFlight || !camVideoEl || !captureCanvasEl || !camVideoEl.videoWidth || !camVideoEl.videoHeight) {
                 scheduleCameraFrameUpload();
                 return;
@@ -2335,16 +2354,38 @@
                     return;
                 }
                 const seq = ++cameraFrameSeq;
+                const reqSeq = cameraRequestSeq;
                 const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
                 cameraUploadAbortCtrl = ctrl;
                 const timeoutId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 2500) : null;
                 try {
-                    await fetch(obsUrl(`/api/camera/frame?cam=1&seq=${seq}&src=mobile_host`), {
+                    const headers = { 'Content-Type': 'image/jpeg' };
+                    const csrfToken = getCameraCsrfToken();
+                    if (csrfToken) {
+                        headers['X-CSRF-Token'] = csrfToken;
+                    }
+                    const res = await fetch(obsUrl(`/api/camera/frame?cam=1&seq=${seq}&src=mobile_host`), {
                         method: 'POST',
-                        headers: { 'Content-Type': 'image/jpeg' },
+                        credentials: 'same-origin',
+                        headers: headers,
                         body: blob,
                         signal: ctrl ? ctrl.signal : undefined
                     });
+                    if (!isPageUnloading && isLocalCameraActive && reqSeq === cameraRequestSeq) {
+                        if (res.ok) {
+                            cameraUploadAuthErrorCount = 0;
+                            if (cameraUploadAuthHintShown) {
+                                cameraUploadAuthHintShown = false;
+                                setCamHint('');
+                            }
+                        } else if (res.status === 401 || res.status === 403) {
+                            cameraUploadAuthErrorCount += 1;
+                            if (cameraUploadAuthErrorCount >= 2) {
+                                cameraUploadAuthHintShown = true;
+                                setCamHint(`카메라 송출 인증이 만료되었거나 권한이 없습니다 (HTTP ${res.status}). 페이지를 새로고침하거나 다시 로그인해 주세요.`);
+                            }
+                        }
+                    }
                 } catch (e) {
                 } finally {
                     if (timeoutId) clearTimeout(timeoutId);
@@ -2356,6 +2397,8 @@
         }
 
         async function startLocalCamera(userTriggered = false) {
+            cameraUploadAuthErrorCount = 0;
+            cameraUploadAuthHintShown = false;
             setCamHint('');
             // 기존 카메라 트랙과 WebRTC 정리 및 진행 중 요청 무효화 (OBS 모니터 폴링은 백그라운드 유지)
             stopLocalCameraTracks();
@@ -2454,6 +2497,8 @@
         function stopLocalCamera() {
             stopLocalCameraTracks();
             isLocalCameraActive = false;
+            cameraUploadAuthErrorCount = 0;
+            cameraUploadAuthHintShown = false;
             setCamHint('');
             updateCamControlButtons();
             updateVideoVisibility();
@@ -2648,14 +2693,21 @@
             if (document.visibilityState === 'visible') {
                 fetchHostData(true);
                 if (isLocalCameraActive) {
-                    scheduleCameraFrameUpload();
+                    if (cameraUploadTimer) {
+                        clearTimeout(cameraUploadTimer);
+                        cameraUploadTimer = null;
+                    }
+                    if (!cameraUploadInFlight) {
+                        uploadLocalCameraFrameOnce();
+                    } else {
+                        scheduleCameraFrameUpload();
+                    }
                 }
                 startMonitorFallback();
             } else {
                 stopMonitorFramePolling();
-                if (cameraUploadTimer) {
-                    clearTimeout(cameraUploadTimer);
-                    cameraUploadTimer = null;
+                if (isLocalCameraActive && !cameraUploadInFlight) {
+                    scheduleCameraFrameUpload();
                 }
             }
         });

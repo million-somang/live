@@ -6,6 +6,7 @@
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -876,6 +877,462 @@ def test_gnb_subpage_active_indigo_and_drawer_link_close_playwright(isolated_env
             ctx_mobile.close()
 
             browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# =====================================================================
+# M3. 테넌트 카메라 URL 해석, 캐시 버스터, MJPEG 스트림 격리 & E2E 연동
+# =====================================================================
+
+def test_unified_studio_cache_busters_present(isolated_env):
+    """/live-studio 및 /guest1/obs/live-studio HTML이 ?v=20261223b 캐시 버스터를 포함하는지 검증."""
+    admin_client = live_commerce_server.app.test_client()
+    _set_studio_session(admin_client, isolated_env["admin_user"])
+    r_root = admin_client.get("/live-studio")
+    assert r_root.status_code == 200
+    root_html = r_root.get_data(as_text=True)
+    assert "/static/js/local_agent_bridge.js?v=20261223b" in root_html
+    assert "/static/js/studio_assist.js?v=20261223b" in root_html
+
+    tenant_user = _create_approved_tenant("guest1", "guest1_owner", isolated_env["tmp_dir"])
+    t_client = live_commerce_server.app.test_client()
+    _set_studio_session(t_client, tenant_user)
+    r_tenant = t_client.get("/guest1/obs/live-studio")
+    assert r_tenant.status_code == 200
+    tenant_html = r_tenant.get_data(as_text=True)
+    assert "/static/js/local_agent_bridge.js?v=20261223b" in tenant_html
+    assert "/static/js/studio_assist.js?v=20261223b" in tenant_html
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js runtime required for local_agent_bridge.js VM check")
+def test_local_agent_bridge_resolve_studio_camera_url_via_node():
+    """local_agent_bridge.js window.resolveStudioCameraUrl()의 테넌트 프리픽스 및 로컬 에이전트 라우팅 계약 검증."""
+    common_js_path = os.path.join(ROOT_DIR, "static", "js", "studio_common.js")
+    bridge_js_path = os.path.join(ROOT_DIR, "static", "js", "local_agent_bridge.js")
+
+    js_probe = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+function loadBridge({ hostname, pathname, obsBase }) {
+    const sandbox = {
+        console, URL, Date, Math, Number, String, Boolean, Array, Object, Set, Map,
+        setTimeout: () => 0,
+        clearTimeout: () => {},
+        setInterval: () => 0,
+        clearInterval: () => {},
+        fetch: async () => ({ ok: false, status: 503, json: async () => ({}) }),
+        navigator: {},
+        document: {
+            querySelector: (sel) => (
+                sel === 'meta[name="obs-base-url"]' && obsBase
+                    ? { getAttribute: () => obsBase }
+                    : null
+            ),
+            querySelectorAll: () => [],
+            getElementById: () => null,
+            addEventListener: () => {},
+            visibilityState: 'visible',
+        },
+        location: {
+            hostname,
+            pathname,
+            origin: `http://${hostname}:5000`,
+            protocol: 'http:',
+        },
+        __OBS_BASE_URL__: obsBase,
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(fs.readFileSync(process.env.COMMON_JS_PATH, 'utf8'), sandbox);
+    vm.runInNewContext(fs.readFileSync(process.env.BRIDGE_JS_PATH, 'utf8'), sandbox);
+    return sandbox;
+}
+
+// 1) 로컬호스트 + 테넌트(/guest1/obs/live-studio): !isRemoteCloudHost -> withObsBase(relPath)
+const localTenant = loadBridge({
+    hostname: '127.0.0.1',
+    pathname: '/guest1/obs/live-studio',
+    obsBase: '/guest1/obs',
+});
+assert.equal(localTenant.__ZERO_TRAFFIC_AGENT_BRIDGE__.isRemoteCloudHost, false);
+assert.equal(
+    localTenant.resolveStudioCameraUrl('/api/camera/latest-frame?cam=1&t=123', 1),
+    '/guest1/obs/api/camera/latest-frame?cam=1&t=123'
+);
+assert.equal(
+    localTenant.resolveStudioCameraUrl('/api/camera/stream?t=123', 1),
+    '/guest1/obs/api/camera/stream?t=123'
+);
+assert.equal(
+    localTenant.resolveStudioCameraUrl('/guest1/obs/api/camera/latest-frame?cam=1', 1),
+    '/guest1/obs/api/camera/latest-frame?cam=1'
+);
+assert.equal(localTenant.resolveStudioCameraUrl('', 1), '');
+assert.equal(localTenant.resolveStudioCameraUrl('https://cdn.example.com/a.jpg', 1), 'https://cdn.example.com/a.jpg');
+assert.equal(localTenant.resolveStudioCameraUrl('data:image/jpeg;base64,AAA', 1), 'data:image/jpeg;base64,AAA');
+
+// 2) 원격 클라우드 + 미연결(connected=false) -> withObsBase(relPath)
+const remoteDisconnected = loadBridge({
+    hostname: 'live.example.com',
+    pathname: '/guest1/obs/live-studio',
+    obsBase: '/guest1/obs',
+});
+assert.equal(remoteDisconnected.__ZERO_TRAFFIC_AGENT_BRIDGE__.isRemoteCloudHost, true);
+assert.equal(remoteDisconnected.__ZERO_TRAFFIC_AGENT_BRIDGE__.connected, false);
+assert.equal(
+    remoteDisconnected.resolveStudioCameraUrl('/api/camera/latest-frame?cam=1&t=456', 1),
+    '/guest1/obs/api/camera/latest-frame?cam=1&t=456'
+);
+assert.equal(
+    remoteDisconnected.resolveStudioCameraUrl('/api/camera/stream?t=456', 1),
+    '/guest1/obs/api/camera/stream?t=456'
+);
+
+// 3) 원격 클라우드 + 연결됨(connected=true) + local 슬롯 -> 127.0.0.1:5000 로컬 에이전트 URL 보존
+remoteDisconnected.__ZERO_TRAFFIC_AGENT_BRIDGE__.connected = true;
+remoteDisconnected.__ZERO_TRAFFIC_AGENT_BRIDGE__.camSourceServer[1] = 'local';
+remoteDisconnected.__ZERO_TRAFFIC_AGENT_BRIDGE__.camSourceServer[2] = 'cloud';
+assert.equal(
+    remoteDisconnected.resolveStudioCameraUrl('/api/camera/latest-frame?cam=1&t=789', 1),
+    'http://127.0.0.1:5000/api/camera/latest-frame?cam=1&t=789&agent_bridge=1'
+);
+assert.equal(
+    remoteDisconnected.resolveStudioCameraUrl('/api/camera/latest-frame?cam=2&t=789', 2),
+    '/guest1/obs/api/camera/latest-frame?cam=2&t=789'
+);
+
+// 4) 루트(/live-studio, obsBase='') -> relPath 그대로 반환
+const localRoot = loadBridge({
+    hostname: '127.0.0.1',
+    pathname: '/live-studio',
+    obsBase: '',
+});
+assert.equal(
+    localRoot.resolveStudioCameraUrl('/api/camera/latest-frame?cam=1&t=1', 1),
+    '/api/camera/latest-frame?cam=1&t=1'
+);
+console.log('BRIDGE_RESOLVE_OK');
+"""
+    env = dict(os.environ, COMMON_JS_PATH=common_js_path, BRIDGE_JS_PATH=bridge_js_path)
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", js_probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"Node bridge probe failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "BRIDGE_RESOLVE_OK" in proc.stdout
+
+
+def _read_first_mjpeg_frame(client, url: str) -> bytes:
+    resp = client.get(url, buffered=False)
+    assert resp.status_code == 200, f"{url} returned {resp.status_code}"
+    buf = bytearray()
+    try:
+        for chunk in resp.response:
+            if chunk:
+                buf.extend(chunk)
+            header_end = buf.find(b"\r\n\r\n")
+            if header_end != -1:
+                eoi = buf.find(b"\xff\xd9", header_end + 4)
+                if eoi != -1:
+                    return bytes(buf[header_end + 4 : eoi + 2])
+            if len(buf) > 2 * 1024 * 1024:
+                break
+    finally:
+        resp.close()
+    raise AssertionError(f"MJPEG 첫 프레임을 읽지 못했습니다: url={url}, bytes={len(buf)}")
+
+
+def test_tenant_camera_stream_mjpeg_isolation(isolated_env):
+    """/<slug>/obs/api/camera/stream 제너레이터 내부 테넌트 컨텍스트 보존 및 루트/타 테넌트 간 프레임 격리 검증."""
+    guest1 = _create_approved_tenant("guest1", "guest1_owner", isolated_env["tmp_dir"])
+    other = _create_approved_tenant("other", "other_owner", isolated_env["tmp_dir"])
+
+    c_admin = live_commerce_server.app.test_client()
+    c_guest1 = live_commerce_server.app.test_client()
+    c_other = live_commerce_server.app.test_client()
+    _set_studio_session(c_admin, isolated_env["admin_user"])
+    _set_studio_session(c_guest1, guest1)
+    _set_studio_session(c_other, other)
+
+    root_jpeg = b"\xff\xd8\xff\xe0ROOT_ONLY_MJPEG_FRAME\xff\xd9"
+    guest1_jpeg = b"\xff\xd8\xff\xe0GUEST1_ONLY_MJPEG_FRAME\xff\xd9"
+    other_jpeg = b"\xff\xd8\xff\xe0OTHER_ONLY_MJPEG_FRAME\xff\xd9"
+
+    # 1) root 및 guest1 프레임 업로드 (other는 아직 미업로드)
+    assert c_admin.post("/api/camera/frame?cam=1&seq=1", data=root_jpeg, content_type="image/jpeg").status_code == 200
+    assert c_guest1.post("/guest1/obs/api/camera/frame?cam=1&seq=1", data=guest1_jpeg, content_type="image/jpeg").status_code == 200
+
+    # 2) guest1 스트림(cam=1 및 메인 스트림)은 정확히 guest1_jpeg 수신
+    assert _read_first_mjpeg_frame(c_guest1, "/guest1/obs/api/camera/stream?cam=1") == guest1_jpeg
+    assert _read_first_mjpeg_frame(c_guest1, "/guest1/obs/api/camera/stream") == guest1_jpeg
+
+    # 3) root 스트림은 root_jpeg 유지 (guest1 오염 없음)
+    assert _read_first_mjpeg_frame(c_admin, "/api/camera/stream?cam=1") == root_jpeg
+    assert _read_first_mjpeg_frame(c_admin, "/api/camera/stream") == root_jpeg
+
+    # 4) other 스트림은 guest1 및 root 프레임을 절대 수신하지 않아야 함 (대기 프레임 반환)
+    other_initial = _read_first_mjpeg_frame(c_other, "/other/obs/api/camera/stream")
+    assert other_initial != guest1_jpeg
+    assert other_initial != root_jpeg
+    assert other_initial.startswith(b"\xff\xd8\xff")
+
+    # 5) other 업로드 후 상호 격리 및 교차 테넌트 403 확인
+    assert c_other.post("/other/obs/api/camera/frame?cam=1&seq=1", data=other_jpeg, content_type="image/jpeg").status_code == 200
+    assert _read_first_mjpeg_frame(c_other, "/other/obs/api/camera/stream?cam=1") == other_jpeg
+    assert _read_first_mjpeg_frame(c_guest1, "/guest1/obs/api/camera/stream?cam=1") == guest1_jpeg
+    assert c_other.post("/guest1/obs/api/camera/frame?cam=1&seq=1", data=other_jpeg, content_type="image/jpeg").status_code == 403
+    cross_stream_resp = c_other.get(
+        "/guest1/obs/api/camera/stream?cam=1",
+        environ_base={"REMOTE_ADDR": "203.0.113.10"},
+        buffered=False,
+    )
+    try:
+        assert cross_stream_resp.status_code == 403
+    finally:
+        cross_stream_resp.close()
+
+
+def test_tenant_upload_first_does_not_leak_to_root_or_other_tenant(isolated_env):
+    """[M3 회귀] root/other 프레임이 없는 상태에서 guest1이 먼저 업로드해도 root 및 other의
+    /api/camera/stream, /api/camera/latest-frame 으로 누출되지 않으며, root 업로드 후에도 other로 누출되지 않음을 검증."""
+    with live_commerce_server.latest_camera_cond:
+        live_commerce_server.latest_camera_frame = None
+        live_commerce_server.latest_camera_timestamp = 0.0
+        live_commerce_server.latest_camera_source = ""
+        for slot in (1, 2):
+            live_commerce_server.camera_channels[slot]["frame"] = None
+            live_commerce_server.camera_channels[slot]["timestamp"] = 0.0
+            live_commerce_server.camera_channels[slot]["seq"] = 0
+
+    guest1 = _create_approved_tenant("guest1", "guest1_first", isolated_env["tmp_dir"])
+    other = _create_approved_tenant("other", "other_first", isolated_env["tmp_dir"])
+
+    c_admin = live_commerce_server.app.test_client()
+    c_guest1 = live_commerce_server.app.test_client()
+    c_other = live_commerce_server.app.test_client()
+    _set_studio_session(c_admin, isolated_env["admin_user"])
+    _set_studio_session(c_guest1, guest1)
+    _set_studio_session(c_other, other)
+
+    guest1_jpeg = b"\xff\xd8\xff\xe0GUEST1_UPLOAD_FIRST\xff\xd9"
+    root_jpeg = b"\xff\xd8\xff\xe0ROOT_UPLOAD_SECOND\xff\xd9"
+
+    # 1) root와 other가 비어있는 상태에서 guest1이 먼저 업로드
+    up_g1 = c_guest1.post(
+        "/guest1/obs/api/camera/frame?cam=1&seq=1&src=mobile_host",
+        data=guest1_jpeg,
+        content_type="image/jpeg",
+    )
+    assert up_g1.status_code == 200
+
+    # 2) guest1은 ?cam= 유무와 무관하게 본인 프레임 수신
+    assert _read_first_mjpeg_frame(c_guest1, "/guest1/obs/api/camera/stream") == guest1_jpeg
+    assert _read_first_mjpeg_frame(c_guest1, "/guest1/obs/api/camera/stream?cam=1") == guest1_jpeg
+    r_g1_latest = c_guest1.get("/guest1/obs/api/camera/latest-frame")
+    assert r_g1_latest.status_code == 200 and r_g1_latest.data == guest1_jpeg
+    r_g1_latest_c1 = c_guest1.get("/guest1/obs/api/camera/latest-frame?cam=1")
+    assert r_g1_latest_c1.status_code == 200 and r_g1_latest_c1.data == guest1_jpeg
+
+    # 3) root와 other(미업로드 상태)는 ?cam= 없이 조회해도 guest1 프레임을 받지 않고 대기 프레임 반환
+    root_stream_0 = _read_first_mjpeg_frame(c_admin, "/api/camera/stream")
+    assert root_stream_0 != guest1_jpeg and root_stream_0.startswith(b"\xff\xd8\xff")
+    r_root_latest_0 = c_admin.get("/api/camera/latest-frame")
+    assert r_root_latest_0.status_code == 200
+    assert r_root_latest_0.data != guest1_jpeg and r_root_latest_0.data.startswith(b"\xff\xd8\xff")
+
+    other_stream_0 = _read_first_mjpeg_frame(c_other, "/other/obs/api/camera/stream")
+    assert other_stream_0 != guest1_jpeg and other_stream_0.startswith(b"\xff\xd8\xff")
+    r_other_latest_0 = c_other.get("/other/obs/api/camera/latest-frame")
+    assert r_other_latest_0.status_code == 200
+    assert r_other_latest_0.data != guest1_jpeg and r_other_latest_0.data.startswith(b"\xff\xd8\xff")
+
+    # 4) 이후 root가 프레임 업로드 -> root만 수신, other는 root/guest1 모두 미수신, guest1은 기존 프레임 유지
+    up_root = c_admin.post(
+        "/api/camera/frame?cam=1&seq=1&src=mobile_host",
+        data=root_jpeg,
+        content_type="image/jpeg",
+    )
+    assert up_root.status_code == 200
+
+    assert _read_first_mjpeg_frame(c_admin, "/api/camera/stream") == root_jpeg
+    assert _read_first_mjpeg_frame(c_admin, "/api/camera/stream?cam=1") == root_jpeg
+    assert c_admin.get("/api/camera/latest-frame").data == root_jpeg
+    assert c_admin.get("/api/camera/latest-frame?cam=1").data == root_jpeg
+
+    other_stream_1 = _read_first_mjpeg_frame(c_other, "/other/obs/api/camera/stream")
+    assert other_stream_1 not in (root_jpeg, guest1_jpeg) and other_stream_1.startswith(b"\xff\xd8\xff")
+    r_other_latest_1 = c_other.get("/other/obs/api/camera/latest-frame")
+    assert r_other_latest_1.status_code == 200
+    assert r_other_latest_1.data not in (root_jpeg, guest1_jpeg) and r_other_latest_1.data.startswith(b"\xff\xd8\xff")
+
+    assert _read_first_mjpeg_frame(c_guest1, "/guest1/obs/api/camera/stream") == guest1_jpeg
+    assert c_guest1.get("/guest1/obs/api/camera/latest-frame").data == guest1_jpeg
+
+
+def test_tenant_mobile_host_to_live_studio_e2e_playwright(isolated_env, monkeypatch):
+    """[M3 E2E] /guest1/obs/host/mobile 카메라 켜기 -> hidden 상태에서도 /guest1/obs/api/camera/frame 송출 지속
+    -> /guest1/obs/live-studio #cam1MultiviewImg/#monitorStreamImg가 /guest1/obs/api/camera/latest-frame으로
+    실제 프레임을 수신·표시하고 StudioAssist.getClientMediaSignals().client_cam === '1'임을 검증."""
+    import threading
+    from playwright.sync_api import sync_playwright
+    from werkzeug.serving import make_server
+
+    monkeypatch.setattr(database, "sync_to_shopping_mall", lambda *a, **kw: True)
+    tenant_user = _create_approved_tenant("guest1", "guest1_owner", isolated_env["tmp_dir"])
+
+    server = make_server("127.0.0.1", 0, live_commerce_server.app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+
+    page_errors = []
+    console_errors = []
+    bad_responses = []
+    cam_post_urls = []
+    latest_frame_urls = []
+
+    def _attach(page):
+        def _on_console(msg):
+            if msg.type == "error":
+                txt = msg.text or ""
+                if "127.0.0.1:5000" in txt or "ERR_CONNECTION_REFUSED" in txt:
+                    return
+                console_errors.append(txt)
+
+        def _on_resp(resp):
+            url = resp.url or ""
+            if not url.startswith(base_url):
+                return
+            if ":5000/" in url:
+                return
+            if "/guest1/obs/api/camera/frame" in url and resp.request.method == "POST" and resp.status == 200:
+                cam_post_urls.append(url)
+            if "/guest1/obs/api/camera/latest-frame" in url and resp.status == 200:
+                latest_frame_urls.append(url)
+            if resp.status >= 500 or (resp.status >= 400 and resp.status not in (404,)):
+                bad_responses.append(f"{resp.status} {url}")
+            elif resp.status == 404 and "/favicon.ico" not in url and "/uploads/" not in url:
+                bad_responses.append(f"{resp.status} {url}")
+
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.on("console", _on_console)
+        page.on("response", _on_resp)
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 800})
+            try:
+                mobile_page = context.new_page()
+                _attach(mobile_page)
+
+                security_core.rate_limiter._hits.clear()
+                mobile_page.goto(f"{base_url}/auth/login", wait_until="domcontentloaded")
+                mobile_page.fill('input[name="login_id"], #login_id', tenant_user["username"])
+                mobile_page.fill('input[name="password"], #password', "SellerPassword123!")
+                with mobile_page.expect_navigation(wait_until="domcontentloaded"):
+                    mobile_page.click('button[type="submit"]')
+
+                mobile_page.goto(f"{base_url}/guest1/obs/host/mobile", wait_until="domcontentloaded")
+                mobile_page.wait_for_selector("#btnMobileHostCamToggle")
+
+                # 가짜 9:16 카메라 스트림 + visibilityState 제어 주입
+                mobile_page.evaluate(
+                    """() => {
+                        window.__mockVisState = 'visible';
+                        Object.defineProperty(document, 'visibilityState', {
+                            configurable: true,
+                            get: () => window.__mockVisState,
+                        });
+                        const c = document.createElement('canvas');
+                        c.width = 180;
+                        c.height = 320;
+                        const ctx = c.getContext('2d');
+                        let n = 0;
+                        const draw = () => {
+                            n += 1;
+                            ctx.fillStyle = '#0f172a';
+                            ctx.fillRect(0, 0, 180, 320);
+                            ctx.fillStyle = n % 2 === 0 ? '#4f46e5' : '#06b6d4';
+                            ctx.fillRect(20, 40, 140, 240);
+                        };
+                        draw();
+                        window.__fakeCamTimer = setInterval(draw, 80);
+                        const stream = c.captureStream(15);
+                        if (!navigator.mediaDevices) {
+                            Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {} });
+                        }
+                        Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+                            configurable: true,
+                            value: async () => stream,
+                        });
+                    }"""
+                )
+
+                with mobile_page.expect_response(
+                    lambda r: "/guest1/obs/api/camera/frame" in r.url and r.request.method == "POST" and r.status == 200,
+                    timeout=6000,
+                ):
+                    mobile_page.click("#btnMobileHostCamToggle")
+
+                # 모바일 호스트 탭이 hidden 상태로 전환되어도 업로드가 계속되는지 확인
+                mobile_page.evaluate(
+                    """() => {
+                        window.__mockVisState = 'hidden';
+                        document.dispatchEvent(new Event('visibilitychange'));
+                    }"""
+                )
+                count_before_hidden = len(cam_post_urls)
+                mobile_page.wait_for_timeout(700)
+                assert len(cam_post_urls) > count_before_hidden, (
+                    f"hidden 전환 후 /guest1/obs/api/camera/frame 업로드가 멈춤: before={count_before_hidden}, after={len(cam_post_urls)}"
+                )
+
+                # 두 번째 탭에서 /guest1/obs/live-studio 열기
+                studio_page = context.new_page()
+                _attach(studio_page)
+                studio_page.goto(f"{base_url}/guest1/obs/live-studio", wait_until="domcontentloaded")
+                studio_page.wait_for_selector("#unifiedWorkspace")
+
+                resolved = studio_page.evaluate(
+                    "() => window.resolveStudioCameraUrl('/api/camera/latest-frame?cam=1&t=1', 1)"
+                )
+                assert resolved == "/guest1/obs/api/camera/latest-frame?cam=1&t=1"
+
+                studio_page.wait_for_function(
+                    """() => {
+                        const mv1 = document.getElementById('cam1MultiviewImg');
+                        const mon = document.getElementById('monitorStreamImg');
+                        const mv1Src = mv1 ? (mv1.getAttribute('src') || mv1.src || '') : '';
+                        const monSrc = mon ? (mon.getAttribute('src') || mon.src || '') : '';
+                        const sig = window.StudioAssist && typeof window.StudioAssist.getClientMediaSignals === 'function'
+                            ? window.StudioAssist.getClientMediaSignals()
+                            : null;
+                        return mv1 && mv1.complete && mv1.naturalWidth > 0 && mv1Src.includes('/guest1/obs/api/camera/latest-frame')
+                            && mon && mon.complete && mon.naturalWidth > 0 && monSrc.includes('/guest1/obs/api/camera/latest-frame')
+                            && sig && sig.client_cam === '1';
+                    }""",
+                    timeout=10000,
+                )
+
+                assert len(latest_frame_urls) >= 1
+                assert page_errors == [], f"pageerror: {page_errors}"
+                assert console_errors == [], f"console.error: {console_errors}"
+                assert bad_responses == [], f"bad HTTP responses: {bad_responses}"
+
+                mobile_page.evaluate("() => { if (window.__fakeCamTimer) clearInterval(window.__fakeCamTimer); }")
+            finally:
+                # 열린 MJPEG/폴링 커넥션이 server.shutdown()을 블로킹하지 않도록 context/browser 먼저 종료
+                context.close()
+                browser.close()
     finally:
         server.shutdown()
         server.server_close()

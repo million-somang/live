@@ -49,6 +49,22 @@
         return stream.getVideoTracks().some((t) => t && t.readyState === 'live');
     }
 
+    function hasLiveCameraImageElement(imgEl, tel) {
+        if (!imgEl || (imgEl.style && imgEl.style.display === 'none')) return false;
+        const rawSrc = (typeof imgEl.getAttribute === 'function' ? imgEl.getAttribute('src') : null) || imgEl.src || '';
+        const src = String(rawSrc).trim();
+        if (!src) return false;
+        if (imgEl.dataset && (imgEl.dataset.standby === '1' || imgEl.dataset.placeholder === '1')) return false;
+        if (imgEl.classList && typeof imgEl.classList.contains === 'function'
+            && (imgEl.classList.contains('is-standby') || imgEl.classList.contains('is-placeholder'))) {
+            return false;
+        }
+        if (/(?:standby|placeholder|waiting[_-]?frame)/i.test(src)) return false;
+        if (!imgEl.complete || !(Number(imgEl.naturalWidth) > 0) || !(Number(imgEl.naturalHeight) > 0)) return false;
+        if (tel !== null && typeof tel === 'object' && !tel.isCameraConnected) return false;
+        return true;
+    }
+
     // ------------------------------------------------------------------
     // 1. R1: 방송 전 5단계 준비 마법사 & 실시간 신호 감지
     // ------------------------------------------------------------------
@@ -75,6 +91,8 @@
         const monVid = document.getElementById('monitorVideo');
         const mv1Vid = document.getElementById('cam1MultiviewVideo');
         const mv2Vid = document.getElementById('cam2MultiviewVideo');
+        const monImg = document.getElementById('monitorStreamImg');
+        const mv1Img = document.getElementById('cam1MultiviewImg');
         const vdoIframe = document.getElementById('monitorVdoIframe');
 
         let tel = null;
@@ -86,6 +104,8 @@
             hasLiveVideoElement(monVid)
             || hasLiveVideoElement(mv1Vid)
             || hasLiveVideoElement(mv2Vid)
+            || hasLiveCameraImageElement(monImg, tel)
+            || hasLiveCameraImageElement(mv1Img, tel)
             || (vdoIframe && (!vdoIframe.style || vdoIframe.style.display !== 'none') && Boolean(vdoIframe.getAttribute('src')))
             || Boolean(tel && tel.isCameraConnected)
         );
@@ -162,6 +182,8 @@
         const monVid = document.getElementById('monitorVideo');
         const mv1Vid = document.getElementById('cam1MultiviewVideo');
         const mv2Vid = document.getElementById('cam2MultiviewVideo');
+        const monImg = document.getElementById('monitorStreamImg');
+        const mv1Img = document.getElementById('cam1MultiviewImg');
         const vdoIframe = document.getElementById('monitorVdoIframe');
         const tel = typeof global.getStudioTelemetryState === 'function' ? global.getStudioTelemetryState() : null;
 
@@ -174,7 +196,7 @@
         if (vdoIframe && (!vdoIframe.style || vdoIframe.style.display !== 'none') && Boolean(vdoIframe.getAttribute('src'))) {
             return 'VDO.Ninja 무선 카메라 연결됨';
         }
-        if (tel && tel.isCameraConnected) {
+        if ((tel && tel.isCameraConnected) || hasLiveCameraImageElement(monImg, tel) || hasLiveCameraImageElement(mv1Img, tel)) {
             return '스마트폰 QR 무선 카메라 연결됨';
         }
         return '감지된 카메라 없음';
@@ -1085,6 +1107,7 @@
         isWizardSessionCompleted: () => wizardSessionCompleted,
         getWizardState,
         getLatestPreflight: () => latestPreflightResult,
+        getClientMediaSignals,
         applyScenePreset,
         loadScenePresets
     };
