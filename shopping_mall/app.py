@@ -514,9 +514,28 @@ def _mall_security_gateway():
                     mimetype="text/plain; charset=utf-8",
                 )
 
+    # 분양주 스튜디오 세션 SSO 연동 검증 (테넌트 게이트웨이가 서버 내부 WSGI environ으로 전달한 값만 신뢰)
+    verified_studio_owner = request.environ.get("live.verified_studio_owner") if req_slug else None
+    is_verified_studio_owner = (
+        isinstance(verified_studio_owner, dict)
+        and str(verified_studio_owner.get("tenant_slug") or "").strip().lower() == req_slug
+    )
+    if session.get("mall_studio_linked") is True and not is_verified_studio_owner:
+        for k in ("mall_user_id", "mall_role", "mall_studio_linked", "mall_tenant_slug", "_csrf_token"):
+            session.pop(k, None)
+
     # 어드민 페이지 및 어드민 API 보호 (/admin, /api/admin/*)
     if path == "/admin" or path.startswith("/api/admin/"):
         u = get_current_mall_user()
+        if (not u or u.get("role") != "ADMIN") and is_verified_studio_owner:
+            admin_user = mall_database.get_primary_mall_admin_user()
+            if admin_user:
+                session["mall_user_id"] = admin_user["id"]
+                session["mall_role"] = "ADMIN"
+                session["mall_studio_linked"] = True
+                _bind_mall_session_scope()
+                mall_security.get_csrf_token(session)
+                u = admin_user
         if not u:
             if path.startswith("/api/"):
                 return jsonify({"status": "error", "code": "AUTH_REQUIRED", "message": "쇼핑몰 관리자 로그인이 필요합니다."}), 401

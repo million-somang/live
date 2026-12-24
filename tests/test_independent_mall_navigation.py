@@ -225,3 +225,83 @@ def test_tenant_owner_auto_admin_login_and_product_isolation(isolated_env):
 
     hq_prods = mall_database.get_all_mall_products()
     assert all(p.get("name") != prod_name for p in hq_prods), "Tenant product leaked into HQ DB"
+
+
+def test_studio_session_auto_enters_tenant_mall_admin_with_isolation_and_logout(isolated_env):
+    """스튜디오 로그인된 분양주(및 플랫폼 ADMIN)는 별도 로그인 없이 /<slug>/mall/admin 자동 진입,
+    타 테넌트·비로그인·로그아웃 후에는 즉시 차단되는지 검증합니다."""
+    client = live_commerce_server.app.test_client()
+    slug_a = "sso-shop-a"
+    slug_b = "sso-shop-b"
+
+    _provision_owner(slug_a, "sso_owner_a", "sso_owner_a@example.com", "OwnerAPass123!", isolated_env)
+    _provision_owner(slug_b, "sso_owner_b", "sso_owner_b@example.com", "OwnerBPass123!", isolated_env)
+
+    # 1. 비로그인 상태에서는 /<slug>/mall/admin -> 302 로그인 리다이렉트
+    unauth = client.get(f"/{slug_a}/mall/admin", follow_redirects=False)
+    assert unauth.status_code == 302
+    assert f"/{slug_a}/mall/auth/login" in (unauth.headers.get("Location") or "")
+
+    # 2. 분양주 A 스튜디오 로그인 (/auth/login) -> 별도 몰 로그인 없이 /{slug_a}/mall/admin 즉시 200 진입
+    login_page = client.get("/auth/login")
+    studio_csrf = _extract_csrf_token(login_page.get_data(as_text=True))
+    studio_login = client.post(
+        "/auth/login",
+        json={"login_id": "sso_owner_a", "password": "OwnerAPass123!", "csrf_token": studio_csrf},
+        headers={"X-CSRF-Token": studio_csrf},
+    )
+    assert studio_login.status_code == 200, studio_login.get_data(as_text=True)
+
+    admin_a = client.get(f"/{slug_a}/mall/admin", follow_redirects=False)
+    assert admin_a.status_code == 200, admin_a.get_data(as_text=True)
+    admin_a_html = admin_a.get_data(as_text=True)
+    assert "스토어 설정" in admin_a_html
+
+    # 3. 자동 발급된 테넌트 몰 관리자 세션 + CSRF로 상품 등록 성공
+    mall_csrf = _extract_csrf_token(admin_a_html)
+    assert mall_csrf
+    add_resp = client.post(
+        f"/{slug_a}/mall/api/admin/products/add",
+        json={
+            "name": "SSO 자동 진입 등록 상품",
+            "category": "FASHION",
+            "consumer_price": 30000,
+            "price": 25000,
+            "live_price": 22000,
+            "options": [{"color": "화이트", "size": "FREE", "stock": 10}],
+        },
+        headers={"X-CSRF-Token": mall_csrf},
+    )
+    assert add_resp.status_code == 200, add_resp.get_data(as_text=True)
+
+    # 4. 분양주 A 세션으로 타 테넌트 B(/{slug_b}/mall/admin) 접근 시 차단 (302)
+    cross_b = client.get(f"/{slug_b}/mall/admin", follow_redirects=False)
+    assert cross_b.status_code == 302
+    assert f"/{slug_b}/mall/auth/login" in (cross_b.headers.get("Location") or "")
+
+    # 5. 스튜디오 로그아웃 후에는 /{slug_a}/mall/admin 세션도 즉시 해제 (302)
+    client.get("/auth/logout", follow_redirects=False)
+    after_logout = client.get(f"/{slug_a}/mall/admin", follow_redirects=False)
+    assert after_logout.status_code == 302
+    assert f"/{slug_a}/mall/auth/login" in (after_logout.headers.get("Location") or "")
+
+    # 6. 플랫폼 ADMIN 스튜디오 로그인 시 분양주 A 몰 관리자 자동 진입 허용 (200)
+    admin_reg = database.create_studio_user_by_admin(
+        username="sso_platform_admin",
+        email="sso_platform_admin@example.com",
+        password="PlatformAdminPass123!",
+        display_name="플랫폼관리자",
+        role="ADMIN",
+        status="APPROVED",
+    )
+    assert admin_reg.get("ok"), admin_reg
+    login_page2 = client.get("/auth/login")
+    studio_csrf2 = _extract_csrf_token(login_page2.get_data(as_text=True))
+    admin_login = client.post(
+        "/auth/login",
+        json={"login_id": "sso_platform_admin", "password": "PlatformAdminPass123!", "csrf_token": studio_csrf2},
+        headers={"X-CSRF-Token": studio_csrf2},
+    )
+    assert admin_login.status_code == 200
+    admin_via_platform = client.get(f"/{slug_a}/mall/admin", follow_redirects=False)
+    assert admin_via_platform.status_code == 200

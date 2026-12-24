@@ -17522,6 +17522,40 @@ class TenantGatewayMiddleware:
             self._mall_wsgi_app = mall_mod.app.wsgi_app
             return self._mall_wsgi_app
 
+    def _resolve_verified_studio_owner(self, environ, slug):
+        """서버 내부 WSGI 레벨에서 현재 요청의 스튜디오 로그인 세션이 해당 테넌트 소유자(또는 플랫폼 ADMIN)인지 검증합니다."""
+        try:
+            from werkzeug.wrappers import Request as _WerkzeugRequest
+
+            req = _WerkzeugRequest(environ)
+            sess = app.session_interface.open_session(app, req)
+            if not sess:
+                return None
+            raw_uid = sess.get("studio_user_id")
+            if raw_uid is None:
+                return None
+            uid = int(raw_uid)
+            if uid <= 0:
+                return None
+            user = database.get_studio_user_by_id(uid)
+            if not user:
+                return None
+            if str(user.get("status") or "").upper() != "APPROVED":
+                return None
+            role = str(user.get("role") or "").upper()
+            user_slug = tenant_core.normalize_tenant_slug(user.get("tenant_slug") or "")
+            if role != "ADMIN" and user_slug != slug:
+                return None
+            return {
+                "studio_user_id": int(user["id"]),
+                "username": str(user.get("username") or ""),
+                "email": str(user.get("email") or ""),
+                "role": role,
+                "tenant_slug": slug,
+            }
+        except Exception:
+            return None
+
     def __call__(self, environ, start_response):
         path = environ.get("PATH_INFO") or "/"
         parts = [p for p in path.split("/") if p]
@@ -17541,6 +17575,7 @@ class TenantGatewayMiddleware:
                 subpath += "/"
 
             environ = dict(environ)
+            environ.pop("live.verified_studio_owner", None)
             environ["live.tenant_slug"] = slug
             environ["live.tenant_area"] = area
             environ["live.obs_base_url"] = f"/{slug}/obs"
@@ -17552,6 +17587,9 @@ class TenantGatewayMiddleware:
                 return self.obs_wsgi_app(environ, start_response)
 
             # area == "mall"
+            verified_owner = self._resolve_verified_studio_owner(environ, slug)
+            if verified_owner:
+                environ["live.verified_studio_owner"] = verified_owner
             mapped_mall = subpath or "/"
             environ["SCRIPT_NAME"] = f"/{slug}/mall"
             environ["PATH_INFO"] = mapped_mall
