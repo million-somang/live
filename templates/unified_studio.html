@@ -8,7 +8,7 @@
     <link rel="shortcut icon" href="/favicon.ico">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <link rel="stylesheet" href="/static/css/light_theme.css">
     <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261222c">
     <script src="/static/js/studio_common.js"></script>
@@ -461,7 +461,7 @@
                                             <div style="font-size:0.68rem; color:#64748b;">진행자 화면만 좌우 반전되며 시청자 송출 화면에는 영향이 없습니다.</div>
                                         </div>
                                         <label class="switch">
-                                            <input type="checkbox" id="toggleHostMonitorMirror" onchange="onHostMonitorControlChange()">
+                                            <input type="checkbox" role="switch" aria-label="호스트 거울 모드 (좌우 반전)" id="toggleHostMonitorMirror" onchange="onHostMonitorControlChange()">
                                             <span class="slider"></span>
                                         </label>
                                     </div>
@@ -471,7 +471,7 @@
                                             <div style="font-size:0.68rem; color:#64748b;">끄면 진행자 화면에 순수 카메라 영상만 표시됩니다.</div>
                                         </div>
                                         <label class="switch">
-                                            <input type="checkbox" id="toggleHostMonitorOverlay" checked onchange="onHostMonitorControlChange()">
+                                            <input type="checkbox" role="switch" aria-label="호스트 자막·오버레이 표시" id="toggleHostMonitorOverlay" checked onchange="onHostMonitorControlChange()">
                                             <span class="slider"></span>
                                         </label>
                                     </div>
@@ -515,7 +515,7 @@
                                                 <div style="font-size:0.68rem; color:#64748b;">호스트 음성이 감지되면 배경음악을 자동으로 부드럽게 낮춥니다.</div>
                                             </div>
                                             <label class="switch">
-                                                <input type="checkbox" id="chkAutoDucking" checked data-audio-sync-role="ducking-toggle">
+                                                <input type="checkbox" role="switch" aria-label="말할 때 BGM 자동 낮춤 (덕킹)" id="chkAutoDucking" checked data-audio-sync-role="ducking-toggle">
                                                 <span class="slider"></span>
                                             </label>
                                         </div>
@@ -631,7 +631,7 @@
                             <div class="obs-quick-controls">
                                 <span id="productQuickStatusBadge" class="obs-quick-badge is-on">표시 중</span>
                                 <label class="switch" title="방송 화면에 상품 카드 보이기 / 숨기기">
-                                    <input type="checkbox" id="toggleProductQuick" checked onchange="syncProductToggles(this.checked)">
+                                    <input type="checkbox" role="switch" aria-label="방송 화면에 상품 카드 표시" id="toggleProductQuick" checked onchange="syncProductToggles(this.checked)">
                                     <span class="slider"></span>
                                 </label>
                             </div>
@@ -641,7 +641,7 @@
                             <div class="obs-quick-controls">
                                 <span id="tickerQuickStatusBadge" class="obs-quick-badge is-on">송출 중</span>
                                 <label class="switch" title="상단 안내 자막 표시 켜기/끄기">
-                                    <input type="checkbox" id="toggleTickerQuick" checked onchange="syncTickerToggles(this.checked)">
+                                    <input type="checkbox" role="switch" aria-label="상단 안내 자막 표시" id="toggleTickerQuick" checked onchange="syncTickerToggles(this.checked)">
                                     <span class="slider"></span>
                                 </label>
                             </div>
@@ -679,14 +679,14 @@
                         <div id="dualCamMultiviewDock" class="dual-cam-dock">
                             <div class="dual-cam-dock-header">
                                 <span>🎥 카메라</span>
-                                <button type="button" onclick="toggleDualCamPreviewCollapse()" id="btnToggleDualCamCollapse" class="btn-guide-mini" title="카메라 목록 접기/펼치기">◀ 접기</button>
+                                <button type="button" onclick="toggleDualCamPreviewCollapse()" id="btnToggleDualCamCollapse" class="btn-guide-mini" title="카메라 목록 접기/펼치기" aria-expanded="true" aria-controls="dualCamPreviewGrid">◀ 접기</button>
                             </div>
 
                             <div id="dualCamPreviewGrid" class="dual-cam-grid">
                                 <!-- 카메라 1 -->
-                                <div id="multiviewCardCam1" class="multiview-cam-card" onclick="switchMainCamera(1)" style="border-color:#ef4444;" title="클릭하면 카메라 1을 메인 화면으로 전환합니다 (Alt+1)">
+                                <div id="multiviewCardCam1" class="multiview-cam-card" onclick="switchMainCamera(1)" style="border-color:#2563eb;" title="클릭하면 카메라 1을 메인 화면으로 전환합니다 (Alt+1)">
                                     <div style="display:flex; justify-content:space-between; align-items:center; padding:3px 6px; background:#0f172a; flex-shrink:0;">
-                                        <span id="cam1TallyBadge" style="font-size:0.6rem; font-weight:900; padding:1px 5px; border-radius:4px; background:#ef4444; color:#fff;">🔴 송출 중</span>
+                                        <span id="cam1TallyBadge" style="font-size:0.6rem; font-weight:900; padding:1px 5px; border-radius:4px; background:#2563eb; color:#ffffff;">🔵 메인</span>
                                         <span style="font-size:0.64rem; font-weight:800; color:#f8fafc;" id="cam1MultiviewTitle">카메라 1</span>
                                         <span id="cam1ConnStatusText" style="font-size:0.6rem; color:#94a3b8;">대기</span>
                                     </div>
@@ -701,9 +701,9 @@
                                 </div>
 
                                 <!-- 카메라 2 -->
-                                <div id="multiviewCardCam2" class="multiview-cam-card" onclick="switchMainCamera(2)" style="border-color:#10b981;" title="클릭하면 카메라 2를 메인 화면으로 전환합니다 (Alt+2)">
+                                <div id="multiviewCardCam2" class="multiview-cam-card" onclick="switchMainCamera(2)" style="border-color:#475569;" title="클릭하면 카메라 2를 메인 화면으로 전환합니다 (Alt+2)">
                                     <div style="display:flex; justify-content:space-between; align-items:center; padding:3px 6px; background:#0f172a; flex-shrink:0;">
-                                        <span id="cam2TallyBadge" style="font-size:0.6rem; font-weight:900; padding:1px 5px; border-radius:4px; background:rgba(16,185,129,0.25); color:#6ee7b7;">🟢 대기</span>
+                                        <span id="cam2TallyBadge" style="font-size:0.6rem; font-weight:900; padding:1px 5px; border-radius:4px; background:rgba(148,163,184,0.22); color:#cbd5e1;">⚪ 보조</span>
                                         <span style="font-size:0.64rem; font-weight:800; color:#f8fafc;" id="cam2MultiviewTitle">보조 · 카메라 2</span>
                                         <span id="cam2ConnStatusText" style="font-size:0.6rem; color:#94a3b8;">대기</span>
                                     </div>
@@ -1127,7 +1127,7 @@
                                         <div style="display:flex; align-items:center; gap:6px;">
                                             <button type="button" class="btn-guide-mini" onclick="document.getElementById('logoFileInput').click()">📁 로고 선택</button>
                                             <label class="switch">
-                                                <input type="checkbox" id="toggleLogoQuick" onchange="syncLogoToggles(this.checked)">
+                                                <input type="checkbox" role="switch" aria-label="브랜드 로고 화면 표시" id="toggleLogoQuick" onchange="syncLogoToggles(this.checked)">
                                                 <span class="slider"></span>
                                             </label>
                                         </div>
@@ -1245,7 +1245,7 @@
                                             <div style="display:flex; align-items:center; gap:8px;">
                                                 <span id="bgmConsoleStatus" style="font-size:0.72rem; color:#475569;">대기 중</span>
                                                 <label class="switch">
-                                                    <input type="checkbox" id="chkConsoleAutoDucking" checked data-audio-sync-role="ducking-toggle">
+                                                    <input type="checkbox" role="switch" aria-label="말할 때 BGM 자동 낮춤" id="chkConsoleAutoDucking" checked data-audio-sync-role="ducking-toggle">
                                                     <span class="slider"></span>
                                                 </label>
                                             </div>
@@ -1442,7 +1442,7 @@
                                     <div style="display:flex; align-items:center; gap:7px;">
                                         <span id="pinnedVisStatusBadge" class="summary-pill" style="background:#ecfdf5; color:#047857; border:1px solid #6ee7b7;">🟢 화면 표시 중</span>
                                         <label class="switch" title="방송 화면에 상품 카드 보이기 / 숨기기">
-                                            <input type="checkbox" id="togglePinnedQuick" checked onchange="syncPinnedToggles(this.checked)">
+                                            <input type="checkbox" role="switch" aria-label="소개 상품 카드 화면 표시" id="togglePinnedQuick" checked onchange="syncPinnedToggles(this.checked)">
                                             <span class="slider"></span>
                                         </label>
                                     </div>
@@ -1500,7 +1500,7 @@
                                 <div class="card-header">
                                     <span class="card-title">📺 방송 화면 특가 타이머 (시청자용)</span>
                                     <label class="switch" title="특가 타이머 화면 표시 켜기/끄기">
-                                        <input type="checkbox" id="toggleTimerQuick" checked onchange="syncTimerToggles(this.checked)">
+                                        <input type="checkbox" role="switch" aria-label="특가 타이머 화면 표시" id="toggleTimerQuick" checked onchange="syncTimerToggles(this.checked)">
                                         <span class="slider"></span>
                                     </label>
                                 </div>
@@ -1527,7 +1527,7 @@
                                     <div style="display:flex; align-items:center; gap:6px;">
                                         <span id="tickerStatusBadge" class="summary-pill" style="background:#ecfdf5; color:#047857; border:1px solid #6ee7b7;">송출 중</span>
                                         <label class="switch" title="상단 안내 자막 표시 켜기/끄기">
-                                            <input type="checkbox" id="toggleTicker" checked onchange="syncTickerToggles(this.checked)">
+                                            <input type="checkbox" role="switch" aria-label="상단 안내 자막 표시" id="toggleTicker" checked onchange="syncTickerToggles(this.checked)">
                                             <span class="slider"></span>
                                         </label>
                                     </div>
@@ -1597,31 +1597,31 @@
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">📌 소개 상품 카드 표시</span>
-                                    <label class="switch"><input type="checkbox" id="togglePinnedShow" checked onchange="syncPinnedToggles(this.checked)"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="소개 상품 카드 표시" id="togglePinnedShow" checked onchange="syncPinnedToggles(this.checked)"><span class="slider"></span></label>
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">⚡ 특가 카운트다운 타이머 표시</span>
-                                    <label class="switch"><input type="checkbox" id="toggleTimerShow" checked onchange="syncTimerToggles(this.checked)"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="특가 카운트다운 타이머 표시" id="toggleTimerShow" checked onchange="syncTimerToggles(this.checked)"><span class="slider"></span></label>
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">📢 상단 안내 자막 배너 표시</span>
-                                    <label class="switch"><input type="checkbox" id="toggleTickerStyle" checked onchange="syncTickerToggles(this.checked)"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="상단 안내 자막 배너 표시" id="toggleTickerStyle" checked onchange="syncTickerToggles(this.checked)"><span class="slider"></span></label>
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">🛒 실시간 주문 알림 팝업 표시</span>
-                                    <label class="switch"><input type="checkbox" id="toggleToast" checked onchange="syncToastToggles(this.checked)"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="실시간 주문 알림 팝업 표시" id="toggleToast" checked onchange="syncToastToggles(this.checked)"><span class="slider"></span></label>
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">🏷️ 브랜드 로고 표시</span>
-                                    <label class="switch"><input type="checkbox" id="toggleLogoShow" onchange="syncLogoToggles(this.checked)"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="브랜드 로고 표시" id="toggleLogoShow" onchange="syncLogoToggles(this.checked)"><span class="slider"></span></label>
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">🖼️ 외부 이미지 오버레이 표시</span>
-                                    <label class="switch"><input type="checkbox" id="toggleCustomImage" onchange="onCustomImageToggle()"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="외부 이미지 오버레이 표시" id="toggleCustomImage" onchange="onCustomImageToggle()"><span class="slider"></span></label>
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">📊 화면 하단 전송·음량 상태 배지 표시</span>
-                                    <label class="switch"><input type="checkbox" id="toggleTelemetryShow" checked onchange="saveWidgetSettings()"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="화면 하단 전송·음량 상태 배지 표시" id="toggleTelemetryShow" checked onchange="saveWidgetSettings()"><span class="slider"></span></label>
                                 </div>
 
                                 <!-- 브랜드 로고 상세 설정 -->

@@ -8,7 +8,7 @@
     <link rel="shortcut icon" href="/favicon.ico">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <style>
         * {
             box-sizing: border-box;
@@ -151,6 +151,12 @@
                 box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.16);
                 animation: axLivePulse 2s ease-in-out infinite;
                 flex-shrink: 0;
+            }
+
+            .ax-live-dot.is-idle {
+                background: #94a3b8;
+                box-shadow: none;
+                animation: none;
             }
 
             @keyframes axLivePulse {
@@ -1170,12 +1176,26 @@
                 <div class="ax-hero-badges">
                     <span class="ax-eyebrow-badge">LIVE COMMERCE CONTROL CENTER</span>
                     <span class="ax-live-pill">
+                        {% if active_platforms_count >= 3 %}
                         <span class="ax-live-dot" aria-hidden="true"></span>
                         <span>실시간 3사 연동 정상</span>
+                        {% elif active_platforms_count >= 1 %}
+                        <span class="ax-live-dot" aria-hidden="true"></span>
+                        <span>실시간 {{ active_platforms_count }}개사 연동 중</span>
+                        {% else %}
+                        <span class="ax-live-dot is-idle" aria-hidden="true"></span>
+                        <span>플랫폼 연동 대기 중</span>
+                        {% endif %}
                     </span>
                 </div>
                 <h2 class="ax-hero-title">오늘의 라이브 커머스 비즈니스 관제 센터</h2>
+                {% if active_platforms_count >= 3 %}
                 <p class="ax-hero-subtitle">3사(유튜브·인스타·틱톡) 실시간 방송, 주문 자동 접수, 재고 차감 및 AI CS가 정상 연동 중입니다.</p>
+                {% elif active_platforms_count >= 1 %}
+                <p class="ax-hero-subtitle">현재 {{ active_platforms_count }}개 플랫폼이 실시간 연동 중이며, 주문 자동 접수·재고 차감·AI CS가 활성화되어 있습니다.</p>
+                {% else %}
+                <p class="ax-hero-subtitle">현재 활성화된 방송 플랫폼이 없습니다. OBS 스튜디오에서 유튜브·인스타·틱톡 연동을 시작해 주세요.</p>
+                {% endif %}
             </div>
             <div class="hero-actions">
                 <a href="javascript:void(0)" class="quick-live-btn ax-portal-btn-primary" onclick="openControlTowerWindows(event)">

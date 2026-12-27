@@ -8,7 +8,7 @@
     <link rel="shortcut icon" href="/favicon.ico">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Pretendard:wght@600;700;800;900&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <link rel="stylesheet" href="/static/css/light_theme.css">
     <script src="/static/js/local_agent_bridge.js"></script>
     <style>
@@ -1204,6 +1204,7 @@
     <!-- 1. 상단 바: 쇼호스트 프롬프트, 현재 시간, 방송시간, 전체화면 버튼 -->
     <header class="top-status-bar">
         <div class="status-left">
+            <a href="{{ obs_base_url or '/portal' }}" target="_blank" rel="noopener noreferrer" class="btn-ctrl" id="hostPortalReturnLink" title="새 탭에서 비즈니스 관제 포털 열기" style="text-decoration:none; display:inline-flex; align-items:center; gap:4px;">← 포털</a>
             <div class="live-indicator">
                 <span class="live-dot"></span>
                 <span>쇼호스트 프롬프트</span>
@@ -1226,8 +1227,8 @@
         </div>
 
         <div class="status-right">
-            <button type="button" class="btn-ctrl" id="hostActiveCamBadgeBtn" onclick="toggleHostMainCameraSwitch()" style="background:#fef2f2; border:1.5px solid #ef4444; color:#b91c1c; font-weight:900;" title="클릭하면 메인 송출 카메라(CAM 1 ↔ CAM 2)를 즉시 전환합니다">
-                🔴 ON AIR: CAM 1 ⇄
+            <button type="button" class="btn-ctrl" id="hostActiveCamBadgeBtn" onclick="toggleHostMainCameraSwitch()" style="background:#eff6ff; border:1.5px solid #2563eb; color:#1d4ed8; font-weight:900;" title="클릭하면 메인 카메라(CAM 1 ↔ CAM 2)를 즉시 전환합니다">
+                📷 메인: CAM 1 ⇄
             </button>
             <div class="clock-display">현재 시간 <span id="clockText">00:00:00</span></div>
             <div class="broadcast-time-display">방송시간 <span id="broadcastElapsedText">00:00:00</span></div>
@@ -1741,9 +1742,13 @@
             if (cue.id !== lastCueId) {
                 lastCueId = cue.id;
                 playHostBeep(priority);
-                if (navigator.vibrate) {
-                    navigator.vibrate(priority === 'URGENT' ? [300, 100, 300] : [200]);
-                }
+                try {
+                    const canVibrate = typeof navigator.vibrate === 'function'
+                        && (!navigator.userActivation || navigator.userActivation.hasBeenActive);
+                    if (canVibrate) {
+                        navigator.vibrate(priority === 'URGENT' ? [300, 100, 300] : [200]);
+                    }
+                } catch (e) {}
             }
         }
 
@@ -3454,13 +3459,13 @@
             const pipTitle = document.getElementById('hostPipTitleText');
             const layoutLabel = layout === 'single' ? '' : ` (${layout.toUpperCase()})`;
             if (btn) {
-                btn.innerText = `🔴 ON AIR: CAM ${activeCam}${layoutLabel} ⇄`;
-                btn.style.borderColor = activeCam === 1 ? '#ef4444' : '#0284c7';
-                btn.style.color = activeCam === 1 ? '#b91c1c' : '#0369a1';
-                btn.style.background = activeCam === 1 ? '#fef2f2' : '#f0f9ff';
+                btn.innerText = `📷 메인: CAM ${activeCam}${layoutLabel} ⇄`;
+                btn.style.borderColor = activeCam === 1 ? '#2563eb' : '#0284c7';
+                btn.style.color = activeCam === 1 ? '#1d4ed8' : '#0369a1';
+                btn.style.background = activeCam === 1 ? '#eff6ff' : '#f0f9ff';
             }
             if (pipTitle) {
-                pipTitle.innerText = `ON AIR · CAM ${activeCam}`;
+                pipTitle.innerText = `메인 · CAM ${activeCam}`;
             }
         }
 

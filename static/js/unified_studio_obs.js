@@ -825,7 +825,10 @@
         const btn = document.getElementById('btnToggleDualCamCollapse');
         if (dock) dock.classList.toggle('is-collapsed', isDualCamPreviewCollapsed);
         if (grid) grid.style.display = isDualCamPreviewCollapsed ? 'none' : '';
-        if (btn) btn.innerText = isDualCamPreviewCollapsed ? '▶ 펼치기' : '◀ 접기';
+        if (btn) {
+            btn.innerText = isDualCamPreviewCollapsed ? '▶ 펼치기' : '◀ 접기';
+            btn.setAttribute('aria-expanded', String(!isDualCamPreviewCollapsed));
+        }
         requestAnimationFrame(resizeMonitorViewport);
     }
 
@@ -1133,17 +1136,17 @@
         const tally2 = document.getElementById('cam2TallyBadge');
         if (card1 && tally1) {
             const isMain1 = (activeCam === 1 || layout === 'split_v' || layout === 'split_h');
-            card1.style.borderColor = isMain1 ? '#ef4444' : '#10b981';
-            tally1.innerText = activeCam === 1 ? '🔴 송출 중' : '🟢 대기';
-            tally1.style.background = activeCam === 1 ? '#ef4444' : 'rgba(16,185,129,0.25)';
-            tally1.style.color = activeCam === 1 ? '#ffffff' : '#6ee7b7';
+            card1.style.borderColor = isMain1 ? '#2563eb' : '#475569';
+            tally1.innerText = activeCam === 1 ? '🔵 메인' : '⚪ 보조';
+            tally1.style.background = activeCam === 1 ? '#2563eb' : 'rgba(148,163,184,0.22)';
+            tally1.style.color = activeCam === 1 ? '#ffffff' : '#cbd5e1';
         }
         if (card2 && tally2) {
             const isMain2 = (activeCam === 2 || layout === 'split_v' || layout === 'split_h');
-            card2.style.borderColor = isMain2 ? '#ef4444' : '#10b981';
-            tally2.innerText = activeCam === 2 ? '🔴 송출 중' : '🟢 대기';
-            tally2.style.background = activeCam === 2 ? '#ef4444' : 'rgba(16,185,129,0.25)';
-            tally2.style.color = activeCam === 2 ? '#ffffff' : '#6ee7b7';
+            card2.style.borderColor = isMain2 ? '#2563eb' : '#475569';
+            tally2.innerText = activeCam === 2 ? '🔵 메인' : '⚪ 보조';
+            tally2.style.background = activeCam === 2 ? '#2563eb' : 'rgba(148,163,184,0.22)';
+            tally2.style.color = activeCam === 2 ? '#ffffff' : '#cbd5e1';
         }
 
         ['single', 'pip', 'split_v', 'split_h'].forEach((m) => {

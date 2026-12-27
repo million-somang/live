@@ -320,6 +320,25 @@
     };
 
     // 5. 로컬 에이전트 헬스체크 폴링 (127.0.0.1:5000 -> 폴백 5443)
+    let healthPollTimer = null;
+
+    function stopHealthKeepAlivePoll() {
+        if (healthPollTimer !== null) {
+            clearInterval(healthPollTimer);
+            healthPollTimer = null;
+        }
+    }
+
+    function startHealthKeepAlivePoll() {
+        if (healthPollTimer !== null) return;
+        healthPollTimer = setInterval(async () => {
+            const ok = await checkLocalAgentHealth();
+            if (isRemoteCloudHost && !ok) {
+                stopHealthKeepAlivePoll();
+            }
+        }, 3500);
+    }
+
     async function checkLocalAgentHealth() {
         if (!isRemoteCloudHost) {
             try {
@@ -384,6 +403,7 @@
         }
 
         bridgeState.connected = false;
+        stopHealthKeepAlivePoll();
         updateHeaderAgentBadgeUI();
         return false;
     }
@@ -488,7 +508,10 @@
     };
 
     window.checkLocalAgentHealthNow = async function () {
-        await checkLocalAgentHealth();
+        const ok = await checkLocalAgentHealth();
+        if (ok) {
+            startHealthKeepAlivePoll();
+        }
         if (bridgeState.connected && typeof showToast === 'function') {
             showToast('🟢 로컬 PC 에이전트(127.0.0.1:5000)와 직결되었습니다! (서버 영상트래픽 0B)');
         }
@@ -501,14 +524,19 @@
             const ok = await checkLocalAgentHealth();
             if (ok || tries >= 10) {
                 clearInterval(fastPoll);
-                if (ok) closeLocalAgentZeroTrafficModal();
+                if (ok) {
+                    startHealthKeepAlivePoll();
+                    closeLocalAgentZeroTrafficModal();
+                }
             }
         }, 1200);
     };
 
-    document.addEventListener('DOMContentLoaded', () => {
+    document.addEventListener('DOMContentLoaded', async () => {
         ensureLocalAgentModalMounted();
-        checkLocalAgentHealth();
-        setInterval(checkLocalAgentHealth, 3500);
+        const ok = await checkLocalAgentHealth();
+        if (!isRemoteCloudHost || ok) {
+            startHealthKeepAlivePoll();
+        }
     });
 })();
