@@ -188,6 +188,7 @@
             color: #dc2626;
         }
     </style>
+    <script src="/static/js/mobile_voice_dsp.js"></script>
 </head>
 <body>
 
@@ -206,6 +207,9 @@
             </div>
         </div>
         <span class="fps-pill" id="topFpsPill">0 FPS · P2P/원격</span>
+    </div>
+    <div style="position:fixed; top:52px; left:50%; transform:translateX(-50%); z-index:26; display:flex; justify-content:center; pointer-events:none;">
+        <div id="remoteVoiceMeterHud" style="display:none;"></div>
     </div>
 
     <!-- 중앙 시작 안내 오버레이 -->
@@ -312,10 +316,58 @@
             return audioUploadWorker;
         }
 
+        let remoteVoiceChain = null;
+        let remoteVoiceProfile = (window.MobileVoiceDsp && window.MobileVoiceDsp.DEFAULT_PROFILE)
+            ? Object.assign({}, window.MobileVoiceDsp.DEFAULT_PROFILE)
+            : { preset: 'far_clear', bypass: false, rev: 1 };
+        let remoteVoiceSync = null;
+        let remoteVoiceMeterHud = null;
+        let remoteVoiceMeterTimer = null;
+
+        function getRemoteVoiceQueryParams() {
+            const dspActive = remoteVoiceChain
+                ? remoteVoiceChain.isDspActive()
+                : !(remoteVoiceProfile.bypass || remoteVoiceProfile.preset === 'raw');
+            return `&dsp=${dspActive ? '1' : '0'}&preset=${encodeURIComponent(remoteVoiceProfile.preset || 'far_clear')}`;
+        }
+
+        function ensureRemoteVoiceSyncStarted() {
+            if (!window.MobileVoiceDsp) return;
+            const hudEl = document.getElementById('remoteVoiceMeterHud');
+            if (hudEl && !remoteVoiceMeterHud) {
+                remoteVoiceMeterHud = window.MobileVoiceDsp.createMeterHud(hudEl);
+            }
+            if (hudEl) hudEl.style.display = 'inline-flex';
+            if (!remoteVoiceSync) {
+                remoteVoiceSync = window.MobileVoiceDsp.createRemoteProfileSync({
+                    url: buildApiUrl('/api/audio/voice-profile'),
+                    intervalMs: 2500,
+                    initialProfile: remoteVoiceProfile,
+                    onProfile: (nextProf) => {
+                        remoteVoiceProfile = nextProf;
+                        if (remoteVoiceChain) remoteVoiceChain.applyProfile(nextProf);
+                        if (mediaStream) {
+                            const track = mediaStream.getAudioTracks()[0];
+                            if (track) window.MobileVoiceDsp.applyTrackConstraints(track, nextProf);
+                        }
+                        syncAudioWorkerConfig();
+                    },
+                });
+            }
+            remoteVoiceSync.start();
+            if (!remoteVoiceMeterTimer) {
+                remoteVoiceMeterTimer = setInterval(() => {
+                    if (remoteVoiceMeterHud && remoteVoiceChain) {
+                        remoteVoiceMeterHud.update(remoteVoiceChain.getMetrics(), remoteVoiceProfile);
+                    }
+                }, 50);
+            }
+        }
+
         function syncAudioWorkerConfig() {
             const w = ensureAudioUploadWorker();
             if (!w) return;
-            const fullBase = new URL(buildApiUrl('/api/camera/audio?sr=48000&src=mobile'), window.location.origin).toString();
+            const fullBase = new URL(buildApiUrl(`/api/camera/audio?sr=48000&src=mobile${getRemoteVoiceQueryParams()}`), window.location.origin).toString();
             window.CamAudioWorker.syncWorkerConfig(w, {
                 uploadUrlBase: fullBase,
                 active: Boolean(isStreaming && !isMicMuted && hasAudioTrack)
@@ -378,7 +430,7 @@
                 const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
                 const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 1500) : null;
                 try {
-                    await fetch(buildApiUrl(`/api/camera/audio?sr=48000&src=mobile&seq=${myAudioSeq}`), {
+                    await fetch(buildApiUrl(`/api/camera/audio?sr=48000&src=mobile&seq=${myAudioSeq}${getRemoteVoiceQueryParams()}`), {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/octet-stream' },
                         body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength),
@@ -469,7 +521,7 @@
                         }
                     }
                 };
-                audioSourceNode.connect(audioProcessorNode);
+                (remoteVoiceChain ? remoteVoiceChain.getOutputNode() : audioSourceNode).connect(audioProcessorNode);
                 audioProcessorNode.connect(audioGainNode);
                 audioGainNode.connect(audioCtx.destination);
             } catch (e) {}
@@ -512,6 +564,16 @@
 
                 const dedicatedAudioStream = new MediaStream([audioTracks[0]]);
                 audioSourceNode = audioCtx.createMediaStreamSource(dedicatedAudioStream);
+                if (remoteVoiceChain) {
+                    try { remoteVoiceChain.dispose(); } catch (e) {}
+                    remoteVoiceChain = null;
+                }
+                if (window.MobileVoiceDsp) {
+                    remoteVoiceChain = window.MobileVoiceDsp.createVoiceChain(audioCtx, audioSourceNode, remoteVoiceProfile);
+                    window.MobileVoiceDsp.applyTrackConstraints(audioTracks[0], remoteVoiceProfile);
+                    ensureRemoteVoiceSyncStarted();
+                    syncAudioWorkerConfig();
+                }
                 audioGainNode = audioCtx.createGain();
                 audioGainNode.gain.value = 0;
 
@@ -643,7 +705,7 @@
                                 }
                             }
                         };
-                        audioSourceNode.connect(workletNode);
+                        (remoteVoiceChain ? remoteVoiceChain.getOutputNode() : audioSourceNode).connect(workletNode);
                         workletNode.connect(audioGainNode);
                         audioGainNode.connect(audioCtx.destination);
 

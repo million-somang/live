@@ -287,6 +287,7 @@
             border-color: rgba(56, 189, 248, 0.45);
         }
     </style>
+    <script src="/static/js/mobile_voice_dsp.js"></script>
 </head>
 <body>
 
@@ -308,6 +309,9 @@
             30 FPS • 720p HD
         </div>
     </div>
+    <div style="position:fixed; top:50px; left:50%; transform:translateX(-50%); z-index:26; display:flex; justify-content:center; pointer-events:none;">
+        <div id="mobileVoiceMeterHud" style="display:none;"></div>
+    </div>
 
     <!-- 3. 프레임 수(FPS) 및 해상도 실시간 조절 컨트롤 패널 -->
     <div class="perf-controls-bar" id="perfControlsBar">
@@ -327,13 +331,6 @@
                 <button type="button" class="perf-chip" data-res="480" onclick="setTargetResolution(480, 0.68)">⚖️ 480p 표준</button>
                 <button type="button" class="perf-chip active" data-res="720" onclick="setTargetResolution(720, 0.74)">💎 720p HD</button>
                 <button type="button" class="perf-chip" data-res="1080" onclick="setTargetResolution(1080, 0.80)">✨ 1080p FHD</button>
-            </div>
-        </div>
-        <div class="perf-row">
-            <span class="perf-label">🎙️ 음성 수음</span>
-            <div class="perf-chips" id="micModeChipsGroup">
-                <button type="button" class="perf-chip active" data-micmode="broadcast" onclick="setMicPickupMode('broadcast')">🎙️ 방송 고감도 (끊김방지·권장)</button>
-                <button type="button" class="perf-chip" data-micmode="denoise" onclick="setMicPickupMode('denoise')">🛡️ 강제 소음차단</button>
             </div>
         </div>
     </div>
@@ -707,9 +704,6 @@
                 const savedMicMode = localStorage.getItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_mic_mode') : 'live_cam_mic_mode');
                 if (savedMicMode === 'broadcast' || savedMicMode === 'denoise') {
                     micPickupMode = savedMicMode;
-                    document.querySelectorAll('#micModeChipsGroup .perf-chip').forEach(btn => {
-                        btn.classList.toggle('active', btn.dataset.micmode === micPickupMode);
-                    });
                 }
                 updateMicButtonUi();
             } catch (e) {}
@@ -770,9 +764,6 @@
         async function setMicPickupMode(mode) {
             micPickupMode = (mode === 'denoise') ? 'denoise' : 'broadcast';
             try { localStorage.setItem(window.obsTenantStorageKey ? window.obsTenantStorageKey('live_cam_mic_mode') : 'live_cam_mic_mode', micPickupMode); } catch (e) {}
-            document.querySelectorAll('#micModeChipsGroup .perf-chip').forEach(btn => {
-                btn.classList.toggle('active', btn.dataset.micmode === micPickupMode);
-            });
             const useDenoise = (micPickupMode === 'denoise');
             if (currentStream) {
                 const audioTrack = currentStream.getAudioTracks()[0];
@@ -936,6 +927,54 @@
         // 🎤 스마트폰 마이크 실시간 PCM 오디오 캡처 & 서버(유튜브 RTMP) 송출
         // ==========================================
         let audioWorkletReady = false;
+        let mobileVoiceChain = null;
+        let mobileVoiceProfile = (window.MobileVoiceDsp && window.MobileVoiceDsp.DEFAULT_PROFILE)
+            ? Object.assign({}, window.MobileVoiceDsp.DEFAULT_PROFILE)
+            : { preset: 'far_clear', bypass: false, rev: 1 };
+        let mobileVoiceSync = null;
+        let mobileVoiceMeterHud = null;
+        let mobileVoiceMeterTimer = null;
+
+        function getMobileVoiceQueryParams() {
+            const dspActive = mobileVoiceChain
+                ? mobileVoiceChain.isDspActive()
+                : !(mobileVoiceProfile.bypass || mobileVoiceProfile.preset === 'raw');
+            return `&dsp=${dspActive ? '1' : '0'}&preset=${encodeURIComponent(mobileVoiceProfile.preset || 'far_clear')}`;
+        }
+
+        function ensureMobileVoiceSyncStarted() {
+            if (!window.MobileVoiceDsp) return;
+            const hudEl = document.getElementById('mobileVoiceMeterHud');
+            if (hudEl && !mobileVoiceMeterHud) {
+                mobileVoiceMeterHud = window.MobileVoiceDsp.createMeterHud(hudEl);
+            }
+            if (hudEl) hudEl.style.display = 'inline-flex';
+            if (!mobileVoiceSync) {
+                const tokPart = CAM_TOKEN ? `?cam_token=${encodeURIComponent(CAM_TOKEN)}` : '';
+                mobileVoiceSync = window.MobileVoiceDsp.createRemoteProfileSync({
+                    url: `/api/audio/voice-profile${tokPart}`,
+                    intervalMs: 2500,
+                    initialProfile: mobileVoiceProfile,
+                    onProfile: (nextProf) => {
+                        mobileVoiceProfile = nextProf;
+                        if (mobileVoiceChain) mobileVoiceChain.applyProfile(nextProf);
+                        if (currentStream) {
+                            const track = currentStream.getAudioTracks()[0];
+                            if (track) window.MobileVoiceDsp.applyTrackConstraints(track, nextProf);
+                        }
+                        syncAudioWorkerConfig();
+                    },
+                });
+            }
+            mobileVoiceSync.start();
+            if (!mobileVoiceMeterTimer) {
+                mobileVoiceMeterTimer = setInterval(() => {
+                    if (mobileVoiceMeterHud && mobileVoiceChain) {
+                        mobileVoiceMeterHud.update(mobileVoiceChain.getMetrics(), mobileVoiceProfile);
+                    }
+                }, 50);
+            }
+        }
 
         function ensureAudioUploadWorker() {
             if (audioUploadWorker) return audioUploadWorker;
@@ -955,7 +994,8 @@
             const w = ensureAudioUploadWorker();
             if (!w) return;
             const tokPart = CAM_TOKEN ? `&cam_token=${encodeURIComponent(CAM_TOKEN)}` : '';
-            const fullBase = new URL(`/api/camera/audio?sr=48000&src=mobile&cam=${currentCamId}${tokPart}`, window.location.origin).toString();
+            const dspPart = getMobileVoiceQueryParams();
+            const fullBase = new URL(`/api/camera/audio?sr=48000&src=mobile&cam=${currentCamId}${dspPart}${tokPart}`, window.location.origin).toString();
             window.CamAudioWorker.syncWorkerConfig(w, {
                 uploadUrlBase: fullBase,
                 active: Boolean(isStreaming && !isMicMuted && hasAudioTrack)
@@ -1037,7 +1077,7 @@
                     }
                 };
 
-                audioSourceNode.connect(audioProcessorNode);
+                (mobileVoiceChain ? mobileVoiceChain.getOutputNode() : audioSourceNode).connect(audioProcessorNode);
                 audioProcessorNode.connect(audioGainNode);
                 audioGainNode.connect(audioCtx.destination);
             } catch (e) {}
@@ -1084,6 +1124,16 @@
 
                 const dedicatedAudioStream = new MediaStream([audioTracks[0]]);
                 audioSourceNode = audioCtx.createMediaStreamSource(dedicatedAudioStream);
+                if (mobileVoiceChain) {
+                    try { mobileVoiceChain.dispose(); } catch (e) {}
+                    mobileVoiceChain = null;
+                }
+                if (window.MobileVoiceDsp) {
+                    mobileVoiceChain = window.MobileVoiceDsp.createVoiceChain(audioCtx, audioSourceNode, mobileVoiceProfile);
+                    window.MobileVoiceDsp.applyTrackConstraints(audioTracks[0], mobileVoiceProfile);
+                    ensureMobileVoiceSyncStarted();
+                    syncAudioWorkerConfig();
+                }
                 audioGainNode = audioCtx.createGain();
                 audioGainNode.gain.value = 0; // 폰 스피커 하울링 방지 (무음 출력 노드)
 
@@ -1221,7 +1271,7 @@
                                 }
                             }
                         };
-                        audioSourceNode.connect(workletNode);
+                        (mobileVoiceChain ? mobileVoiceChain.getOutputNode() : audioSourceNode).connect(workletNode);
                         workletNode.connect(audioGainNode);
                         audioGainNode.connect(audioCtx.destination);
 
@@ -1273,7 +1323,7 @@
                 const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
                 const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 1500) : null;
                 try {
-                    await fetch(`/api/camera/audio?sr=48000&src=mobile&cam=${currentCamId}&seq=${myAudioSeq}`, {
+                    await fetch(`/api/camera/audio?sr=48000&src=mobile&cam=${currentCamId}&seq=${myAudioSeq}${getMobileVoiceQueryParams()}`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/octet-stream' },
                         body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength),

@@ -6004,8 +6004,108 @@
         onHostMonitorControlChange,
         openCloudMallConfigModal,
         closeCloudMallConfigModal,
-        saveCloudMallConfig
+        saveCloudMallConfig,
+        loadMobileVoiceProfile,
+        selectMobileVoicePreset,
+        onMobileVoiceSliderInput,
+        saveMobileVoiceProfile
     });
+
+    // ==========================================
+    // 🎙️ 스마트폰 마이크 원격 음성 최적화 컨트롤러
+    // ==========================================
+    let mobileVoiceProfileState = {
+        preset: 'far_clear',
+        clarity_db: 0.0,
+        noise_reduction: 35,
+        preamp_gain_pct: 100,
+        aec_enabled: false,
+        bypass: false,
+        rev: 1
+    };
+
+    function syncMobileVoiceProfileUI(prof) {
+        if (!prof || typeof prof !== 'object') return;
+        mobileVoiceProfileState = Object.assign({}, mobileVoiceProfileState, prof);
+        document.querySelectorAll('.voice-preset-btn').forEach((btn) => {
+            btn.classList.toggle('is-active', btn.dataset.voicePreset === mobileVoiceProfileState.preset);
+        });
+        const clSlider = document.getElementById('vpClaritySlider');
+        const nrSlider = document.getElementById('vpNoiseSlider');
+        const prSlider = document.getElementById('vpPreampSlider');
+        const aecChk = document.getElementById('vpAecToggle');
+        const bpChk = document.getElementById('vpBypassToggle');
+        if (clSlider) clSlider.value = String(mobileVoiceProfileState.clarity_db ?? 0);
+        if (nrSlider) nrSlider.value = String(mobileVoiceProfileState.noise_reduction ?? 35);
+        if (prSlider) prSlider.value = String(mobileVoiceProfileState.preamp_gain_pct ?? 100);
+        if (aecChk) aecChk.checked = !!mobileVoiceProfileState.aec_enabled;
+        if (bpChk) bpChk.checked = !!mobileVoiceProfileState.bypass;
+        onMobileVoiceSliderInput();
+    }
+
+    function onMobileVoiceSliderInput() {
+        const cl = Number(document.getElementById('vpClaritySlider')?.value ?? 0);
+        const nr = Math.round(Number(document.getElementById('vpNoiseSlider')?.value ?? 35));
+        const pr = Math.round(Number(document.getElementById('vpPreampSlider')?.value ?? 100));
+        const clVal = document.getElementById('vpClarityVal');
+        const nrVal = document.getElementById('vpNoiseVal');
+        const prVal = document.getElementById('vpPreampVal');
+        if (clVal) clVal.innerText = `${cl >= 0 ? '+' : ''}${cl.toFixed(1)} dB`;
+        if (nrVal) nrVal.innerText = `${nr}%`;
+        if (prVal) prVal.innerText = `${pr}%`;
+    }
+
+    async function loadMobileVoiceProfile() {
+        try {
+            const { ok, data } = await safeFetchJson('/api/audio/voice-profile');
+            if (ok && data && data.status === 'ok' && data.profile) {
+                syncMobileVoiceProfileUI(data.profile);
+            }
+        } catch (e) {}
+    }
+
+    async function selectMobileVoicePreset(preset) {
+        const p = String(preset || 'far_clear').trim().toLowerCase();
+        const updates = { preset: p, bypass: p === 'raw' };
+        if (p === 'noise_suppress' && Number(document.getElementById('vpNoiseSlider')?.value || 0) < 60) {
+            updates.noise_reduction = 70;
+        }
+        await saveMobileVoiceProfile(updates);
+    }
+
+    async function saveMobileVoiceProfile(overrideUpdates) {
+        const payload = Object.assign({
+            preset: mobileVoiceProfileState.preset || 'far_clear',
+            clarity_db: Number(document.getElementById('vpClaritySlider')?.value ?? 0),
+            noise_reduction: Math.round(Number(document.getElementById('vpNoiseSlider')?.value ?? 35)),
+            preamp_gain_pct: Math.round(Number(document.getElementById('vpPreampSlider')?.value ?? 100)),
+            aec_enabled: !!document.getElementById('vpAecToggle')?.checked,
+            bypass: !!document.getElementById('vpBypassToggle')?.checked,
+        }, overrideUpdates || {});
+        try {
+            const { ok, data } = await safeFetchJson('/api/audio/voice-profile', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            if (ok && data && data.status === 'ok' && data.profile) {
+                syncMobileVoiceProfileUI(data.profile);
+                const statusEl = document.getElementById('vpSyncStatusText');
+                if (statusEl) {
+                    statusEl.innerText = `적용됨 (rev ${data.profile.rev}) · 2초 내 폰 반영`;
+                }
+                const labelMap = {
+                    far_clear: '📡 원거리 선명',
+                    near_broadcast: '🎙️ 근거리 방송',
+                    noise_suppress: '🔇 소음 억제',
+                    raw: '🎧 원음',
+                };
+                if (typeof toast === 'function') {
+                    toast(`🎙️ 스마트폰 음성 보정: ${labelMap[data.profile.preset] || data.profile.preset}`);
+                }
+            }
+        } catch (e) {}
+    }
 
     // 초기 구동 (다중모니터 ?mode=window broadcast 보조 창에서는 오디오·카메라·RTMP 자동 기동 방지)
     global.addEventListener('DOMContentLoaded', () => {
@@ -6018,6 +6118,7 @@
         initDualCameraMultiview();
         initStudioTelemetryMeters();
         initPhoneAudioMonitor();
+        loadMobileVoiceProfile();
         loadProductList();
         loadInitialSettings();
         setupMonitorObserver();

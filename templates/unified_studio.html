@@ -1221,6 +1221,50 @@
                                     </div>
                                 </div>
 
+                                <!-- 스마트폰 마이크 원격 음성 최적화 카드 (#mobileVoiceProfileCard) -->
+                                <div id="mobileVoiceProfileCard" class="control-card" style="border-color:#c7d2fe;">
+                                    <div class="card-header">
+                                        <span class="card-title">🎙️ 스마트폰 음성 보정 (원격 제어)</span>
+                                        <span id="vpSyncStatusText" style="font-size:0.68rem; color:#4f46e5; font-weight:800;">32-bit Float DSP · 실시간 동기화</span>
+                                    </div>
+                                    <div style="font-size:0.71rem; color:#64748b; line-height:1.4;">
+                                        핸드폰(/mobile-cam · /host/mobile · /remote-cam)에서 변경 사항이 2초 이내 무중단 자동 적용됩니다.
+                                    </div>
+                                    <div class="voice-preset-grid" role="group" aria-label="스마트폰 음성 프리셋">
+                                        <button type="button" class="voice-preset-btn is-active" data-voice-preset="far_clear" onclick="selectMobileVoicePreset('far_clear')">📡 원거리 선명</button>
+                                        <button type="button" class="voice-preset-btn" data-voice-preset="near_broadcast" onclick="selectMobileVoicePreset('near_broadcast')">🎙️ 근거리 방송</button>
+                                        <button type="button" class="voice-preset-btn" data-voice-preset="noise_suppress" onclick="selectMobileVoicePreset('noise_suppress')">🔇 소음 억제</button>
+                                        <button type="button" class="voice-preset-btn" data-voice-preset="raw" onclick="selectMobileVoicePreset('raw')">🎧 원음</button>
+                                    </div>
+                                    <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; display:flex; flex-direction:column; gap:7px;">
+                                        <div style="display:flex; align-items:center; gap:8px; font-size:0.73rem;">
+                                            <span style="min-width:92px; font-weight:800; color:#334155;">자음 명료도</span>
+                                            <input type="range" id="vpClaritySlider" min="-3" max="6" step="0.5" value="0" style="flex:1;" oninput="onMobileVoiceSliderInput()" onchange="saveMobileVoiceProfile()">
+                                            <strong id="vpClarityVal" style="min-width:48px; text-align:right; color:#4f46e5;">+0.0 dB</strong>
+                                        </div>
+                                        <div style="display:flex; align-items:center; gap:8px; font-size:0.73rem;">
+                                            <span style="min-width:92px; font-weight:800; color:#334155;">배경 소음 억제</span>
+                                            <input type="range" id="vpNoiseSlider" min="0" max="100" step="5" value="35" style="flex:1;" oninput="onMobileVoiceSliderInput()" onchange="saveMobileVoiceProfile()">
+                                            <strong id="vpNoiseVal" style="min-width:48px; text-align:right; color:#4f46e5;">35%</strong>
+                                        </div>
+                                        <div style="display:flex; align-items:center; gap:8px; font-size:0.73rem;">
+                                            <span style="min-width:92px; font-weight:800; color:#334155;">폰 프리앰프</span>
+                                            <input type="range" id="vpPreampSlider" min="50" max="300" step="10" value="100" style="flex:1;" oninput="onMobileVoiceSliderInput()" onchange="saveMobileVoiceProfile()">
+                                            <strong id="vpPreampVal" style="min-width:48px; text-align:right; color:#4f46e5;">100%</strong>
+                                        </div>
+                                    </div>
+                                    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; font-size:0.74rem; font-weight:700; color:#334155;">
+                                        <label style="display:inline-flex; align-items:center; gap:6px;">
+                                            <span>스피커 에코 방지 (AEC)</span>
+                                            <span class="switch"><input type="checkbox" role="switch" aria-label="스피커 에코 방지 (AEC)" id="vpAecToggle" onchange="saveMobileVoiceProfile()"><span class="slider"></span></span>
+                                        </label>
+                                        <label style="display:inline-flex; align-items:center; gap:6px;">
+                                            <span>원음 A/B 비교 (보정 끔)</span>
+                                            <span class="switch"><input type="checkbox" role="switch" aria-label="원음 A/B 비교 (보정 일시 끔)" id="vpBypassToggle" onchange="saveMobileVoiceProfile()"><span class="slider"></span></span>
+                                        </label>
+                                    </div>
+                                </div>
+
                                 <!-- R3: 음향 콘솔 요약 카드 (#studioAudioConsoleCard — 중복 ID 없이 data-audio-sync-role 동기화) -->
                                 <div id="studioAudioConsoleCard" class="control-card ax-assist-card">
                                     <div class="card-header">

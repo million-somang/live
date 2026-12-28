@@ -758,6 +758,12 @@ def _studio_security_gateway():
                 return jsonify({"status": "error", "message": "무선 카메라 보안 페어링 토큰(cam_token)이 필요합니다."}), 403
             return Response("🔒 무선 카메라 보안 토큰(cam_token)이 없거나 만료되었습니다. OBS 스튜디오에서 QR 코드를 다시 스캔해 주세요.", status=403, mimetype="text/plain; charset=utf-8")
 
+    # 6-0. 모바일 원격 보이스 프로파일 조회(GET)는 유효한 cam_token으로도 허용 (POST 변경은 반드시 스튜디오 세션+CSRF 필수)
+    if path == "/api/audio/voice-profile" and request.method == "GET":
+        explicit_cam_tok = (request.args.get("cam_token") or request.headers.get("X-Cam-Token") or "").strip()
+        if explicit_cam_tok and _has_valid_cam_access():
+            return None
+
     # 6-1. 플랫폼 통합 관리자 경로(/admin, /admin/*)는 전용 쿠키(platform_admin_sid)로 분리 검증
     if path == "/admin" or path.startswith("/admin/"):
         import admin.routes as admin_routes_mod
@@ -7112,6 +7118,8 @@ def api_camera_upload_audio():
         src = (request.args.get('src') or 'mobile').strip().lower()
         seq = request.args.get('seq', type=int)
         is_vdo = (request.args.get('vdo') == '1')
+        client_dsp = (request.args.get('dsp') == '1' or request.headers.get('X-Voice-Dsp') == '1')
+        client_preset = (request.args.get('preset') or '').strip().lower()
         explicit_subsrc = (request.args.get('subsrc') or '').strip().lower()
         if is_vdo:
             with vdo_ninja_receiver.lock:
@@ -7125,7 +7133,14 @@ def api_camera_upload_audio():
             subsrc = explicit_subsrc
         else:
             subsrc = "pc_mic" if src == "pc" else "mobile_cam"
-        youtube_direct_streamer.push_audio_pcm(pcm_data, source=src, seq=seq, subsource=subsrc)
+        youtube_direct_streamer.push_audio_pcm(
+            pcm_data,
+            source=src,
+            seq=seq,
+            subsource=subsrc,
+            client_dsp=client_dsp,
+            client_preset=client_preset,
+        )
         return jsonify({"status": "ok"}), 200
     return jsonify({"status": "error", "message": "no audio"}), 400
 
@@ -8912,6 +8927,99 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
                 pass
 
 
+VOICE_PRESET_META = {
+    "far_clear": {
+        "id": "far_clear",
+        "label": "📡 원거리 선명",
+        "desc": "삼각대 1~2m · 실내 울림 컷 + 한국어 자음 명료도 부스트",
+    },
+    "near_broadcast": {
+        "id": "near_broadcast",
+        "label": "🎙️ 근거리 방송",
+        "desc": "30~60cm 근거리 · 자연스러운 방송 톤 + 치찰음 완화",
+    },
+    "noise_suppress": {
+        "id": "noise_suppress",
+        "label": "🔇 소음 억제",
+        "desc": "에어컨·생활소음 환경 · 브라우저 NS + FFmpeg afftdn 강화",
+    },
+    "raw": {
+        "id": "raw",
+        "label": "🎧 원음",
+        "desc": "A/B 비교용 바이패스 (필터·컴프레서 미적용)",
+    },
+}
+
+DEFAULT_MOBILE_VOICE_PROFILE = {
+    "preset": "far_clear",
+    "clarity_db": 0.0,
+    "noise_reduction": 35,
+    "preamp_gain_pct": 100,
+    "aec_enabled": False,
+    "bypass": False,
+    "rev": 1,
+}
+
+
+def _normalize_mobile_voice_profile(raw):
+    src = raw if isinstance(raw, dict) else {}
+    preset = str(src.get("preset") or DEFAULT_MOBILE_VOICE_PROFILE["preset"]).strip().lower()
+    if preset not in VOICE_PRESET_META:
+        preset = DEFAULT_MOBILE_VOICE_PROFILE["preset"]
+    try:
+        clarity_db = round(max(-3.0, min(6.0, float(src.get("clarity_db", 0.0)))), 1)
+    except Exception:
+        clarity_db = 0.0
+    try:
+        noise_reduction = max(0, min(100, int(round(float(src.get("noise_reduction", 35))))))
+    except Exception:
+        noise_reduction = 35
+    try:
+        preamp_gain_pct = max(50, min(300, int(round(float(src.get("preamp_gain_pct", 100))))))
+    except Exception:
+        preamp_gain_pct = 100
+    try:
+        rev = max(0, int(src.get("rev", 1) or 1))
+    except Exception:
+        rev = 1
+    return {
+        "preset": preset,
+        "clarity_db": clarity_db,
+        "noise_reduction": noise_reduction,
+        "preamp_gain_pct": preamp_gain_pct,
+        "aec_enabled": bool(src.get("aec_enabled", False)),
+        "bypass": bool(src.get("bypass", False)),
+        "rev": rev,
+    }
+
+
+def get_mobile_voice_profile():
+    saved = database.get_overlay_state("mobile_voice_profile", None)
+    return _normalize_mobile_voice_profile(saved)
+
+
+def save_mobile_voice_profile(updates):
+    cur = get_mobile_voice_profile()
+    merged = dict(cur)
+    if isinstance(updates, dict):
+        for k in ("preset", "clarity_db", "noise_reduction", "preamp_gain_pct", "aec_enabled", "bypass"):
+            if k in updates:
+                merged[k] = updates[k]
+    norm = _normalize_mobile_voice_profile(merged)
+    norm["rev"] = int(cur.get("rev", 1)) + 1
+    database.set_overlay_state("mobile_voice_profile", norm)
+    return norm
+
+
+def _build_ffmpeg_audio_filter(profile=None):
+    p = _normalize_mobile_voice_profile(profile or DEFAULT_MOBILE_VOICE_PROFILE)
+    if p["bypass"] or p["preset"] == "raw":
+        return "highpass=f=60:poles=1,alimiter=limit=0.95:attack=5:release=50,pan=stereo|c0=c0|c1=c0"
+    if p["preset"] == "noise_suppress" or int(p["noise_reduction"]) >= 60:
+        return "highpass=f=110:poles=2,afftdn=nr=12:nf=-28:tn=1,acompressor=threshold=-20dB:ratio=2.4:attack=10:release=120:makeup=2dB,alimiter=limit=0.95:level=disabled,pan=stereo|c0=c0|c1=c0"
+    return "highpass=f=75:poles=1,acompressor=threshold=-20dB:ratio=2.4:attack=10:release=120:makeup=2dB,alimiter=limit=0.95:level=disabled,pan=stereo|c0=c0|c1=c0"
+
+
 class YouTubeDirectStreamer:
     """
     웹 OBS 스튜디오(/overlay/studio)의 실시간 합성 화면(카메라+오버레이)과
@@ -9017,6 +9125,9 @@ class YouTubeDirectStreamer:
         self._scope_max_bytes = 48000 * 2 * int(scope_seconds)
         self._scope_lock = threading.Lock()
         self._dsp_bypass = False  # A/B 비교용: True면 _apply_gain_to_array 가공을 건너뛰고 원음 그대로 통과
+        self._voice_profile = dict(DEFAULT_MOBILE_VOICE_PROFILE)
+        self._client_dsp_active = False
+        self._client_voice_preset = ""
         self._last_raw_rms_db = -60.0
         self._last_audio_sample = 0
         self._was_in_silence = True
@@ -9245,12 +9356,21 @@ class YouTubeDirectStreamer:
             files.append({"tap": tap, "file": fname, "seconds": round(len(data.get(tap, b"")) / 96000.0, 2)})
         return files
 
-    def _apply_gain_to_array(self, arr, source="mobile"):
+    def apply_voice_profile(self, profile):
+        """원격 모바일 보이스 프로파일을 서버 DSP 상태에 즉시 반영합니다."""
+        norm = _normalize_mobile_voice_profile(profile)
+        with self._audio_lock:
+            self._voice_profile = norm
+            self._dsp_bypass = bool(norm.get("bypass", False))
+        return norm
+
+    def _apply_gain_to_array(self, arr, source="mobile", client_dsp_active=None):
         """
         무왜곡 클린 프리앰프 + 소프트 익스팬더(먹통 게이트 제거 & 쇠 긁는 양자화 노이즈 원천 차단) DSP (48kHz):
         1) 기존 50x~180x 정수 과증폭으로 인해 목소리와 대기 구간 모두에서 발생하던 '쇠 긁는 소리(5-bit 계단 양자화 왜곡)'를 원천 제거했습니다.
         2) 입력 신호를 0으로 잘라버리던 하드 게이트(target_gain = 0.0)를 완전 제거하여, 작은 목소리나 원거리 스피커 음악도 절대 끊기거나 먹통이 되지 않습니다.
-        3) 1차 32-bit Float(VdoPcmWorklet 2.5x) 증폭 후, 파이썬에서는 무왜곡 안전 범위(0.65x ~ 6.5x) 내에서만 부드럽게 증폭합니다.
+        3) 1단 32-bit Float(mobile_voice_dsp.js, client_dsp_active=True) 처리 완료 청크는 이중 증폭/이중 펌핑을 막기 위해
+           안전 미세 레벨링(최대 2.5x) 및 배경 소음 연동 소프트 익스팬더만 적용합니다.
         """
         import math
         if arr is None or len(arr) == 0:
@@ -9261,6 +9381,9 @@ class YouTubeDirectStreamer:
         total_cnt = len(arr)
         g_pct = max(50, min(1200, int(self.audio_gain_pct or 200)))
         user_gain = max(0.5, min(6.5, float(g_pct) / 100.0))
+        eff_client_dsp = bool(self._client_dsp_active if client_dsp_active is None else client_dsp_active) and (source != "pc")
+        vp = self._voice_profile if isinstance(getattr(self, "_voice_profile", None), dict) else DEFAULT_MOBILE_VOICE_PROFILE
+        nr_pct = max(0, min(100, int(vp.get("noise_reduction", 35) or 0)))
         if source == "pc":
             st = self._pc_dsp_state
         elif source == "monitor":
@@ -9310,12 +9433,21 @@ class YouTubeDirectStreamer:
                 self._last_sig_active = False
 
         if not is_active_sig:
-            # 완전 정적 대기 구간: 하드 게이트(0.0)로 소리를 끊지 않고 0.65x 소프트 익스팬더로 자연스러운 정적 유지
-            target_gain = min(1.2, max(0.5, user_gain * 0.55))
+            # 완전 정적 대기 구간: 하드 게이트(0.0)로 소리를 끊지 않고 noise_reduction 연동 소프트 익스팬더로 자연스러운 정적 유지
+            # nr_pct 0% -> 0.75x, 100% -> 0.32x
+            expander_floor = 0.75 - (nr_pct / 100.0) * 0.43
+            idle_base = min(1.0, max(0.5, user_gain * (0.45 if eff_client_dsp else 0.55)))
+            target_gain = min(idle_base, expander_floor)
             if source != "monitor":
-                self._last_effective_gain_x = round(user_gain, 2)
+                self._last_effective_gain_x = round(target_gain, 2)
         else:
-            if self.audio_agc_enabled:
+            if eff_client_dsp:
+                # 1단 핸드폰 32-bit Float DSP가 이미 EQ·프리앰프·컴프레서를 처리했으므로 이중 증폭/펌핑 방지 (안전 최대 2.5x)
+                desired_gain = min(2.5, max(0.5, user_gain * 0.55))
+                if raw_peak > 1.0 and (raw_peak * desired_gain) > 23500.0:
+                    desired_gain = max(0.5, 23500.0 / raw_peak)
+                target_gain = desired_gain
+            elif self.audio_agc_enabled:
                 # 작은 소리일 때 계단 노이즈가 나지 않는 최대 6.5x 한도 내에서 부드럽게 부스트 보조
                 boost_assist = 1.35 if raw_rms < 250.0 else (1.15 if raw_rms < 800.0 else 1.0)
                 desired_gain = min(6.5, max(0.6, user_gain * boost_assist))
@@ -9534,7 +9666,7 @@ class YouTubeDirectStreamer:
                 current_ratio = current_ratio * 0.88 + inst_ratio * 0.12
         return current_ratio
 
-    def push_audio_pcm(self, pcm_bytes, source="mobile", seq=None, subsource=None):
+    def push_audio_pcm(self, pcm_bytes, source="mobile", seq=None, subsource=None, client_dsp=False, client_preset=""):
         """스마트폰 카메라 또는 PC 스튜디오 마이크에서 전송된 48kHz s16le Mono PCM 바이트를 수신하여 지터 버퍼에 공급"""
         if not pcm_bytes:
             return
@@ -9548,6 +9680,10 @@ class YouTubeDirectStreamer:
         # 송출 대기 중(inactive)에는 최신 600ms(57600 bytes) 유지, 송출 중(active)에는 최대 1600ms(153600 bytes)까지 버퍼 보장
         max_buf_bytes = 153600 if self.active else 57600
         with self._audio_lock:
+            if source != "pc":
+                self._client_dsp_active = bool(client_dsp)
+                if client_preset:
+                    self._client_voice_preset = str(client_preset).strip().lower()
             if source == "pc":
                 if self.last_pc_audio_ts > 0:
                     dt_ms = (now_a - self.last_pc_audio_ts) * 1000.0
@@ -10343,7 +10479,7 @@ class YouTubeDirectStreamer:
             "-ac", "1",
             "-i", f"tcp://127.0.0.1:{audio_port}",
             "-vf", f"scale={self.width}:{self.height}:flags=fast_bilinear,format=yuv420p",
-            "-af", "highpass=f=60:poles=1,pan=stereo|c0=c0|c1=c0",
+            "-af", _build_ffmpeg_audio_filter(get_mobile_voice_profile()),
             *video_codec_args,
             "-c:a", "aac",
             "-b:a", "160k",
@@ -15796,6 +15932,30 @@ def api_audio_scope_snapshot_download(filename):
     return send_from_directory(AUDIO_SNAPSHOT_DIR, safe, as_attachment=True)
 
 
+@app.route('/api/audio/voice-profile', methods=['GET', 'POST'])
+def api_audio_voice_profile():
+    """스마트폰 마이크 원격 음성 최적화 프로파일 조회(GET: 세션 또는 cam_token) 및 변경(POST: 스튜디오 세션+CSRF)"""
+    if request.method == 'GET':
+        return jsonify({
+            "status": "ok",
+            "profile": get_mobile_voice_profile(),
+            "presets": VOICE_PRESET_META,
+        }), 200
+
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    if "preset" in data and str(data.get("preset") or "").strip().lower() not in VOICE_PRESET_META:
+        return jsonify({"status": "error", "message": "지원하지 않는 음성 프리셋입니다."}), 400
+    saved = save_mobile_voice_profile(data)
+    youtube_direct_streamer.apply_voice_profile(saved)
+    return jsonify({
+        "status": "ok",
+        "profile": saved,
+        "presets": VOICE_PRESET_META,
+    }), 200
+
+
 @app.route('/api/audio/dsp-bypass', methods=['GET', 'POST'])
 def api_audio_dsp_bypass():
     """🔬 A/B 비교용 서버 DSP 바이패스 조회/설정"""
@@ -15803,7 +15963,9 @@ def api_audio_dsp_bypass():
         data, err = studio_common.read_json_dict()
         if err:
             return err
-        youtube_direct_streamer._dsp_bypass = bool(data.get('enabled', False))
+        enabled = bool(data.get('enabled', False))
+        youtube_direct_streamer._dsp_bypass = enabled
+        save_mobile_voice_profile({"bypass": enabled})
     return jsonify({"status": "ok", "enabled": youtube_direct_streamer._dsp_bypass}), 200
 
 

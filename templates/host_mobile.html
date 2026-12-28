@@ -1035,6 +1035,7 @@
             color: #475569;
         }
     </style>
+    <script src="/static/js/mobile_voice_dsp.js"></script>
 </head>
 <body>
     <div id="mobileHostShell">
@@ -1055,6 +1056,7 @@
             <canvas id="mobileHostCaptureCanvas"></canvas>
 
             <div id="mobileHostVideoModeBadge" aria-live="polite"></div>
+            <div id="hostMobileVoiceMeterHud" style="display:none; position:absolute; left:10px; bottom:56px; z-index:20;"></div>
 
             <div id="mobileHostCamFabWrap">
                 <div class="mh-cam-btn-row">
@@ -2477,12 +2479,59 @@
 
         function getHostAudioConstraints() {
             return {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
+                echoCancellation: false,
+                noiseSuppression: false,
+                autoGainControl: false,
                 channelCount: { ideal: 1 },
                 sampleRate: { ideal: 48000 }
             };
+        }
+
+        let hostVoiceChain = null;
+        let hostVoiceProfile = (window.MobileVoiceDsp && window.MobileVoiceDsp.DEFAULT_PROFILE)
+            ? Object.assign({}, window.MobileVoiceDsp.DEFAULT_PROFILE)
+            : { preset: 'far_clear', bypass: false, rev: 1 };
+        let hostVoiceSync = null;
+        let hostVoiceMeterHud = null;
+        let hostVoiceMeterTimer = null;
+
+        function getHostVoiceQueryParams() {
+            const dspActive = hostVoiceChain
+                ? hostVoiceChain.isDspActive()
+                : !(hostVoiceProfile.bypass || hostVoiceProfile.preset === 'raw');
+            return `&dsp=${dspActive ? '1' : '0'}&preset=${encodeURIComponent(hostVoiceProfile.preset || 'far_clear')}`;
+        }
+
+        function ensureHostVoiceSyncStarted() {
+            if (!window.MobileVoiceDsp) return;
+            const hudEl = document.getElementById('hostMobileVoiceMeterHud');
+            if (hudEl && !hostVoiceMeterHud) {
+                hostVoiceMeterHud = window.MobileVoiceDsp.createMeterHud(hudEl);
+            }
+            if (hudEl) hudEl.style.display = 'inline-flex';
+            if (!hostVoiceSync) {
+                hostVoiceSync = window.MobileVoiceDsp.createRemoteProfileSync({
+                    url: obsUrl('/api/audio/voice-profile'),
+                    intervalMs: 2500,
+                    initialProfile: hostVoiceProfile,
+                    onProfile: (nextProf) => {
+                        hostVoiceProfile = nextProf;
+                        if (hostVoiceChain) hostVoiceChain.applyProfile(nextProf);
+                        if (typeof localCameraStream !== 'undefined' && localCameraStream) {
+                            const track = localCameraStream.getAudioTracks()[0];
+                            if (track) window.MobileVoiceDsp.applyTrackConstraints(track, nextProf);
+                        }
+                    },
+                });
+            }
+            hostVoiceSync.start();
+            if (!hostVoiceMeterTimer) {
+                hostVoiceMeterTimer = setInterval(() => {
+                    if (hostVoiceMeterHud && hostVoiceChain && isLocalCameraActive && !isHostMicMuted) {
+                        hostVoiceMeterHud.update(hostVoiceChain.getMetrics(), hostVoiceProfile);
+                    }
+                }, 50);
+            }
         }
 
         function stopHostAudioPipeline(options = {}) {
@@ -2492,6 +2541,19 @@
                 clearInterval(hostWorkletWatchdogTimer);
                 hostWorkletWatchdogTimer = null;
             }
+            if (hostVoiceChain) {
+                try { hostVoiceChain.dispose(); } catch (e) {}
+                hostVoiceChain = null;
+            }
+            if (hostVoiceSync) {
+                try { hostVoiceSync.stop(); } catch (e) {}
+            }
+            if (hostVoiceMeterTimer) {
+                clearInterval(hostVoiceMeterTimer);
+                hostVoiceMeterTimer = null;
+            }
+            const hostHudEl = document.getElementById('hostMobileVoiceMeterHud');
+            if (hostHudEl) hostHudEl.style.display = 'none';
             if (audioProcessorNode) {
                 try {
                     if ('onaudioprocess' in audioProcessorNode) {
@@ -2601,7 +2663,7 @@
                     headers['X-CSRF-Token'] = csrfToken;
                 }
 
-                const res = await fetch(obsUrl(`/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq=${seq}`), {
+                const res = await fetch(obsUrl(`/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq=${seq}${getHostVoiceQueryParams()}`), {
                     method: 'POST',
                     credentials: 'same-origin',
                     headers: headers,
@@ -2727,7 +2789,7 @@
                     pushHostPcmChunk(pcm16);
                 };
 
-                audioSourceNode.connect(audioProcessorNode);
+                (hostVoiceChain ? hostVoiceChain.getOutputNode() : audioSourceNode).connect(audioProcessorNode);
                 audioProcessorNode.connect(audioGainNode);
                 audioGainNode.connect(audioCtx.destination);
             } catch (e) {}
@@ -2771,6 +2833,16 @@
 
                 const dedicatedAudioStream = new MediaStream([audioTracks[0]]);
                 audioSourceNode = audioCtx.createMediaStreamSource(dedicatedAudioStream);
+                if (hostVoiceChain) {
+                    try { hostVoiceChain.dispose(); } catch (e) {}
+                    hostVoiceChain = null;
+                }
+                if (window.MobileVoiceDsp) {
+                    hostVoiceChain = window.MobileVoiceDsp.createVoiceChain(audioCtx, audioSourceNode, hostVoiceProfile);
+                    window.MobileVoiceDsp.applyTrackConstraints(audioTracks[0], hostVoiceProfile);
+                    ensureHostVoiceSyncStarted();
+                }
+                const hostVoiceOutputNode = hostVoiceChain ? hostVoiceChain.getOutputNode() : audioSourceNode;
                 audioGainNode = audioCtx.createGain();
                 audioGainNode.gain.value = 0;
 
@@ -2909,7 +2981,7 @@
                             if (!pcm16 || !pcm16.length) return;
                             pushHostPcmChunk(pcm16);
                         };
-                        audioSourceNode.connect(workletNode);
+                        hostVoiceOutputNode.connect(workletNode);
                         workletNode.connect(audioGainNode);
                         audioGainNode.connect(audioCtx.destination);
 

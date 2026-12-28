@@ -2201,9 +2201,10 @@ def test_mobile_host_audio_constraints_and_mic_denied_fallback(live_server_url):
             assert len(audio_attempts) >= 1, f"오디오 활성 getUserMedia 시도가 없음: {gum_calls}"
             first_audio = audio_attempts[0]["audio"]
             assert isinstance(first_audio, dict), f"첫 오디오 제약이 옵션 객체가 아님: {first_audio}"
-            assert first_audio.get("echoCancellation") is True
-            assert first_audio.get("noiseSuppression") is True
-            assert first_audio.get("autoGainControl") is True
+            # Q4 원격 보이스 프로파일 일원화: 기본 32-bit Float DSP 체인용으로 AEC/NS/AGC 기본 OFF
+            assert first_audio.get("echoCancellation") is False
+            assert first_audio.get("noiseSuppression") is False
+            assert first_audio.get("autoGainControl") is False
             assert len(fallback_attempts) >= 1, f"마이크 거부 시 audio:false 폴백 미발생: {gum_calls}"
 
             # 비차단 힌트 표시 + alert() 미발생 + 영상은 활성 + 오디오 업로드 0건
