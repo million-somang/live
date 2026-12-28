@@ -40,6 +40,7 @@ import mall_payment
 import mall_promotions
 import mall_security
 import mall_shipping
+import mall_sourcing
 from mall_ops import ops_bp
 from mall_promotions import promotions_bp
 from routes_cs import cs_bp
@@ -813,7 +814,15 @@ def serve_product_image(filename):
     upload_dir = _get_upload_products_dir()
     local_path = os.path.join(upload_dir, safe_name)
     if not os.path.exists(local_path):
-        _copy_or_download_product_image(f"/static/uploads/products/{safe_name}")
+        if has_request_context() and getattr(g, "tenant_slug", None):
+            hq_cand = os.path.join(BASE_DIR, "static", "uploads", "products", safe_name)
+            if os.path.exists(hq_cand) and os.path.getsize(hq_cand) > 0:
+                try:
+                    shutil.copy2(hq_cand, local_path)
+                except OSError:
+                    pass
+        if not os.path.exists(local_path):
+            _copy_or_download_product_image(f"/static/uploads/products/{safe_name}")
     return send_from_directory(upload_dir, safe_name)
 
 
@@ -821,7 +830,15 @@ def serve_product_image(filename):
 # 🖥️ 쇼핑몰 페이지 라우트 (Port 3000)
 # ==============================================================================
 
-_PUBLIC_INTERNAL_PRODUCT_KEYS = ("cost_price", "supplier_id", "supplier_name", "obs_product_id")
+_PUBLIC_INTERNAL_PRODUCT_KEYS = (
+    "cost_price",
+    "supplier_id",
+    "supplier_name",
+    "obs_product_id",
+    "source_hq_cost_price",
+    "source_hq_price",
+    "hq_supply_price",
+)
 _STORE_SENSITIVE_PRODUCT_KEYS = ("live_price", "live_discount_rate", *_PUBLIC_INTERNAL_PRODUCT_KEYS)
 
 
@@ -1371,6 +1388,8 @@ def mall_admin_view():
     suppliers = mall_database.list_mall_suppliers(active_only=False)
     carrier_catalog = mall_shipping.get_carrier_catalog()
     member_count = mall_member_service.count_admin_users()
+    is_tenant_mall = bool(getattr(g, "tenant_slug", None))
+    hq_bank_info = mall_sourcing.get_hq_bank_info() if is_tenant_mall else {}
     return render_template(
         "admin.html",
         products=products,
@@ -1382,6 +1401,8 @@ def mall_admin_view():
         suppliers=suppliers,
         carrier_catalog=carrier_catalog,
         member_count=member_count,
+        is_tenant_mall=is_tenant_mall,
+        hq_bank_info=hq_bank_info,
         active_nav="admin"
     )
 
@@ -2958,6 +2979,8 @@ def api_mall_admin_products_update():
                 deleted_obs_id=prod.get("obs_product_id"),
             ):
                 mall_database.set_mall_product_obs_id(int(prod["id"]), 0)
+    if not getattr(g, "tenant_slug", None):
+        mall_sourcing.notify_tenants_of_hq_catalog_change(_list_active_tenant_mall_db_paths)
     refreshed = mall_database.get_mall_product_by_num(prod["num"], include_drafts=True) if prod else None
     cats = mall_database.get_mall_categories(active_only=False)
     final_prod = refreshed or prod or {}
@@ -2995,6 +3018,8 @@ def api_mall_admin_products_delete():
         deleted_num=res.get("deleted_num"),
         deleted_obs_id=res.get("deleted_obs_id")
     )
+    if not getattr(g, "tenant_slug", None):
+        mall_sourcing.notify_tenants_of_hq_catalog_change(_list_active_tenant_mall_db_paths)
     cats = mall_database.get_mall_categories(active_only=False)
     mall_ops.log_current_admin_action(
         action="PRODUCT_DELETE",
@@ -3007,6 +3032,301 @@ def api_mall_admin_products_delete():
         },
     )
     return jsonify({"status": "ok", "categories": cats}), 200
+
+
+# ==============================================================================
+# 🔗 본사 ↔ 독립 분양몰 상품 소싱 · 진열 토글 · 발주/송장 · 본사 입금 정산 API
+# ==============================================================================
+
+def _resolve_tenant_mall_db_path(slug: str) -> str:
+    clean_slug = str(slug or "").strip().lower()
+    if not clean_slug or ".." in clean_slug or "/" in clean_slug or "\\" in clean_slug:
+        return ""
+    parent_dir = os.path.abspath(os.path.join(BASE_DIR, ".."))
+    cand = os.path.abspath(os.path.join(parent_dir, "data", "tenants", clean_slug, "mall.db"))
+    if os.path.exists(cand):
+        return cand
+    try:
+        if parent_dir not in sys.path:
+            sys.path.insert(0, parent_dir)
+        import database as obs_database
+        t_row = obs_database.get_tenant_by_slug(clean_slug)
+        if t_row and t_row.get("mall_db_path") and os.path.exists(str(t_row["mall_db_path"])):
+            return str(t_row["mall_db_path"])
+    except Exception:
+        pass
+    return ""
+
+
+def _list_active_tenant_mall_db_paths() -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    tenants_root = os.path.abspath(os.path.join(BASE_DIR, "..", "data", "tenants"))
+    if not os.path.isdir(tenants_root):
+        return out
+    try:
+        for entry in os.scandir(tenants_root):
+            if not entry.is_dir():
+                continue
+            cand = os.path.join(entry.path, "mall.db")
+            if os.path.exists(cand):
+                out.append((entry.name.lower(), cand))
+    except OSError:
+        pass
+    return out
+
+
+@app.route("/api/admin/hq-catalog", methods=["GET"])
+def api_mall_admin_hq_catalog():
+    tenant_slug = str(getattr(g, "tenant_slug", "") or "").strip().lower()
+    if not tenant_slug:
+        return jsonify({"status": "error", "message": "독립 분양몰 관리자에서만 본사 상품 카탈로그를 조회할 수 있습니다."}), 400
+    search = str(request.args.get("q") or "").strip()
+    category = str(request.args.get("category") or "ALL").strip()
+    only_unimported = str(request.args.get("only_unimported") or "").strip().lower() in ("1", "true", "yes", "on")
+    res = mall_sourcing.list_hq_catalog_for_tenant(
+        tenant_slug,
+        search=search,
+        category=category,
+        only_unimported=only_unimported,
+    )
+    return jsonify({"status": "ok", **res}), 200
+
+
+@app.route("/api/admin/hq-catalog/import", methods=["POST"])
+def api_mall_admin_hq_catalog_import():
+    tenant_slug = str(getattr(g, "tenant_slug", "") or "").strip().lower()
+    if not tenant_slug:
+        return jsonify({"status": "error", "message": "독립 분양몰 관리자에서만 본사 상품을 가져올 수 있습니다."}), 400
+    data, err_resp = _read_json_dict()
+    if err_resp:
+        return err_resp
+    items = data.get("items")
+    if not isinstance(items, list):
+        if data.get("hq_product_id") is not None:
+            items = [data]
+        else:
+            return jsonify({"status": "error", "message": "가져올 상품 목록(items)이 필요합니다."}), 400
+    res = mall_sourcing.import_hq_products_to_tenant(tenant_slug, items)
+    if not res.get("ok"):
+        return jsonify({
+            "status": "error",
+            "message": res.get("message") or "본사 상품 가져오기에 실패했습니다.",
+            "skipped": res.get("skipped") or [],
+        }), 400
+    imported = res.get("imported") or []
+    for prod in imported:
+        if isinstance(prod, dict) and not prod.get("is_draft"):
+            _sync_mall_product_to_obs_db("upsert", product=prod)
+    cats = mall_database.get_mall_categories(active_only=False)
+    mall_ops.log_current_admin_action(
+        action="HQ_PRODUCT_IMPORT",
+        target_type="product",
+        target_id=",".join(str(p.get("num")) for p in imported if isinstance(p, dict)),
+        detail_dict={
+            "imported_count": len(imported),
+            "skipped_count": len(res.get("skipped") or []),
+            "hq_product_ids": [p.get("source_hq_product_id") for p in imported if isinstance(p, dict)],
+        },
+    )
+    return jsonify({
+        "status": "ok",
+        "imported": imported,
+        "skipped": res.get("skipped") or [],
+        "categories": cats,
+    }), 200
+
+
+@app.route("/api/admin/products/toggle-visibility", methods=["POST"])
+def api_mall_admin_products_toggle_visibility():
+    data, err_resp = _read_json_dict()
+    if err_resp:
+        return err_resp
+    pid = mall_database.parse_strict_int64(data.get("id"), min_val=1)
+    if pid is None:
+        return jsonify({"status": "error", "message": "유효하지 않은 상품 ID입니다."}), 400
+    is_visible = bool(data.get("is_visible"))
+    res = mall_database.toggle_mall_product_visibility(pid, is_visible)
+    if not res.get("ok"):
+        return jsonify({"status": "error", "message": res.get("message") or "진열 상태 변경 실패"}), 400
+    prod = res.get("product")
+    if prod:
+        if is_visible:
+            _sync_mall_product_to_obs_db("upsert", product=prod)
+        elif int(prod.get("obs_product_id") or 0) > 0:
+            if _sync_mall_product_to_obs_db(
+                "delete",
+                deleted_num=prod.get("num"),
+                deleted_obs_id=prod.get("obs_product_id"),
+            ):
+                mall_database.set_mall_product_obs_id(int(prod["id"]), 0)
+        prod = mall_database.get_mall_product_by_num(prod["num"], include_drafts=True) or prod
+    mall_ops.log_current_admin_action(
+        action="PRODUCT_VISIBILITY_TOGGLE",
+        target_type="product",
+        target_id=(prod or {}).get("num") or pid,
+        detail_dict={"id": pid, "is_visible": is_visible},
+    )
+    return jsonify({"status": "ok", "product": prod, "is_visible": is_visible}), 200
+
+
+@app.route("/api/admin/hq-settlements", methods=["GET"])
+def api_mall_admin_tenant_hq_settlements():
+    tenant_slug = str(getattr(g, "tenant_slug", "") or "").strip().lower()
+    if not tenant_slug:
+        return jsonify({"status": "error", "message": "독립 분양몰 관리자 전용 API입니다."}), 400
+    settlement_status = str(request.args.get("settlement_status") or "ALL").strip()
+    search = str(request.args.get("q") or "").strip()
+    res = mall_sourcing.list_tenant_settlements(
+        tenant_slug,
+        settlement_status=settlement_status,
+        search=search,
+    )
+    return jsonify({"status": "ok", **res}), 200
+
+
+@app.route("/api/admin/hq-settlements/report", methods=["POST"])
+def api_mall_admin_tenant_hq_settlements_report():
+    tenant_slug = str(getattr(g, "tenant_slug", "") or "").strip().lower()
+    if not tenant_slug:
+        return jsonify({"status": "error", "message": "독립 분양몰 관리자 전용 API입니다."}), 400
+    data, err_resp = _read_json_dict()
+    if err_resp:
+        return err_resp
+    dispatch_ids = data.get("dispatch_ids")
+    if not isinstance(dispatch_ids, list):
+        if data.get("dispatch_id") is not None:
+            dispatch_ids = [data.get("dispatch_id")]
+        else:
+            dispatch_ids = []
+    remit_amt = data.get("remit_amount")
+    if remit_amt in ("", None):
+        remit_amt = None
+    res = mall_sourcing.report_tenant_settlement(
+        tenant_slug=tenant_slug,
+        dispatch_ids=dispatch_ids,
+        depositor_name=str(data.get("depositor_name") or ""),
+        remit_amount=remit_amt,
+        memo=str(data.get("memo") or ""),
+    )
+    if not res.get("ok"):
+        return jsonify({"status": "error", "message": res.get("message") or "입금 표시 실패"}), int(res.get("http_status") or 400)
+    mall_ops.log_current_admin_action(
+        action="HQ_SETTLEMENT_REPORT",
+        target_type="settlement",
+        target_id=",".join(str(x.get("id")) for x in (res.get("updated") or [])),
+        detail_dict={
+            "dispatch_ids": dispatch_ids,
+            "depositor_name": str(data.get("depositor_name") or ""),
+        },
+    )
+    return jsonify({"status": "ok", "updated": res.get("updated") or []}), 200
+
+
+@app.route("/api/admin/hq-settlements/cancel-report", methods=["POST"])
+def api_mall_admin_tenant_hq_settlements_cancel_report():
+    tenant_slug = str(getattr(g, "tenant_slug", "") or "").strip().lower()
+    if not tenant_slug:
+        return jsonify({"status": "error", "message": "독립 분양몰 관리자 전용 API입니다."}), 400
+    data, err_resp = _read_json_dict()
+    if err_resp:
+        return err_resp
+    did = data.get("dispatch_id")
+    res = mall_sourcing.cancel_tenant_settlement_report(tenant_slug=tenant_slug, dispatch_id=did)
+    if not res.get("ok"):
+        return jsonify({"status": "error", "message": res.get("message") or "입금 표시 취소 실패"}), int(res.get("http_status") or 400)
+    return jsonify({"status": "ok", "dispatch": res.get("dispatch")}), 200
+
+
+@app.route("/api/admin/hq-dispatches", methods=["GET"])
+def api_mall_admin_hq_dispatches():
+    if getattr(g, "tenant_slug", None):
+        return jsonify({"status": "error", "message": "본사 관리자 전용 API입니다."}), 403
+    tenant_filter = str(request.args.get("tenant_slug") or "ALL").strip()
+    settlement_status = str(request.args.get("settlement_status") or "ALL").strip()
+    order_status = str(request.args.get("order_status") or "ALL").strip()
+    search = str(request.args.get("q") or "").strip()
+    res = mall_sourcing.list_hq_dispatches(
+        tenant_slug=tenant_filter,
+        settlement_status=settlement_status,
+        order_status=order_status,
+        search=search,
+    )
+    return jsonify({"status": "ok", **res}), 200
+
+
+@app.route("/api/admin/hq-dispatches/settlement", methods=["POST"])
+def api_mall_admin_hq_dispatches_settlement():
+    if getattr(g, "tenant_slug", None):
+        return jsonify({"status": "error", "message": "본사 관리자 전용 API입니다."}), 403
+    data, err_resp = _read_json_dict()
+    if err_resp:
+        return err_resp
+    dispatch_ids = data.get("dispatch_ids")
+    if not isinstance(dispatch_ids, list):
+        if data.get("dispatch_id") is not None:
+            dispatch_ids = [data.get("dispatch_id")]
+        else:
+            dispatch_ids = []
+    target_status = str(data.get("settlement_status") or "").strip()
+    res = mall_sourcing.update_hq_dispatch_settlement(dispatch_ids, target_status)
+    if not res.get("ok"):
+        return jsonify({"status": "error", "message": res.get("message") or "정산 상태 변경 실패"}), int(res.get("http_status") or 400)
+    mall_ops.log_current_admin_action(
+        action="HQ_DISPATCH_SETTLEMENT",
+        target_type="settlement",
+        target_id=",".join(str(x.get("id")) for x in (res.get("updated") or [])),
+        detail_dict={"settlement_status": target_status, "dispatch_ids": dispatch_ids},
+    )
+    return jsonify({"status": "ok", "updated": res.get("updated") or []}), 200
+
+
+@app.route("/api/admin/hq-dispatches/tracking", methods=["POST"])
+def api_mall_admin_hq_dispatches_tracking():
+    if getattr(g, "tenant_slug", None):
+        return jsonify({"status": "error", "message": "본사 관리자 전용 API입니다."}), 403
+    data, err_resp = _read_json_dict()
+    if err_resp:
+        return err_resp
+    did = data.get("dispatch_id")
+    res = mall_sourcing.update_hq_dispatch_tracking(
+        dispatch_id=did,
+        carrier_code=str(data.get("carrier_code") or ""),
+        carrier_name=str(data.get("carrier_name") or ""),
+        tracking_number=str(data.get("tracking_number") or ""),
+        mark_shipped=bool(data.get("mark_shipped")),
+        tenant_mall_db_resolver=_resolve_tenant_mall_db_path,
+    )
+    if not res.get("ok"):
+        return jsonify({"status": "error", "message": res.get("message") or "송장 등록 실패"}), int(res.get("http_status") or 400)
+    updated_order = res.get("tenant_order")
+    disp = res.get("dispatch") or {}
+    if updated_order and res.get("became_shipped"):
+        try:
+            t_slug = str(disp.get("tenant_slug") or "").strip().lower()
+            t_db = _resolve_tenant_mall_db_path(t_slug)
+            if t_db and os.path.exists(t_db):
+                with mall_database.tenant_mall_db_context(t_db, tenant_slug=t_slug):
+                    mall_notifications.notify_order_shipped(updated_order)
+        except Exception as notify_err:
+            print(f"[MallSourcing] 본사 발주 배송 알림 경고: {notify_err}")
+    mall_ops.log_current_admin_action(
+        action="HQ_DISPATCH_TRACKING",
+        target_type="dispatch",
+        target_id=disp.get("tenant_order_code") or did,
+        detail_dict={
+            "dispatch_id": did,
+            "tenant_slug": disp.get("tenant_slug"),
+            "carrier_code": disp.get("carrier_code"),
+            "tracking_number": disp.get("tracking_number"),
+            "tenant_synced": bool(res.get("tenant_synced")),
+        },
+    )
+    return jsonify({
+        "status": "ok",
+        "dispatch": disp,
+        "tenant_synced": bool(res.get("tenant_synced")),
+        "tenant_order": updated_order,
+    }), 200
 
 
 @app.route("/api/admin/policy-defaults", methods=["GET", "POST"])

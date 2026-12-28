@@ -8,6 +8,15 @@ let adminBanners = mallParseDataset(__admBootEl, 'banners', []);
 let adminSuppliers = mallParseDataset(__admBootEl, 'suppliers', []);
 const adminCarriers = mallParseDataset(__admBootEl, 'carriers', []);
 const adminCurrentUserId = Number(mallParseDataset(__admBootEl, 'currentUserId', 0)) || 0;
+const isTenantMall = Boolean(mallParseDataset(__admBootEl, 'isTenantMall', false));
+let adminHqBank = mallParseDataset(__admBootEl, 'hqBank', {});
+let hqCatalogItems = [];
+let hqCatalogCategories = [];
+let tenantSettlementsData = null;
+let tenantSettlementStatusFilter = 'ALL';
+let hqDispatchesData = null;
+let hqDispatchSettlementFilter = 'ALL';
+let hqDispatchTenantFilter = 'ALL';
 let adminMembers = [];
 let adminSalesData = null;
 let activeSalesSubtab = 'analysis';
@@ -267,9 +276,9 @@ const ALL_ORDER_STATUS_OPTIONS = ['결제대기', '상품준비중', '배송중'
 const ALL_PAYMENT_STATUS_OPTIONS = ['입금대기', '입금완료', '환불대기', '환불완료'];
 
 function switchAdminTab(tabName) {
-    const tabs = ['products', 'categories', 'orders', 'claims', 'banners', 'sales', 'members', 'cs', 'reviews', 'promos', 'restock', 'notifications', 'ops', 'store'];
-    const tMap = { products: 'adminTabProducts', categories: 'adminTabCategories', orders: 'adminTabOrders', claims: 'adminTabClaims', banners: 'adminTabBanners', sales: 'adminTabSales', members: 'adminTabMembers', cs: 'adminTabCs', reviews: 'adminTabReviews', promos: 'adminTabPromos', restock: 'adminTabRestock', notifications: 'adminTabNotifications', ops: 'adminTabOps', store: 'adminTabStore' };
-    const pMap = { products: 'adminPanelProducts', categories: 'adminPanelCategories', orders: 'adminPanelOrders', claims: 'adminPanelClaims', banners: 'adminPanelBanners', sales: 'adminPanelSales', members: 'adminPanelMembers', cs: 'adminPanelCs', reviews: 'adminPanelReviews', promos: 'adminPanelPromos', restock: 'adminPanelRestock', notifications: 'adminPanelNotifications', ops: 'adminPanelOps', store: 'adminPanelStore' };
+    const tabs = ['products', 'categories', 'orders', 'claims', 'banners', 'sales', 'members', 'cs', 'reviews', 'promos', 'restock', 'notifications', 'ops', 'store', 'hq-settlements', 'hq-dispatches'];
+    const tMap = { products: 'adminTabProducts', categories: 'adminTabCategories', orders: 'adminTabOrders', claims: 'adminTabClaims', banners: 'adminTabBanners', sales: 'adminTabSales', members: 'adminTabMembers', cs: 'adminTabCs', reviews: 'adminTabReviews', promos: 'adminTabPromos', restock: 'adminTabRestock', notifications: 'adminTabNotifications', ops: 'adminTabOps', store: 'adminTabStore', 'hq-settlements': 'adminTabTenantSettlements', 'hq-dispatches': 'adminTabHqDispatches' };
+    const pMap = { products: 'adminPanelProducts', categories: 'adminPanelCategories', orders: 'adminPanelOrders', claims: 'adminPanelClaims', banners: 'adminPanelBanners', sales: 'adminPanelSales', members: 'adminPanelMembers', cs: 'adminPanelCs', reviews: 'adminPanelReviews', promos: 'adminPanelPromos', restock: 'adminPanelRestock', notifications: 'adminPanelNotifications', ops: 'adminPanelOps', store: 'adminPanelStore', 'hq-settlements': 'adminPanelTenantSettlements', 'hq-dispatches': 'adminPanelHqDispatches' };
     tabs.forEach(t => {
         const btn = document.getElementById(tMap[t]);
         const panel = document.getElementById(pMap[t]);
@@ -293,6 +302,10 @@ function switchAdminTab(tabName) {
         loadAdminNotificationLogs();
     } else if (tabName === 'ops') {
         loadAdminOpsPanel();
+    } else if (tabName === 'hq-settlements') {
+        loadTenantSettlements();
+    } else if (tabName === 'hq-dispatches') {
+        loadHqDispatches();
     }
 }
 
@@ -554,9 +567,22 @@ function renderAdminProductsList() {
         const supChip = p.supplier_name
             ? `<span class="ax-badge ax-badge-neutral" style="padding:1px 6px; font-size:0.6875rem;">매입: ${window.mallEscapeHtml(p.supplier_name)}</span>`
             : '';
-        const costText = Number(p.cost_price || 0) > 0
-            ? ` · 원가 ${Number(p.cost_price).toLocaleString()}원`
+        const isHqSourced = Boolean(p.is_hq_sourced || Number(p.source_hq_product_id || 0) > 0);
+        const sourceBadge = isHqSourced
+            ? '<span class="ax-badge ax-badge-indigo" style="padding:1px 6px; font-size:0.6875rem;">본사 소싱</span>'
+            : (isTenantMall ? '<span class="ax-badge ax-badge-neutral" style="padding:1px 6px; font-size:0.6875rem;">자체 등록</span>' : '');
+        const discontBadge = p.is_hq_discontinued
+            ? '<span class="ax-badge ax-badge-danger" style="padding:1px 6px; font-size:0.6875rem;">본사 판매중지</span>'
             : '';
+        const visBadge = p.is_draft
+            ? '<span class="ax-badge ax-badge-warning" style="padding:1px 6px; font-size:0.6875rem;">숨김(비노출)</span>'
+            : '<span class="ax-badge ax-badge-success" style="padding:1px 6px; font-size:0.6875rem;">진열 중</span>';
+        const costText = isHqSourced
+            ? ` · 본사 입금가 ${Number(p.hq_supply_price || p.source_hq_cost_price || p.source_hq_price || 0).toLocaleString()}원`
+            : (Number(p.cost_price || 0) > 0 ? ` · 원가 ${Number(p.cost_price).toLocaleString()}원` : '');
+        const visBtnLabel = p.is_draft ? '진열 켜기' : '숨기기';
+        const visBtnNext = p.is_draft ? '1' : '0';
+        const visBtnCls = p.is_draft ? 'ax-btn-primary' : 'ax-btn-secondary';
         return `
             <div class="ax-admin-prod-row">
                 <div class="ax-admin-prod-main">
@@ -564,7 +590,9 @@ function renderAdminProductsList() {
                     <div style="flex:1; min-width:0;">
                         <div style="display:flex; align-items:center; gap:6px; margin-bottom:3px; flex-wrap:wrap;">
                             <span class="ax-code-chip" style="padding:1px 6px; font-size:0.6875rem;">#${Number(p.num)}</span>
-                            ${p.is_draft ? '<span class="ax-badge ax-badge-warning" style="padding:1px 6px; font-size:0.6875rem;">임시저장</span>' : ''}
+                            ${sourceBadge}
+                            ${visBadge}
+                            ${discontBadge}
                             <span class="ax-badge ax-badge-neutral" style="padding:1px 6px; font-size:0.6875rem;">${window.mallEscapeHtml(catName)}</span>
                             ${supChip}
                             ${hasDetail ? `<span class="ax-badge ax-badge-indigo" style="padding:1px 6px; font-size:0.6875rem;">상세이미지 ${dImgs}장</span>` : ''}
@@ -576,6 +604,7 @@ function renderAdminProductsList() {
                     </div>
                 </div>
                 <div class="ax-admin-prod-actions">
+                    <button type="button" data-product-id="${Number(p.id)}" data-next-vis="${visBtnNext}" onclick="toggleAdminProductVisibility(Number(this.dataset.productId), this.dataset.nextVis === '1')" class="ax-btn ${visBtnCls} ax-btn-sm">${visBtnLabel}</button>
                     <a href="${window.__mallUrl('/product/' + Number(p.num))}" target="_blank" rel="noopener noreferrer" class="ax-btn ax-btn-secondary ax-btn-sm">보기</a>
                     <button type="button" data-product-id="${Number(p.id)}" onclick="openAdminProductModal(Number(this.dataset.productId))" class="ax-btn ax-btn-charcoal ax-btn-sm">수정</button>
                     <button type="button" data-product-id="${Number(p.id)}" onclick="deleteAdminProduct(Number(this.dataset.productId))" class="ax-btn ax-btn-danger-soft ax-btn-sm">삭제</button>
@@ -986,6 +1015,18 @@ async function saveAdminPolicyDefaultsNow() {
     }
 }
 
+function setAdminProductSourcingLock(isLocked) {
+    const banner = document.getElementById('adminProdSourcingBanner');
+    if (banner) banner.classList.toggle('ax-is-hidden', !isLocked);
+    ['apName', 'apSupplierId', 'apCostPrice', 'apImageUrl', 'apSpecs', 'apDetailContent', 'apShippingInfo', 'apExchangeInfo', 'apNonReturnableInfo', 'apAsInfo'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.disabled = Boolean(isLocked);
+    });
+    document.querySelectorAll('#apOptionsTbody input, #apOptionsTbody button').forEach(el => {
+        el.disabled = Boolean(isLocked);
+    });
+}
+
 function openAdminProductModal(productId) {
     const modal = document.getElementById('adminProductModal');
     const titleEl = document.getElementById('adminProductModalTitle');
@@ -999,6 +1040,7 @@ function openAdminProductModal(productId) {
     document.getElementById('apMainUploadStatus').innerText = '';
     document.getElementById('apDetailUploadStatus').innerText = '';
     document.getElementById('apDetailImgUrlInput').value = '';
+    let isLockedSourced = false;
 
     if (productId) {
         const prod = adminProducts.find(p => Number(p.id) === Number(productId));
@@ -1006,9 +1048,10 @@ function openAdminProductModal(productId) {
             alert('상품 정보를 찾을 수 없습니다.');
             return;
         }
+        isLockedSourced = Boolean(isTenantMall && (prod.is_hq_sourced || Number(prod.source_hq_product_id || 0) > 0));
         const isDraftProd = Boolean(prod.is_draft);
         document.getElementById('apEditId').value = String(prod.id);
-        if (titleEl) titleEl.innerText = `#${prod.num}번 상품 수정`;
+        if (titleEl) titleEl.innerText = isLockedSourced ? `#${prod.num}번 본사 소싱 상품 가격·진열 수정` : `#${prod.num}번 상품 수정`;
         if (draftBadge) draftBadge.classList.toggle('ax-is-hidden', !isDraftProd);
         if (submitBtn) submitBtn.innerText = isDraftProd ? '판매 등록하기' : '수정 내용 저장';
         document.getElementById('apNum').value = prod.num;
@@ -1020,7 +1063,9 @@ function openAdminProductModal(productId) {
         document.getElementById('apLivePrice').value = prod.live_price || prod.price || 0;
         const supSel = document.getElementById('apSupplierId');
         if (supSel) supSel.value = prod.supplier_id ? String(prod.supplier_id) : '';
-        document.getElementById('apCostPrice').value = prod.cost_price !== undefined && prod.cost_price !== null ? prod.cost_price : 0;
+        document.getElementById('apCostPrice').value = isLockedSourced
+            ? Number(prod.hq_supply_price || prod.source_hq_cost_price || prod.source_hq_price || 0)
+            : (prod.cost_price !== undefined && prod.cost_price !== null ? prod.cost_price : 0);
         document.getElementById('apImageUrl').value = prod.image_url || '';
         syncAdminMainImagePreview(prod.image_url || '');
         document.getElementById('apSpecs').value = prod.specs || '';
@@ -1033,7 +1078,7 @@ function openAdminProductModal(productId) {
         document.getElementById('apAsInfo').value = prod.as_info || '';
         const opts = Array.isArray(prod.options) && prod.options.length > 0
             ? prod.options
-            : [{ color: '기본', size: 'FREE', stock: 10 }];
+            : [{ color: '기본', size: 'FREE', stock: isLockedSourced ? 0 : 10 }];
         opts.forEach(o => addAdminOptionRow(o.color, o.size, o.stock));
     } else {
         document.getElementById('apEditId').value = '';
@@ -1060,6 +1105,7 @@ function openAdminProductModal(productId) {
         applyAdminPolicyDefaultsToForm();
         generateAdminOptionMatrix();
     }
+    setAdminProductSourcingLock(isLockedSourced);
     updateAdminProductMarginPreview();
 
     if (modal) modal.classList.add('is-open');
@@ -3964,4 +4010,611 @@ document.addEventListener('DOMContentLoaded', () => {
     renderAdminClaimsPanel();
     renderAdminBannersList();
     initAdminStoreLogoSettings();
+    const hqModal = document.getElementById('hqCatalogModal');
+    if (hqModal && hqModal.parentElement !== document.body) {
+        document.body.appendChild(hqModal);
+    }
+    if (isTenantMall) {
+        renderTenantHqBankLine();
+        loadTenantSettlements();
+    } else if (document.getElementById('adminTabHqDispatches')) {
+        loadHqDispatches();
+    }
 });
+
+// ==============================================================================
+// 🔗 본사 상품 가져오기 · 진열 토글 · 분양몰 발주/송장 · 본사 입금 정산
+// ==============================================================================
+
+function _settlementBadgeHtml(status) {
+    const st = String(status || '미입금');
+    if (st === '입금확인') return '<span class="ax-badge ax-badge-success">입금확인</span>';
+    if (st === '입금요청') return '<span class="ax-badge ax-badge-warning">입금 확인 대기</span>';
+    if (st === '정산취소') return '<span class="ax-badge ax-badge-neutral">정산취소</span>';
+    return '<span class="ax-badge ax-badge-danger">미입금</span>';
+}
+
+async function toggleAdminProductVisibility(productId, isVisible) {
+    try {
+        const { ok, data } = await mallFetchJson('/api/admin/products/toggle-visibility', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: productId, is_visible: Boolean(isVisible) })
+        });
+        if (!ok || !data || data.status !== 'ok') {
+            alert((data && data.message) || '진열 상태 변경 실패');
+            return;
+        }
+        const updated = data.product;
+        if (updated) {
+            const idx = adminProducts.findIndex(p => Number(p.id) === Number(updated.id));
+            if (idx >= 0) adminProducts[idx] = updated;
+        }
+        renderAdminProductsList();
+        showMallToast(isVisible ? '쇼핑몰·라이브몰·OBS에 진열되었습니다.' : '쇼핑몰·라이브몰·OBS에서 숨김 처리되었습니다.');
+    } catch (err) {
+        alert('진열 상태 변경 오류: ' + err.message);
+    }
+}
+
+let _hqCatalogSearchTimer = null;
+function debouncedLoadHqCatalog() {
+    clearTimeout(_hqCatalogSearchTimer);
+    _hqCatalogSearchTimer = setTimeout(loadHqCatalog, 180);
+}
+
+function openHqCatalogModal() {
+    const modal = document.getElementById('hqCatalogModal');
+    if (!modal) return;
+    modal.classList.add('is-open');
+    loadHqCatalog();
+}
+
+function closeHqCatalogModal() {
+    const modal = document.getElementById('hqCatalogModal');
+    if (modal) modal.classList.remove('is-open');
+}
+
+async function loadHqCatalog() {
+    const listEl = document.getElementById('hqCatalogList');
+    if (listEl) listEl.innerHTML = '<div class="ax-detail-empty-box">본사 상품 목록을 불러오는 중...</div>';
+    const q = String(document.getElementById('hqCatalogSearchInput')?.value || '').trim();
+    const cat = String(document.getElementById('hqCatFilter')?.value || 'ALL');
+    const onlyUn = document.getElementById('hqOnlyUnimportedCheck')?.checked ? '1' : '0';
+    const params = new URLSearchParams({ q, category: cat, only_unimported: onlyUn });
+    try {
+        const { ok, data } = await mallFetchJson(`/api/admin/hq-catalog?${params.toString()}`);
+        if (!ok || !data || data.status !== 'ok') {
+            if (listEl) listEl.innerHTML = `<div class="ax-detail-empty-box">${window.mallEscapeHtml((data && data.message) || '본사 상품 조회 실패')}</div>`;
+            return;
+        }
+        hqCatalogItems = Array.isArray(data.products) ? data.products : [];
+        if (Array.isArray(data.categories) && data.categories.length > 0 && hqCatalogCategories.length === 0) {
+            hqCatalogCategories = data.categories;
+            const catSel = document.getElementById('hqCatFilter');
+            if (catSel) {
+                catSel.innerHTML = '<option value="ALL">전체 카테고리</option>' + hqCatalogCategories.map(c =>
+                    `<option value="${window.mallEscapeHtml(c.code)}">${window.mallEscapeHtml(c.name)}</option>`
+                ).join('');
+            }
+        }
+        renderHqCatalogList();
+    } catch (err) {
+        if (listEl) listEl.innerHTML = `<div class="ax-detail-empty-box">조회 오류: ${window.mallEscapeHtml(err.message)}</div>`;
+    }
+}
+
+function updateHqCatalogMargin(hqPid) {
+    const card = document.querySelector(`.ax-sourcing-cat-card[data-hq-pid="${Number(hqPid)}"]`);
+    if (!card) return;
+    const supply = Number(card.dataset.supplyPrice || 0);
+    const sell = Number(card.querySelector('.js-hq-price')?.value || 0);
+    const live = Number(card.querySelector('.js-hq-live-price')?.value || 0);
+    const marginEl = card.querySelector('.js-hq-margin-preview');
+    if (!marginEl) return;
+    const mSell = sell - supply;
+    const mLive = live - supply;
+    marginEl.textContent = `마진 ${mSell.toLocaleString()}원 / LIVE ${mLive.toLocaleString()}원`;
+}
+
+function updateHqCatalogSelectedCount() {
+    const checked = document.querySelectorAll('.js-hq-select-check:checked').length;
+    const el = document.getElementById('hqCatalogSelectedCount');
+    if (el) el.textContent = `선택 ${checked}개`;
+}
+
+function renderHqCatalogList() {
+    const listEl = document.getElementById('hqCatalogList');
+    if (!listEl) return;
+    if (!hqCatalogItems.length) {
+        listEl.innerHTML = '<div class="ax-detail-empty-box">조건에 맞는 본사 상품이 없습니다.</div>';
+        updateHqCatalogSelectedCount();
+        return;
+    }
+    const catOptsHtml = adminCategories.map(c =>
+        `<option value="${window.mallEscapeHtml(c.code)}">${window.mallEscapeHtml(c.name)}</option>`
+    ).join('') || '<option value="TOP">상의/탑</option>';
+
+    listEl.innerHTML = hqCatalogItems.map(p => {
+        const pid = Number(p.hq_product_id);
+        const already = Boolean(p.already_imported);
+        const safeImg = window.mallSafeImageUrl(p.image_url);
+        const thumb = safeImg
+            ? `<img src="${window.mallEscapeHtml(safeImg)}" alt="${window.mallEscapeHtml(p.name)}" class="ax-sourcing-cat-thumb">`
+            : `<div class="ax-sourcing-cat-thumb"></div>`;
+        const optSummary = Array.isArray(p.options) && p.options.length
+            ? p.options.map(o => `${o.color}/${o.size}: ${Number(o.stock || 0)}개`).join(', ')
+            : '옵션 없음';
+        const supply = Number(p.hq_supply_price || p.hq_cost_price || p.hq_price || 0);
+        const sellInit = Number(p.tenant_price || p.hq_price || 0);
+        const liveInit = Number(p.tenant_live_price || p.hq_live_price || sellInit);
+        const stateBadge = already
+            ? `<span class="ax-badge ax-badge-success">이미 가져옴 (#${Number(p.tenant_num || 0)})</span>`
+            : (p.is_sold_out ? '<span class="ax-badge ax-badge-danger">품절</span>' : `<span class="ax-badge ax-badge-indigo ax-num">실시간 재고 ${Number(p.total_stock || 0)}개</span>`);
+        return `
+            <div class="ax-sourcing-cat-card ${already ? 'is-imported' : ''}" data-hq-pid="${pid}" data-supply-price="${supply}">
+                <div class="ax-sourcing-cat-top">
+                    <input type="checkbox" class="js-hq-select-check" value="${pid}" ${already ? 'disabled' : ''} onchange="updateHqCatalogSelectedCount()">
+                    ${thumb}
+                    <div class="ax-sourcing-cat-meta">
+                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:2px;">
+                            <span class="ax-code-chip">#${Number(p.num)}</span>
+                            <span class="ax-badge ax-badge-neutral">${window.mallEscapeHtml(p.category_name || p.category)}</span>
+                            ${stateBadge}
+                        </div>
+                        <div class="ax-sourcing-cat-name">${window.mallEscapeHtml(p.name)}</div>
+                        <div class="ax-sourcing-cat-ref ax-num">
+                            본사 판매가 ${Number(p.hq_price || 0).toLocaleString()}원 · LIVE ${Number(p.hq_live_price || 0).toLocaleString()}원 · <strong>본사 입금가 ${supply.toLocaleString()}원</strong>
+                        </div>
+                        <div class="ax-sourcing-cat-ref ax-num">${window.mallEscapeHtml(optSummary)}</div>
+                    </div>
+                </div>
+                ${already ? '' : `
+                <div class="ax-sourcing-cat-inputs">
+                    <div>
+                        <label class="ax-label">내 쇼핑몰 판매가</label>
+                        <input type="number" class="ax-input ax-input-compact ax-num js-hq-price" min="0" value="${sellInit}" oninput="updateHqCatalogMargin(${pid})">
+                    </div>
+                    <div>
+                        <label class="ax-label">내 라이브 특가</label>
+                        <input type="number" class="ax-input ax-input-compact ax-num js-hq-live-price" min="0" value="${liveInit}" oninput="updateHqCatalogMargin(${pid})">
+                    </div>
+                    <div>
+                        <label class="ax-label">분양몰 카테고리</label>
+                        <select class="ax-select ax-select-compact js-hq-category">${catOptsHtml}</select>
+                    </div>
+                    <div>
+                        <div class="ax-sourcing-margin-pill ax-num js-hq-margin-preview">마진 ${(sellInit - supply).toLocaleString()}원 / LIVE ${(liveInit - supply).toLocaleString()}원</div>
+                    </div>
+                </div>`}
+            </div>
+        `;
+    }).join('');
+    updateHqCatalogSelectedCount();
+}
+
+async function importSelectedHqProducts() {
+    const checks = Array.from(document.querySelectorAll('.js-hq-select-check:checked'));
+    if (!checks.length) {
+        alert('가져올 본사 상품을 1개 이상 선택해 주세요.');
+        return;
+    }
+    const items = checks.map(chk => {
+        const pid = Number(chk.value);
+        const card = document.querySelector(`.ax-sourcing-cat-card[data-hq-pid="${pid}"]`);
+        const price = Math.max(0, Number(card?.querySelector('.js-hq-price')?.value || 0));
+        const livePrice = Math.max(0, Number(card?.querySelector('.js-hq-live-price')?.value || 0)) || price;
+        const category = String(card?.querySelector('.js-hq-category')?.value || '').trim();
+        return { hq_product_id: pid, price, live_price: livePrice, category, is_visible: true };
+    });
+    const btn = document.getElementById('btnImportSelectedHqProducts');
+    if (btn) { btn.disabled = true; btn.innerText = '가져오는 중...'; }
+    try {
+        const { ok, data } = await mallFetchJson('/api/admin/hq-catalog/import', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items })
+        });
+        if (!ok || !data || data.status !== 'ok') {
+            alert((data && data.message) || '본사 상품 가져오기 실패');
+            return;
+        }
+        const imported = Array.isArray(data.imported) ? data.imported : [];
+        imported.forEach(p => {
+            const idx = adminProducts.findIndex(x => Number(x.id) === Number(p.id));
+            if (idx >= 0) adminProducts[idx] = p;
+            else adminProducts.push(p);
+        });
+        adminProducts.sort((a, b) => Number(a.num) - Number(b.num));
+        renderAdminProductsList();
+        showMallToast(`${imported.length}개 본사 상품을 내 쇼핑몰·라이브몰·OBS로 가져왔습니다.`);
+        await loadHqCatalog();
+    } catch (err) {
+        alert('가져오기 오류: ' + err.message);
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerText = '선택 상품 내 쇼핑몰로 가져오기'; }
+    }
+}
+
+function renderTenantHqBankLine() {
+    const el = document.getElementById('tenantHqBankLine');
+    if (!el) return;
+    const b = adminHqBank || {};
+    const bankLine = [b.bank_name, b.bank_account].filter(Boolean).join(' ');
+    const holder = b.bank_holder ? ` (예금주: ${b.bank_holder})` : '';
+    el.textContent = bankLine ? `${bankLine}${holder}` : '본사 계좌 정보가 아직 등록되지 않았습니다.';
+}
+
+function copyTenantHqBankAccount() {
+    const b = adminHqBank || {};
+    const txt = [b.bank_name, b.bank_account, b.bank_holder].filter(Boolean).join(' ');
+    if (!txt) return;
+    navigator.clipboard?.writeText(txt).then(() => showMallToast('본사 입금 계좌가 복사되었습니다.')).catch(() => {});
+}
+
+let _tsSearchTimer = null;
+function debouncedLoadTenantSettlements() {
+    clearTimeout(_tsSearchTimer);
+    _tsSearchTimer = setTimeout(loadTenantSettlements, 180);
+}
+
+function setTenantSettlementFilter(status) {
+    tenantSettlementStatusFilter = status || 'ALL';
+    document.querySelectorAll('#tsStatusTabs [data-ts-status]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tsStatus === tenantSettlementStatusFilter);
+    });
+    loadTenantSettlements();
+}
+
+async function loadTenantSettlements() {
+    const listEl = document.getElementById('tenantSettlementsList');
+    const q = String(document.getElementById('tsSearchInput')?.value || '').trim();
+    const params = new URLSearchParams({ settlement_status: tenantSettlementStatusFilter, q });
+    try {
+        const { ok, data } = await mallFetchJson(`/api/admin/hq-settlements?${params.toString()}`);
+        if (!ok || !data || data.status !== 'ok') {
+            if (listEl) listEl.innerHTML = `<div class="ax-detail-empty-box">${window.mallEscapeHtml((data && data.message) || '정산 내역 조회 실패')}</div>`;
+            return;
+        }
+        tenantSettlementsData = data;
+        if (data.hq_bank) {
+            adminHqBank = data.hq_bank;
+            renderTenantHqBankLine();
+        }
+        const s = data.summary || {};
+        const tabCnt = document.getElementById('adminTabTenantSettlementsCount');
+        if (tabCnt) tabCnt.textContent = String(s.unpaid_count || 0);
+        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+        setTxt('tsKpiUnpaidAmt', `${Number(s.unpaid_amount || 0).toLocaleString()}원`);
+        setTxt('tsKpiUnpaidCnt', `${Number(s.unpaid_count || 0)}건`);
+        setTxt('tsKpiReportedAmt', `${Number(s.reported_amount || 0).toLocaleString()}원`);
+        setTxt('tsKpiReportedCnt', `${Number(s.reported_count || 0)}건`);
+        setTxt('tsKpiConfirmedAmt', `${Number(s.confirmed_amount || 0).toLocaleString()}원`);
+        setTxt('tsKpiConfirmedCnt', `${Number(s.confirmed_count || 0)}건`);
+        renderTenantSettlementsList();
+    } catch (err) {
+        if (listEl) listEl.innerHTML = `<div class="ax-detail-empty-box">정산 조회 오류: ${window.mallEscapeHtml(err.message)}</div>`;
+    }
+}
+
+function updateTenantSettlementSelectedSummary() {
+    let cnt = 0;
+    let total = 0;
+    document.querySelectorAll('.js-ts-check:checked').forEach(chk => {
+        cnt += 1;
+        total += Number(chk.dataset.supplyAmt || 0);
+    });
+    const el = document.getElementById('tsSelectedSummary');
+    if (el) el.textContent = `선택 ${cnt}건 · ${total.toLocaleString()}원`;
+}
+
+function renderTenantSettlementsList() {
+    const listEl = document.getElementById('tenantSettlementsList');
+    if (!listEl) return;
+    const rows = (tenantSettlementsData && Array.isArray(tenantSettlementsData.dispatches)) ? tenantSettlementsData.dispatches : [];
+    if (!rows.length) {
+        listEl.innerHTML = '<div class="ax-detail-empty-box">표시할 본사 정산·입금 내역이 없습니다.</div>';
+        updateTenantSettlementSelectedSummary();
+        return;
+    }
+    listEl.innerHTML = rows.map(d => {
+        const did = Number(d.id);
+        const sst = String(d.settlement_status || '미입금');
+        const canReport = (sst === '미입금');
+        const canCancelReport = (sst === '입금요청');
+        const itemsHtml = (d.items || []).map(it =>
+            `<div class="ax-num">#${Number(it.hq_product_num || 0)} ${window.mallEscapeHtml(it.product_name || '')} (${window.mallEscapeHtml(it.color || '-')}/${window.mallEscapeHtml(it.size || '-')}) × ${Number(it.quantity || 1)} — 본사입금 ${Number(it.hq_supply_line_total || 0).toLocaleString()}원</div>`
+        ).join('');
+        const remitInfo = d.remit_depositor
+            ? `<span class="ax-num">입금자: <strong>${window.mallEscapeHtml(d.remit_depositor)}</strong>${d.remit_reported_at ? ` · ${window.mallEscapeHtml(d.remit_reported_at)}` : ''}</span>`
+            : '';
+        const trackingInfo = d.tracking_number
+            ? `<span class="ax-badge ax-badge-indigo ax-num">${window.mallEscapeHtml(d.carrier_name || d.carrier_code)} ${window.mallEscapeHtml(d.tracking_number)}</span>`
+            : '';
+        return `
+            <div class="ax-sourcing-order-card">
+                <div class="ax-sourcing-order-head">
+                    <div class="ax-sourcing-order-meta">
+                        ${canReport ? `<input type="checkbox" class="js-ts-check" value="${did}" data-supply-amt="${Number(d.total_supply_amount || 0)}" onchange="updateTenantSettlementSelectedSummary()">` : ''}
+                        <span class="ax-code-chip">${window.mallEscapeHtml(d.tenant_order_code)}</span>
+                        ${_settlementBadgeHtml(sst)}
+                        <span class="ax-badge ax-badge-neutral">${window.mallEscapeHtml(d.order_status)}</span>
+                        ${trackingInfo}
+                    </div>
+                    <span class="ax-num" style="font-size:0.78rem; color:var(--ax-text-muted);">${window.mallEscapeHtml(d.created_at || '')}</span>
+                </div>
+                <div class="ax-sourcing-order-items">${itemsHtml}</div>
+                <div class="ax-sourcing-order-amounts ax-num">
+                    <span>본사 입금해야 할 금액: <strong style="color:var(--ax-accent-primary);">${Number(d.total_supply_amount || 0).toLocaleString()}원</strong></span>
+                    <span>셀러 판매액: <strong>${Number(d.total_seller_amount || 0).toLocaleString()}원</strong></span>
+                    <span>예상 마진: <strong>${Number(d.margin_amount || 0).toLocaleString()}원</strong></span>
+                    <span>구매자: ${window.mallEscapeHtml(d.buyer_name || '')}</span>
+                </div>
+                <div class="ax-sourcing-order-actions">
+                    <div>${remitInfo}</div>
+                    <div class="ax-sourcing-inline-form">
+                        ${canReport ? `<button type="button" class="ax-btn ax-btn-primary ax-btn-sm" onclick="reportSingleTenantSettlement(${did}, ${Number(d.total_supply_amount || 0)})">본사 입금 완료 표시</button>` : ''}
+                        ${canCancelReport ? `<button type="button" class="ax-btn ax-btn-secondary ax-btn-sm" onclick="cancelTenantSettlementReport(${did})">입금 표시 취소</button>` : ''}
+                    </div>
+                </div>
+            </div>
+        `;
+    }).join('');
+    updateTenantSettlementSelectedSummary();
+}
+
+async function reportSingleTenantSettlement(dispatchId, supplyAmt) {
+    const depositor = String(prompt(`본사 입금자명을 입력해 주세요. (입금 예정액: ${Number(supplyAmt || 0).toLocaleString()}원)`, '') || '').trim();
+    if (!depositor) return;
+    try {
+        const { ok, data } = await mallFetchJson('/api/admin/hq-settlements/report', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dispatch_ids: [dispatchId], depositor_name: depositor, remit_amount: supplyAmt })
+        });
+        if (!ok || !data || data.status !== 'ok') {
+            alert((data && data.message) || '입금 완료 표시 실패');
+            return;
+        }
+        showMallToast('본사 입금 완료(확인 대기)로 표시되었습니다.');
+        loadTenantSettlements();
+    } catch (err) {
+        alert('입금 표시 오류: ' + err.message);
+    }
+}
+
+async function submitBulkTenantSettlementReport() {
+    const ids = Array.from(document.querySelectorAll('.js-ts-check:checked')).map(c => Number(c.value));
+    if (!ids.length) {
+        alert('입금 완료 표시할 정산 건을 선택해 주세요.');
+        return;
+    }
+    const depositor = String(document.getElementById('tsBulkDepositor')?.value || '').trim();
+    if (!depositor) {
+        alert('입금자명을 입력해 주세요.');
+        document.getElementById('tsBulkDepositor')?.focus();
+        return;
+    }
+    const memo = String(document.getElementById('tsBulkMemo')?.value || '').trim();
+    try {
+        const { ok, data } = await mallFetchJson('/api/admin/hq-settlements/report', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dispatch_ids: ids, depositor_name: depositor, memo })
+        });
+        if (!ok || !data || data.status !== 'ok') {
+            alert((data && data.message) || '일괄 입금 표시 실패');
+            return;
+        }
+        const memoEl = document.getElementById('tsBulkMemo');
+        if (memoEl) memoEl.value = '';
+        showMallToast(`${ids.length}건이 본사 입금 확인 대기로 표시되었습니다.`);
+        loadTenantSettlements();
+    } catch (err) {
+        alert('일괄 입금 표시 오류: ' + err.message);
+    }
+}
+
+async function cancelTenantSettlementReport(dispatchId) {
+    if (!confirm('입금 완료 표시를 취소하고 미입금 상태로 되돌릴까요?')) return;
+    try {
+        const { ok, data } = await mallFetchJson('/api/admin/hq-settlements/cancel-report', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dispatch_id: dispatchId })
+        });
+        if (!ok || !data || data.status !== 'ok') {
+            alert((data && data.message) || '입금 표시 취소 실패');
+            return;
+        }
+        showMallToast('미입금 상태로 되돌렸습니다.');
+        loadTenantSettlements();
+    } catch (err) {
+        alert('취소 오류: ' + err.message);
+    }
+}
+
+let _hqDispSearchTimer = null;
+function debouncedLoadHqDispatches() {
+    clearTimeout(_hqDispSearchTimer);
+    _hqDispSearchTimer = setTimeout(loadHqDispatches, 180);
+}
+
+function setHqDispatchSettlementFilter(status) {
+    hqDispatchSettlementFilter = status || 'ALL';
+    document.querySelectorAll('#hqDispStatusTabs [data-hq-status]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.hqStatus === hqDispatchSettlementFilter);
+    });
+    loadHqDispatches();
+}
+
+function selectHqDispatchTenantChip(slug) {
+    hqDispatchTenantFilter = slug || 'ALL';
+    const sel = document.getElementById('hqDispTenantFilter');
+    if (sel) sel.value = hqDispatchTenantFilter;
+    loadHqDispatches();
+}
+
+async function loadHqDispatches() {
+    const listEl = document.getElementById('hqDispatchesList');
+    const tenantSelVal = String(document.getElementById('hqDispTenantFilter')?.value || hqDispatchTenantFilter || 'ALL');
+    hqDispatchTenantFilter = tenantSelVal;
+    const orderStatus = String(document.getElementById('hqDispOrderFilter')?.value || 'ALL');
+    const q = String(document.getElementById('hqDispSearchInput')?.value || '').trim();
+    const params = new URLSearchParams({
+        tenant_slug: tenantSelVal,
+        settlement_status: hqDispatchSettlementFilter,
+        order_status: orderStatus,
+        q
+    });
+    try {
+        const { ok, data } = await mallFetchJson(`/api/admin/hq-dispatches?${params.toString()}`);
+        if (!ok || !data || data.status !== 'ok') {
+            if (listEl) listEl.innerHTML = `<div class="ax-detail-empty-box">${window.mallEscapeHtml((data && data.message) || '발주·정산 조회 실패')}</div>`;
+            return;
+        }
+        hqDispatchesData = data;
+        const s = data.summary || {};
+        const tabCnt = document.getElementById('adminTabHqDispatchesCount');
+        if (tabCnt) tabCnt.textContent = String(s.receivable_count || 0);
+        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+        setTxt('hqKpiReceivableAmt', `${Number(s.receivable_total || 0).toLocaleString()}원`);
+        setTxt('hqKpiReceivableCnt', `${Number(s.receivable_count || 0)}건`);
+        setTxt('hqKpiUnpaidAmt', `${Number(s.unpaid_amount || 0).toLocaleString()}원`);
+        setTxt('hqKpiUnpaidCnt', `${Number(s.unpaid_count || 0)}건`);
+        setTxt('hqKpiReportedAmt', `${Number(s.reported_amount || 0).toLocaleString()}원`);
+        setTxt('hqKpiReportedCnt', `${Number(s.reported_count || 0)}건`);
+        setTxt('hqKpiConfirmedAmt', `${Number(s.confirmed_amount || 0).toLocaleString()}원`);
+        setTxt('hqKpiConfirmedCnt', `${Number(s.confirmed_count || 0)}건`);
+
+        const byTenant = Array.isArray(data.by_tenant) ? data.by_tenant : [];
+        const sel = document.getElementById('hqDispTenantFilter');
+        if (sel) {
+            const curVal = sel.value || 'ALL';
+            sel.innerHTML = '<option value="ALL">전체 분양몰</option>' + byTenant.map(t =>
+                `<option value="${window.mallEscapeHtml(t.tenant_slug)}">${window.mallEscapeHtml(t.tenant_brand_name || t.tenant_slug)} (${t.tenant_slug})</option>`
+            ).join('');
+            sel.value = curVal;
+        }
+        const chipBox = document.getElementById('hqDispatchTenantSummary');
+        if (chipBox) {
+            chipBox.innerHTML = byTenant.length
+                ? `<button type="button" class="ax-sourcing-tenant-chip ${hqDispatchTenantFilter === 'ALL' ? 'active' : ''}" onclick="selectHqDispatchTenantChip('ALL')">전체 분양몰</button>` +
+                  byTenant.map(t =>
+                      `<button type="button" class="ax-sourcing-tenant-chip ax-num ${hqDispatchTenantFilter === t.tenant_slug ? 'active' : ''}" onclick="selectHqDispatchTenantChip('${window.mallEscapeHtml(t.tenant_slug)}')">${window.mallEscapeHtml(t.tenant_brand_name || t.tenant_slug)} · 받을 금액 ${Number(t.receivable_amount || 0).toLocaleString()}원</button>`
+                  ).join('')
+                : '';
+        }
+        renderHqDispatchesList();
+    } catch (err) {
+        if (listEl) listEl.innerHTML = `<div class="ax-detail-empty-box">조회 오류: ${window.mallEscapeHtml(err.message)}</div>`;
+    }
+}
+
+function renderHqDispatchesList() {
+    const listEl = document.getElementById('hqDispatchesList');
+    if (!listEl) return;
+    const rows = (hqDispatchesData && Array.isArray(hqDispatchesData.dispatches)) ? hqDispatchesData.dispatches : [];
+    if (!rows.length) {
+        listEl.innerHTML = '<div class="ax-detail-empty-box">조건에 맞는 분양몰 발주·정산 내역이 없습니다.</div>';
+        return;
+    }
+    const carrierOpts = (adminCarriers || []).map(c =>
+        `<option value="${window.mallEscapeHtml(c.code)}">${window.mallEscapeHtml(c.name)}</option>`
+    ).join('');
+    listEl.innerHTML = rows.map(d => {
+        const did = Number(d.id);
+        const sst = String(d.settlement_status || '미입금');
+        const isCancelled = (sst === '정산취소' || d.order_status === '주문취소' || d.order_status === '환불완료');
+        const itemsHtml = (d.items || []).map(it =>
+            `<div class="ax-num">#${Number(it.hq_product_num || 0)} ${window.mallEscapeHtml(it.product_name || '')} (${window.mallEscapeHtml(it.color || '-')}/${window.mallEscapeHtml(it.size || '-')}) × ${Number(it.quantity || 1)} — 공급가 ${Number(it.hq_supply_line_total || 0).toLocaleString()}원</div>`
+        ).join('');
+        const remitNote = d.remit_depositor
+            ? `<div class="ax-num" style="font-size:0.79rem; color:var(--ax-text-secondary);">셀러 입금표시: <strong>${window.mallEscapeHtml(d.remit_depositor)}</strong> · ${Number(d.remit_amount || d.total_supply_amount || 0).toLocaleString()}원 ${d.remit_memo ? `(${window.mallEscapeHtml(d.remit_memo)})` : ''} ${d.remit_reported_at ? `· ${window.mallEscapeHtml(d.remit_reported_at)}` : ''}</div>`
+            : '';
+        return `
+            <div class="ax-sourcing-order-card" data-dispatch-id="${did}">
+                <div class="ax-sourcing-order-head">
+                    <div class="ax-sourcing-order-meta">
+                        <span class="ax-badge ax-badge-indigo">${window.mallEscapeHtml(d.tenant_brand_name || d.tenant_slug)} (${window.mallEscapeHtml(d.tenant_slug)})</span>
+                        <span class="ax-code-chip">${window.mallEscapeHtml(d.tenant_order_code)}</span>
+                        ${_settlementBadgeHtml(sst)}
+                        <span class="ax-badge ax-badge-neutral">${window.mallEscapeHtml(d.order_status)}</span>
+                    </div>
+                    <span class="ax-num" style="font-size:0.78rem; color:var(--ax-text-muted);">${window.mallEscapeHtml(d.created_at || '')}</span>
+                </div>
+                <div class="ax-sourcing-order-items">
+                    ${itemsHtml}
+                    <div style="color:var(--ax-text-secondary); margin-top:4px;">배송지: ${window.mallEscapeHtml(d.buyer_name)} (${window.mallEscapeHtml(d.buyer_phone)}) · ${window.mallEscapeHtml([d.zipcode, d.address, d.address_detail].filter(Boolean).join(' '))}</div>
+                </div>
+                <div class="ax-sourcing-order-amounts ax-num">
+                    <span>입금 받아야 할 금액: <strong style="color:var(--ax-accent-primary);">${Number(d.total_supply_amount || 0).toLocaleString()}원</strong></span>
+                    <span>셀러 판매액: <strong>${Number(d.total_seller_amount || 0).toLocaleString()}원</strong></span>
+                </div>
+                ${remitNote}
+                <div class="ax-sourcing-order-actions">
+                    <div class="ax-sourcing-inline-form">
+                        ${!isCancelled && sst !== '입금확인' ? `<button type="button" class="ax-btn ax-btn-primary ax-btn-sm" onclick="updateHqDispatchSettlement(${did}, '입금확인')">입금 확인 완료</button>` : ''}
+                        ${!isCancelled && sst !== '미입금' ? `<button type="button" class="ax-btn ax-btn-secondary ax-btn-sm" onclick="updateHqDispatchSettlement(${did}, '미입금')">미입금으로 변경</button>` : ''}
+                    </div>
+                    ${!isCancelled ? `
+                    <div class="ax-sourcing-inline-form">
+                        <select class="ax-select ax-select-compact js-hq-carrier" data-init="${window.mallEscapeHtml(d.carrier_code || '')}">
+                            <option value="">택배사</option>
+                            ${carrierOpts}
+                        </select>
+                        <input type="text" class="ax-input ax-input-compact ax-num js-hq-tracking" placeholder="운송장 번호" value="${window.mallEscapeHtml(d.tracking_number || '')}">
+                        <button type="button" class="ax-btn ax-btn-charcoal ax-btn-sm" onclick="saveHqDispatchTracking(${did}, true)">송장 저장·배송중</button>
+                    </div>` : ''}
+                </div>
+            </div>
+        `;
+    }).join('');
+    document.querySelectorAll('#hqDispatchesList .js-hq-carrier').forEach(sel => {
+        if (sel.dataset.init) sel.value = sel.dataset.init;
+    });
+}
+
+async function updateHqDispatchSettlement(dispatchId, targetStatus) {
+    try {
+        const { ok, data } = await mallFetchJson('/api/admin/hq-dispatches/settlement', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ dispatch_ids: [dispatchId], settlement_status: targetStatus })
+        });
+        if (!ok || !data || data.status !== 'ok') {
+            alert((data && data.message) || '정산 상태 변경 실패');
+            return;
+        }
+        showMallToast(`정산 상태가 [${targetStatus}]으로 변경되었습니다.`);
+        loadHqDispatches();
+    } catch (err) {
+        alert('정산 변경 오류: ' + err.message);
+    }
+}
+
+async function saveHqDispatchTracking(dispatchId, markShipped) {
+    const card = document.querySelector(`.ax-sourcing-order-card[data-dispatch-id="${Number(dispatchId)}"]`);
+    const carrierCode = String(card?.querySelector('.js-hq-carrier')?.value || '').trim();
+    const trackingNumber = String(card?.querySelector('.js-hq-tracking')?.value || '').trim();
+    try {
+        const { ok, data } = await mallFetchJson('/api/admin/hq-dispatches/tracking', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                dispatch_id: dispatchId,
+                carrier_code: carrierCode,
+                tracking_number: trackingNumber,
+                mark_shipped: Boolean(markShipped)
+            })
+        });
+        if (!ok || !data || data.status !== 'ok') {
+            alert((data && data.message) || '송장 등록 실패');
+            return;
+        }
+        showMallToast(data.tenant_synced ? '송장이 저장되고 분양몰 주문에 자동 반영되었습니다.' : '송장이 저장되었습니다.');
+        loadHqDispatches();
+    } catch (err) {
+        alert('송장 저장 오류: ' + err.message);
+    }
+}

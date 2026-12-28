@@ -523,6 +523,10 @@ def init_mall_db(db_path: Optional[str] = None, create_default_admin: bool = Tru
                 ("mall_products", "non_returnable_info", "TEXT DEFAULT ''"),
                 ("mall_products", "as_info", "TEXT DEFAULT ''"),
                 ("mall_products", "is_draft", "INTEGER NOT NULL DEFAULT 0"),
+                ("mall_products", "source_hq_product_id", "INTEGER NOT NULL DEFAULT 0"),
+                ("mall_products", "source_hq_product_num", "INTEGER NOT NULL DEFAULT 0"),
+                ("mall_products", "source_hq_price", "INTEGER NOT NULL DEFAULT 0"),
+                ("mall_products", "source_hq_cost_price", "INTEGER NOT NULL DEFAULT 0"),
                 ("mall_reviews", "user_id", "INTEGER DEFAULT NULL"),
                 ("mall_reviews", "images", "TEXT NOT NULL DEFAULT '[]'"),
                 ("mall_reviews", "image_url", "TEXT NOT NULL DEFAULT ''"),
@@ -558,6 +562,7 @@ def init_mall_db(db_path: Optional[str] = None, create_default_admin: bool = Tru
                 ("mall_order_items", "unit_cost", "INTEGER NOT NULL DEFAULT 0"),
                 ("mall_order_items", "cost_total", "INTEGER NOT NULL DEFAULT 0"),
                 ("mall_order_items", "supplier_id", "INTEGER DEFAULT NULL"),
+                ("mall_order_items", "source_hq_product_id", "INTEGER NOT NULL DEFAULT 0"),
                 ("mall_order_items", "supplier_name", "TEXT DEFAULT ''"),
             ]:
                 try:
@@ -670,6 +675,46 @@ def init_mall_db(db_path: Optional[str] = None, create_default_admin: bool = Tru
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_mall_orders_created_pay ON mall_orders (created_at, payment_status, order_status)"
             )
+
+            # 14-B. 본사 ↔ 분양몰 소싱 발주·송장·본사 입금 정산 원장 (hq_tenant_dispatches)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS hq_tenant_dispatches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    tenant_slug TEXT NOT NULL,
+                    tenant_brand_name TEXT DEFAULT '',
+                    tenant_order_id INTEGER NOT NULL,
+                    tenant_order_code TEXT NOT NULL,
+                    buyer_name TEXT NOT NULL,
+                    buyer_phone TEXT NOT NULL,
+                    zipcode TEXT DEFAULT '',
+                    address TEXT NOT NULL,
+                    address_detail TEXT DEFAULT '',
+                    delivery_memo TEXT DEFAULT '',
+                    items_json TEXT NOT NULL DEFAULT '[]',
+                    total_qty INTEGER NOT NULL DEFAULT 0,
+                    total_supply_amount INTEGER NOT NULL DEFAULT 0,
+                    total_seller_amount INTEGER NOT NULL DEFAULT 0,
+                    payment_status TEXT NOT NULL DEFAULT '입금대기',
+                    order_status TEXT NOT NULL DEFAULT '결제대기',
+                    carrier_code TEXT DEFAULT '',
+                    carrier_name TEXT DEFAULT '',
+                    tracking_number TEXT DEFAULT '',
+                    shipped_at TEXT DEFAULT '',
+                    stock_restored INTEGER NOT NULL DEFAULT 0,
+                    settlement_status TEXT NOT NULL DEFAULT '미입금',
+                    remit_amount INTEGER NOT NULL DEFAULT 0,
+                    remit_depositor TEXT DEFAULT '',
+                    remit_memo TEXT DEFAULT '',
+                    remit_reported_at TEXT DEFAULT '',
+                    remit_confirmed_at TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(tenant_slug, tenant_order_code)
+                )
+            """)
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_hq_disp_tenant ON hq_tenant_dispatches(tenant_slug)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_hq_disp_settlement ON hq_tenant_dispatches(settlement_status)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_hq_disp_order_status ON hq_tenant_dispatches(order_status)")
 
             # 15. 회원 다중 배송지 주소록 (mall_user_addresses)
             cur.execute("""
@@ -1103,10 +1148,22 @@ def _format_product_row(prow, opt_rows, supplier_map: dict[int, str] | None = No
 
     img_url = str(prow["image_url"] or "").strip()
     detail_images = _parse_detail_images(prow["detail_images"] if "detail_images" in keys else [])
+    src_hq_pid = max(0, int(prow["source_hq_product_id"] or 0)) if "source_hq_product_id" in keys and prow["source_hq_product_id"] is not None else 0
+    src_hq_num = max(0, int(prow["source_hq_product_num"] or 0)) if "source_hq_product_num" in keys and prow["source_hq_product_num"] is not None else 0
+    src_hq_price = max(0, int(prow["source_hq_price"] or 0)) if "source_hq_price" in keys and prow["source_hq_price"] is not None else 0
+    src_hq_cost = max(0, int(prow["source_hq_cost_price"] or 0)) if "source_hq_cost_price" in keys and prow["source_hq_cost_price"] is not None else 0
+    hq_supply_p = (src_hq_cost if src_hq_cost > 0 else src_hq_price) if src_hq_pid > 0 else 0
 
     return {
         "id": prow["id"],
         "obs_product_id": prow["obs_product_id"],
+        "source_hq_product_id": src_hq_pid,
+        "source_hq_product_num": src_hq_num,
+        "source_hq_price": src_hq_price,
+        "source_hq_cost_price": src_hq_cost,
+        "hq_supply_price": hq_supply_p,
+        "is_hq_sourced": src_hq_pid > 0,
+        "is_hq_discontinued": False,
         "num": prow["num"],
         "name": prow["name"],
         "category": prow["category"] or "TOP",
@@ -1268,7 +1325,7 @@ def upsert_product_from_obs(prod_data):
                 prev_total = 0
                 if existing:
                     mall_pid = existing["id"]
-                    if "options" in prod_data and isinstance(prod_data["options"], list):
+                    if (not is_locked_hq_sourced) and "options" in prod_data and isinstance(prod_data["options"], list):
                         prev_stocks, prev_total = _snapshot_product_option_stocks(cur, int(mall_pid))
                     ext_keys = set(existing.keys())
                     existing_cat = str(existing["category"] or "").strip().upper() if "category" in ext_keys else ""
@@ -2217,15 +2274,24 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
                     return {"ok": False, "message": f"이미 #{target_num}번 상품이 등록되어 있습니다."}
 
             ext_keys = set(existing.keys())
+            existing_src_hq_pid = (
+                max(0, int(existing["source_hq_product_id"] or 0))
+                if "source_hq_product_id" in ext_keys and existing["source_hq_product_id"] is not None
+                else 0
+            )
+            is_locked_hq_sourced = bool(get_mall_tenant_slug_context() and existing_src_hq_pid > 0)
             existing_is_draft = bool(int(existing["is_draft"] or 0)) if "is_draft" in ext_keys else False
             is_draft = bool(prod_data.get("is_draft")) if "is_draft" in prod_data else existing_is_draft
 
-            name = str(prod_data.get("name") if "name" in prod_data else existing["name"]).strip()
-            if not name:
-                if is_draft:
-                    name = f"임시저장 상품 #{target_num}"
-                else:
-                    return {"ok": False, "message": "상품명을 입력해 주세요."}
+            if is_locked_hq_sourced:
+                name = str(existing["name"] or "").strip()
+            else:
+                name = str(prod_data.get("name") if "name" in prod_data else existing["name"]).strip()
+                if not name:
+                    if is_draft:
+                        name = f"임시저장 상품 #{target_num}"
+                    else:
+                        return {"ok": False, "message": "상품명을 입력해 주세요."}
 
             if "price" in prod_data:
                 sell_price = parse_strict_int64(prod_data.get("price"), min_val=0)
@@ -2292,20 +2358,31 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
                 supplier_id = int(raw_existing_sup) if raw_existing_sup is not None and int(raw_existing_sup) > 0 else None
 
             category = str(prod_data.get("category") if "category" in prod_data else existing["category"]).strip().upper() or "ETC"
-            image_url = str(prod_data.get("image_url") if "image_url" in prod_data else existing["image_url"] or "").strip()
-            specs = str(prod_data.get("specs") if "specs" in prod_data else existing["specs"] or "").strip()
-            detail_imgs = _serialize_detail_images(prod_data["detail_images"]) if "detail_images" in prod_data else (existing["detail_images"] or "[]")
+            if is_locked_hq_sourced:
+                cost_price = existing_cost
+                raw_existing_sup = existing["supplier_id"] if "supplier_id" in ext_keys else None
+                supplier_id = int(raw_existing_sup) if raw_existing_sup is not None and int(raw_existing_sup) > 0 else None
+                image_url = str(existing["image_url"] or "").strip()
+                specs = str(existing["specs"] or "").strip()
+                detail_imgs = existing["detail_images"] or "[]"
+                resolved_texts = {
+                    col: str(existing[col] or "" if col in ext_keys else "")
+                    for col in MALL_DETAIL_TEXT_FIELDS
+                }
+            else:
+                image_url = str(prod_data.get("image_url") if "image_url" in prod_data else existing["image_url"] or "").strip()
+                specs = str(prod_data.get("specs") if "specs" in prod_data else existing["specs"] or "").strip()
+                detail_imgs = _serialize_detail_images(prod_data["detail_images"]) if "detail_images" in prod_data else (existing["detail_images"] or "[]")
+                resolved_texts = {
+                    col: (
+                        str(prod_data[col] or "").strip()
+                        if col in prod_data
+                        else str(existing[col] or "" if col in ext_keys else "")
+                    )
+                    for col in MALL_DETAIL_TEXT_FIELDS
+                }
+                resolved_texts["detail_content"] = mall_security.sanitize_detail_html(resolved_texts.get("detail_content") or "")
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-            resolved_texts = {
-                col: (
-                    str(prod_data[col] or "").strip()
-                    if col in prod_data
-                    else str(existing[col] or "" if col in ext_keys else "")
-                )
-                for col in MALL_DETAIL_TEXT_FIELDS
-            }
-            resolved_texts["detail_content"] = mall_security.sanitize_detail_html(resolved_texts.get("detail_content") or "")
 
             cur.execute("""
                 UPDATE mall_products
@@ -2326,7 +2403,7 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
                 1 if is_draft else 0, now_str, parsed_pid
             ))
 
-            if "options" in prod_data and isinstance(prod_data["options"], list):
+            if (not is_locked_hq_sourced) and "options" in prod_data and isinstance(prod_data["options"], list):
                 clean_opts = []
                 for o in prod_data["options"]:
                     if not isinstance(o, dict):
@@ -2366,6 +2443,33 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
             conn.close()
     _dispatch_restock_notifications(restock_events)
     return res_payload
+
+
+def toggle_mall_product_visibility(product_id: int, is_visible: bool) -> dict:
+    """상품의 쇼핑몰·라이브몰·OBS 진열 여부(is_draft)를 즉시 전환합니다."""
+    parsed_pid = parse_strict_int64(product_id, min_val=1)
+    if parsed_pid is None:
+        return {"ok": False, "message": "유효하지 않은 상품 ID입니다."}
+    next_draft = 0 if bool(is_visible) else 1
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with mall_db_lock:
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT id, num FROM mall_products WHERE id = ?", (parsed_pid,))
+            row = cur.fetchone()
+            if not row:
+                return {"ok": False, "message": "상품을 찾을 수 없습니다."}
+            cur.execute(
+                "UPDATE mall_products SET is_draft = ?, updated_at = ? WHERE id = ?",
+                (next_draft, now_str, parsed_pid),
+            )
+            conn.commit()
+            bump_state_version(bump_catalog=True)
+            prod = get_mall_product_by_num(int(row["num"]), include_drafts=True)
+            return {"ok": True, "product": prod, "is_visible": bool(is_visible)}
+        finally:
+            conn.close()
 
 
 def delete_mall_product(product_id: int) -> dict:
@@ -2451,6 +2555,9 @@ def get_all_mall_products(category=None, search=None, sort="num_asc", include_dr
                 )
                 opt_rows = cur.fetchall()
                 result.append(_format_product_row(r, opt_rows, supplier_map))
+            if get_mall_tenant_slug_context() and result:
+                import mall_sourcing
+                mall_sourcing.hydrate_tenant_sourced_products(result, get_mall_tenant_slug_context())
             return result
         finally:
             conn.close()
@@ -2616,6 +2723,9 @@ def query_mall_products_paginated(
                 )
                 opt_rows = cur.fetchall()
                 result.append(_format_product_row(r, opt_rows, supplier_map))
+            if get_mall_tenant_slug_context() and result:
+                import mall_sourcing
+                mall_sourcing.hydrate_tenant_sourced_products(result, get_mall_tenant_slug_context())
             return {
                 "products": result,
                 "total_count": total_count,
@@ -2649,7 +2759,11 @@ def get_mall_product_by_num(num, include_drafts: bool = False):
                 (r["id"],)
             )
             opt_rows = cur.fetchall()
-            return _format_product_row(r, opt_rows, supplier_map)
+            formatted = _format_product_row(r, opt_rows, supplier_map)
+            if get_mall_tenant_slug_context() and formatted.get("source_hq_product_id"):
+                import mall_sourcing
+                mall_sourcing.hydrate_tenant_sourced_products([formatted], get_mall_tenant_slug_context())
+            return formatted
         finally:
             conn.close()
 
@@ -2725,7 +2839,11 @@ def get_mall_product_by_id(product_id):
                 (r["id"],)
             )
             opt_rows = cur.fetchall()
-            return _format_product_row(r, opt_rows, supplier_map)
+            formatted = _format_product_row(r, opt_rows, supplier_map)
+            if get_mall_tenant_slug_context() and formatted.get("source_hq_product_id"):
+                import mall_sourcing
+                mall_sourcing.hydrate_tenant_sourced_products([formatted], get_mall_tenant_slug_context())
+            return formatted
         finally:
             conn.close()
 
@@ -3163,6 +3281,9 @@ def create_mall_order(order_data):
     now_dt = datetime.now()
     now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     order_code = f"ORD-{now_dt.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+    current_tenant_slug = get_mall_tenant_slug_context()
+    reserved_hq_items: list[dict[str, Any]] = []
+    hq_reservation_done = False
 
     with mall_db_lock:
         conn = get_connection()
@@ -3170,6 +3291,7 @@ def create_mall_order(order_data):
             cur = conn.cursor()
             supplier_map = _get_supplier_name_map(conn)
             resolved_items = []
+            hq_reserve_requests: list[dict[str, Any]] = []
             subtotal = 0
 
             # 라이브 커머스 전용관(/live) 주문일 때만 라이브 특가 적용 (일반 쇼핑몰은 항상 일반 판매가 적용)
@@ -3214,56 +3336,78 @@ def create_mall_order(order_data):
                     }
 
                 mall_pid = p_row["id"]
-                cur.execute("""
-                    SELECT id, stock FROM mall_product_options
-                    WHERE product_id = ? AND color = ? AND size = ?
-                """, (mall_pid, color, size))
-                opt_row = cur.fetchone()
-                if opt_row:
-                    cur_stk = max(0, int(opt_row["stock"] or 0))
-                    if cur_stk < qty:
-                        conn.rollback()
-                        return {
-                            "ok": False,
-                            "code": "OUT_OF_STOCK" if cur_stk <= 0 else "INSUFFICIENT_STOCK",
-                            "http_status": 400,
-                            "message": f"[{p_row['name']} ({color}/{size})] 재고가 부족합니다. (잔여: {cur_stk}개)"
-                        }
-                    new_stk = cur_stk - qty
-                    cur.execute("UPDATE mall_product_options SET stock = ? WHERE id = ?", (new_stk, opt_row["id"]))
-                else:
+                p_keys = set(p_row.keys())
+                src_hq_pid = (
+                    max(0, int(p_row["source_hq_product_id"] or 0))
+                    if current_tenant_slug and "source_hq_product_id" in p_keys and p_row["source_hq_product_id"] is not None
+                    else 0
+                )
+                if src_hq_pid > 0:
+                    # 본사 소싱 상품은 본사 실시간 재고에서 원자적으로 검사·차감하므로 여기서는 옵션명만 정규화
                     cur.execute(
-                        "SELECT id, color, size, stock FROM mall_product_options WHERE product_id = ? ORDER BY id ASC",
-                        (mall_pid,),
+                        "SELECT id, color, size FROM mall_product_options WHERE product_id = ? AND color = ? AND size = ?",
+                        (mall_pid, color, size),
                     )
-                    all_opts = cur.fetchall()
-                    if len(all_opts) == 1 and color in ("-", "") and size in ("-", ""):
-                        any_opt = all_opts[0]
-                        color = str(any_opt["color"] or "-").strip() or "-"
-                        size = str(any_opt["size"] or "-").strip() or "-"
-                        cur_stk = max(0, int(any_opt["stock"] or 0))
+                    opt_row = cur.fetchone()
+                    if not opt_row and color in ("-", "") and size in ("-", ""):
+                        cur.execute(
+                            "SELECT id, color, size FROM mall_product_options WHERE product_id = ? ORDER BY id ASC",
+                            (mall_pid,),
+                        )
+                        all_opts = cur.fetchall()
+                        if len(all_opts) == 1:
+                            color = str(all_opts[0]["color"] or "-").strip() or "-"
+                            size = str(all_opts[0]["size"] or "-").strip() or "-"
+                else:
+                    cur.execute("""
+                        SELECT id, stock FROM mall_product_options
+                        WHERE product_id = ? AND color = ? AND size = ?
+                    """, (mall_pid, color, size))
+                    opt_row = cur.fetchone()
+                    if opt_row:
+                        cur_stk = max(0, int(opt_row["stock"] or 0))
                         if cur_stk < qty:
                             conn.rollback()
                             return {
                                 "ok": False,
                                 "code": "OUT_OF_STOCK" if cur_stk <= 0 else "INSUFFICIENT_STOCK",
                                 "http_status": 400,
-                                "message": f"[{p_row['name']}] 재고가 부족합니다. (잔여: {cur_stk}개)"
+                                "message": f"[{p_row['name']} ({color}/{size})] 재고가 부족합니다. (잔여: {cur_stk}개)"
                             }
-                        cur.execute(
-                            "UPDATE mall_product_options SET stock = ? WHERE id = ?",
-                            (cur_stk - qty, any_opt["id"])
-                        )
+                        new_stk = cur_stk - qty
+                        cur.execute("UPDATE mall_product_options SET stock = ? WHERE id = ?", (new_stk, opt_row["id"]))
                     else:
-                        conn.rollback()
-                        return {
-                            "ok": False,
-                            "code": "OUT_OF_STOCK",
-                            "http_status": 400,
-                            "message": f"[{p_row['name']} ({color}/{size})] 유효한 상품 옵션을 찾을 수 없습니다."
-                        }
+                        cur.execute(
+                            "SELECT id, color, size, stock FROM mall_product_options WHERE product_id = ? ORDER BY id ASC",
+                            (mall_pid,),
+                        )
+                        all_opts = cur.fetchall()
+                        if len(all_opts) == 1 and color in ("-", "") and size in ("-", ""):
+                            any_opt = all_opts[0]
+                            color = str(any_opt["color"] or "-").strip() or "-"
+                            size = str(any_opt["size"] or "-").strip() or "-"
+                            cur_stk = max(0, int(any_opt["stock"] or 0))
+                            if cur_stk < qty:
+                                conn.rollback()
+                                return {
+                                    "ok": False,
+                                    "code": "OUT_OF_STOCK" if cur_stk <= 0 else "INSUFFICIENT_STOCK",
+                                    "http_status": 400,
+                                    "message": f"[{p_row['name']}] 재고가 부족합니다. (잔여: {cur_stk}개)"
+                                }
+                            cur.execute(
+                                "UPDATE mall_product_options SET stock = ? WHERE id = ?",
+                                (cur_stk - qty, any_opt["id"])
+                            )
+                        else:
+                            conn.rollback()
+                            return {
+                                "ok": False,
+                                "code": "OUT_OF_STOCK",
+                                "http_status": 400,
+                                "message": f"[{p_row['name']} ({color}/{size})] 유효한 상품 옵션을 찾을 수 없습니다."
+                            }
 
-                p_keys = set(p_row.keys())
                 sell_price = int(p_row["price"] or 0)
                 live_price = int(p_row["live_price"] or 0) if "live_price" in p_keys and p_row["live_price"] is not None and int(p_row["live_price"]) > 0 else sell_price
                 unit_price = live_price if use_live_pricing else sell_price
@@ -3306,7 +3450,18 @@ def create_mall_order(order_data):
                     "cost_total": cost_total,
                     "supplier_id": sup_id,
                     "supplier_name": sup_name,
+                    "source_hq_product_id": src_hq_pid,
                 })
+                if src_hq_pid > 0:
+                    hq_reserve_requests.append({
+                        "source_hq_product_id": src_hq_pid,
+                        "product_num": p_num,
+                        "product_name": p_row["name"],
+                        "color": color,
+                        "size": size,
+                        "quantity": qty,
+                        "seller_unit_price": unit_price,
+                    })
 
             if not resolved_items:
                 conn.rollback()
@@ -3433,6 +3588,48 @@ def create_mall_order(order_data):
                         "message": f"결제 예정 금액이 변경되었습니다. ({parsed_et:,}원 → {total_amount:,}원)",
                     }
 
+            if hq_reserve_requests:
+                import mall_sourcing
+                rsv = mall_sourcing.reserve_hq_stock_for_tenant_order(hq_reserve_requests)
+                if not rsv.get("ok"):
+                    conn.rollback()
+                    return {
+                        "ok": False,
+                        "code": rsv.get("code") or "OUT_OF_STOCK",
+                        "http_status": int(rsv.get("http_status") or 400),
+                        "message": rsv.get("message") or "본사 재고 부족으로 주문할 수 없습니다.",
+                    }
+                reserved_hq_items = list(rsv.get("reserved_items") or [])
+                hq_reservation_done = True
+                # 본사 공급가/정규화된 옵션을 주문 품목에도 동기화
+                rsv_by_idx = {}
+                rsv_cursor = 0
+                for ri in resolved_items:
+                    if int(ri.get("source_hq_product_id") or 0) > 0 and rsv_cursor < len(reserved_hq_items):
+                        r_it = reserved_hq_items[rsv_cursor]
+                        ri["color"] = r_it["color"]
+                        ri["size"] = r_it["size"]
+                        ri["unit_cost"] = int(r_it["hq_supply_unit_price"] or 0)
+                        ri["cost_total"] = int(r_it["hq_supply_line_total"] or 0)
+                        rsv_by_idx[r_it["hq_product_id"], r_it["color"], r_it["size"]] = r_it
+                        rsv_cursor += 1
+                # 테넌트 캐시 옵션 재고도 최신 본사 잔여량으로 동기화
+                for r_it in reserved_hq_items:
+                    cur.execute(
+                        """
+                        UPDATE mall_product_options
+                        SET stock = ?
+                        WHERE product_id IN (SELECT id FROM mall_products WHERE source_hq_product_id = ?)
+                          AND color = ? AND size = ?
+                        """,
+                        (
+                            max(0, int(r_it["remaining_stock"] or 0)),
+                            int(r_it["hq_product_id"]),
+                            r_it["color"],
+                            r_it["size"],
+                        ),
+                    )
+
             cur.execute("""
                 INSERT INTO mall_orders
                 (order_code, buyer_name, buyer_phone, zipcode, address, address_detail, delivery_memo,
@@ -3457,8 +3654,8 @@ def create_mall_order(order_data):
                 cur.execute("""
                     INSERT INTO mall_order_items
                     (order_id, product_num, product_name, image_url, color, size, quantity,
-                     unit_price, line_total, unit_cost, cost_total, supplier_id, supplier_name)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     unit_price, line_total, unit_cost, cost_total, supplier_id, supplier_name, source_hq_product_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     order_id,
                     item["product_num"],
@@ -3473,6 +3670,7 @@ def create_mall_order(order_data):
                     item["cost_total"],
                     item["supplier_id"],
                     item["supplier_name"],
+                    int(item.get("source_hq_product_id") or 0),
                 ))
 
             commit_ok, commit_err = mall_promotions.commit_order_promotions_tx(
@@ -3485,11 +3683,15 @@ def create_mall_order(order_data):
             )
             if not commit_ok:
                 conn.rollback()
+                if hq_reservation_done and reserved_hq_items:
+                    import mall_sourcing
+                    mall_sourcing.restore_hq_stock_for_items(reserved_hq_items)
+                    hq_reservation_done = False
                 return {"ok": False, "message": commit_err}
 
             conn.commit()
             bump_state_version(bump_catalog=True)
-            return {
+            created_order_payload = {
                 "ok": True,
                 "order_id": order_id,
                 "order_code": order_code,
@@ -3531,8 +3733,27 @@ def create_mall_order(order_data):
                 "order_items": resolved_items,
                 "created_at": now_str
             }
+            if hq_reservation_done and reserved_hq_items and current_tenant_slug:
+                try:
+                    import mall_sourcing
+                    t_brand = str(store_info.get("brand_name") or current_tenant_slug)
+                    mall_sourcing.upsert_hq_dispatch_from_tenant_order(
+                        current_tenant_slug,
+                        t_brand,
+                        created_order_payload,
+                        reserved_hq_items,
+                    )
+                except Exception as disp_exc:
+                    print(f"[MallSourcing] 본사 발주 집계 등록 경고({order_code}): {disp_exc}")
+            return created_order_payload
         except Exception as e:
             conn.rollback()
+            if hq_reservation_done and reserved_hq_items:
+                try:
+                    import mall_sourcing
+                    mall_sourcing.restore_hq_stock_for_items(reserved_hq_items)
+                except Exception:
+                    pass
             return {"ok": False, "message": f"주문 처리 중 오류가 발생했습니다: {e}"}
         finally:
             conn.close()
@@ -3810,6 +4031,30 @@ def update_mall_order_workflow(
                 active_conn.close()
     if owns_conn:
         _dispatch_restock_notifications(restock_events)
+        t_slug = get_mall_tenant_slug_context()
+        if t_slug and res_payload.get("ok") and res_payload.get("order"):
+            ord_obj = res_payload["order"]
+            ord_items = ord_obj.get("order_items") or []
+            hq_items = [it for it in ord_items if int(it.get("source_hq_product_id") or 0) > 0]
+            if hq_items:
+                try:
+                    import mall_sourcing
+                    if res_payload.get("stock_restored_now"):
+                        mall_sourcing.restore_hq_stock_for_tenant_order(
+                            t_slug,
+                            str(ord_obj.get("order_code") or ""),
+                            hq_items,
+                            next_order_status=str(ord_obj.get("order_status") or "주문취소"),
+                        )
+                    else:
+                        mall_sourcing.sync_hq_dispatch_status_from_tenant(
+                            t_slug,
+                            str(ord_obj.get("order_code") or ""),
+                            str(ord_obj.get("payment_status") or ""),
+                            str(ord_obj.get("order_status") or ""),
+                        )
+                except Exception as exc:
+                    print(f"[MallSourcing] 본사 발주 상태 동기화 경고: {exc}")
     return res_payload
 
 
@@ -4143,6 +4388,22 @@ def cancel_mall_order_by_customer(order_id=None, order_code=None, claim_reason: 
         finally:
             conn.close()
     _dispatch_restock_notifications(restock_events)
+    t_slug = get_mall_tenant_slug_context()
+    if t_slug and res_payload.get("ok") and res_payload.get("order"):
+        ord_obj = res_payload["order"]
+        ord_items = ord_obj.get("order_items") or []
+        hq_items = [it for it in ord_items if int(it.get("source_hq_product_id") or 0) > 0]
+        if hq_items and res_payload.get("stock_restored_now"):
+            try:
+                import mall_sourcing
+                mall_sourcing.restore_hq_stock_for_tenant_order(
+                    t_slug,
+                    str(ord_obj.get("order_code") or ""),
+                    hq_items,
+                    next_order_status="주문취소",
+                )
+            except Exception as exc:
+                print(f"[MallSourcing] 고객취소 본사 재고 복구 경고: {exc}")
     return res_payload
 
 

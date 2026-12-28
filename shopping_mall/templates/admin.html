@@ -13,6 +13,12 @@
         </div>
 
         <div class="ax-admin-controls">
+            {% if is_tenant_mall %}
+            <button type="button" id="btnOpenHqCatalogModal" onclick="openHqCatalogModal()" class="ax-btn ax-btn-charcoal">
+                <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>본사 상품 가져오기</span>
+            </button>
+            {% endif %}
             <button type="button" id="btnOpenNewProductModal" onclick="openAdminProductModal(null)" class="ax-btn ax-btn-primary">
                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
                 <span>새 상품 등록</span>
@@ -91,6 +97,17 @@
         <button type="button" id="adminTabStore" class="ax-tab-btn" data-tab="store" onclick="switchAdminTab(this.dataset.tab)">
             <span>스토어 설정</span>
         </button>
+        {% if is_tenant_mall %}
+        <button type="button" id="adminTabTenantSettlements" class="ax-tab-btn" data-tab="hq-settlements" onclick="switchAdminTab(this.dataset.tab)">
+            <span>본사 정산·입금</span>
+            <span class="ax-num">(<span id="adminTabTenantSettlementsCount">0</span>)</span>
+        </button>
+        {% else %}
+        <button type="button" id="adminTabHqDispatches" class="ax-tab-btn" data-tab="hq-dispatches" onclick="switchAdminTab(this.dataset.tab)">
+            <span>분양몰 발주·정산</span>
+            <span class="ax-num">(<span id="adminTabHqDispatchesCount">0</span>)</span>
+        </button>
+        {% endif %}
     </nav>
 </div>
 
@@ -107,6 +124,12 @@
                 <svg class="ax-icon-sm ax-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
                 <input type="text" id="adminProdSearchInput" class="ax-input ax-input-search ax-input-compact" placeholder="상품명 또는 번호 검색..." oninput="renderAdminProductsList()">
             </div>
+            {% if is_tenant_mall %}
+            <button type="button" onclick="openHqCatalogModal()" class="ax-btn ax-btn-charcoal ax-btn-sm">
+                <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>본사 상품 가져오기</span>
+            </button>
+            {% endif %}
             <button type="button" onclick="openAdminProductModal(null)" class="ax-btn ax-btn-primary ax-btn-sm">
                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
                 <span>상품 추가</span>
@@ -1385,6 +1408,131 @@
     </div>
 </section>
 
+<!-- 본사 상품 소싱/발주·정산 전용 패널 -->
+{% if is_tenant_mall %}
+<section id="adminPanelTenantSettlements" class="ax-card ax-card-pad ax-is-hidden">
+    <div class="ax-admin-subbar">
+        <div>
+            <h2 style="font-size:1.05rem; font-weight:800; color:var(--ax-text-primary);">본사 정산·입금 관리</h2>
+            <p style="font-size:0.8125rem; color:var(--ax-text-secondary); margin-top:2px;">본사 메인 쇼핑몰에서 가져온 상품이 판매되면 본사로 입금해야 하는 금액을 확인하고 입금 완료 표시를 남길 수 있습니다.</p>
+        </div>
+        <button type="button" id="btnRefreshTenantSettlements" class="ax-btn ax-btn-secondary ax-btn-sm" onclick="loadTenantSettlements()">새로고침</button>
+    </div>
+
+    <div class="ax-sourcing-bank-card" id="tenantHqBankCard">
+        <div>
+            <span class="ax-badge ax-badge-indigo">본사 입금 계좌</span>
+            <div class="ax-sourcing-bank-line ax-num" id="tenantHqBankLine">계좌 정보를 불러오는 중...</div>
+        </div>
+        <button type="button" class="ax-btn ax-btn-secondary ax-btn-sm" onclick="copyTenantHqBankAccount()">계좌 복사</button>
+    </div>
+
+    <div class="ax-sourcing-kpi-grid ax-sourcing-kpi-3">
+        <article class="ax-kpi-card ax-sourcing-kpi-item">
+            <div class="ax-sourcing-kpi-label">본사에 입금해야 할 금액 (미입금)</div>
+            <div class="ax-sourcing-kpi-val ax-num is-accent" id="tsKpiUnpaidAmt">0원</div>
+            <div class="ax-sourcing-kpi-sub ax-num" id="tsKpiUnpaidCnt">0건</div>
+        </article>
+        <article class="ax-kpi-card ax-sourcing-kpi-item">
+            <div class="ax-sourcing-kpi-label">입금 확인 대기 (입금표시 완료)</div>
+            <div class="ax-sourcing-kpi-val ax-num" id="tsKpiReportedAmt">0원</div>
+            <div class="ax-sourcing-kpi-sub ax-num" id="tsKpiReportedCnt">0건</div>
+        </article>
+        <article class="ax-kpi-card ax-sourcing-kpi-item">
+            <div class="ax-sourcing-kpi-label">본사 입금 확인 완료 누적</div>
+            <div class="ax-sourcing-kpi-val ax-num is-success" id="tsKpiConfirmedAmt">0원</div>
+            <div class="ax-sourcing-kpi-sub ax-num" id="tsKpiConfirmedCnt">0건</div>
+        </article>
+    </div>
+
+    <div class="ax-sourcing-toolbar">
+        <nav class="ax-segmented-bar" id="tsStatusTabs" aria-label="정산 상태 필터">
+            <button type="button" class="ax-tab-btn active" data-ts-status="ALL" onclick="setTenantSettlementFilter(this.dataset.tsStatus)">전체</button>
+            <button type="button" class="ax-tab-btn" data-ts-status="미입금" onclick="setTenantSettlementFilter(this.dataset.tsStatus)">미입금</button>
+            <button type="button" class="ax-tab-btn" data-ts-status="입금요청" onclick="setTenantSettlementFilter(this.dataset.tsStatus)">입금 확인 대기</button>
+            <button type="button" class="ax-tab-btn" data-ts-status="입금확인" onclick="setTenantSettlementFilter(this.dataset.tsStatus)">입금 확인 완료</button>
+            <button type="button" class="ax-tab-btn" data-ts-status="정산취소" onclick="setTenantSettlementFilter(this.dataset.tsStatus)">정산취소</button>
+        </nav>
+        <div class="ax-search-wrap">
+            <svg class="ax-icon-sm ax-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="text" id="tsSearchInput" class="ax-input ax-input-search ax-input-compact" placeholder="주문번호, 상품명, 수령인, 입금자명 검색..." oninput="debouncedLoadTenantSettlements()">
+        </div>
+    </div>
+
+    <div class="ax-sourcing-bulk-bar" id="tsBulkRemitBar">
+        <span class="ax-sourcing-bulk-summary ax-num" id="tsSelectedSummary">선택 0건 · 0원</span>
+        <input type="text" id="tsBulkDepositor" class="ax-input ax-input-compact" placeholder="입금자명 (필수)">
+        <input type="text" id="tsBulkMemo" class="ax-input ax-input-compact" placeholder="입금 메모 (선택)">
+        <button type="button" id="btnTsBulkReport" class="ax-btn ax-btn-primary ax-btn-sm" onclick="submitBulkTenantSettlementReport()">선택 건 본사 입금 완료 표시</button>
+    </div>
+
+    <div id="tenantSettlementsList" class="ax-sourcing-list"></div>
+</section>
+{% else %}
+<section id="adminPanelHqDispatches" class="ax-card ax-card-pad ax-is-hidden">
+    <div class="ax-admin-subbar">
+        <div>
+            <h2 style="font-size:1.05rem; font-weight:800; color:var(--ax-text-primary);">분양몰 발주·송장·본사 입금 정산</h2>
+            <p style="font-size:0.8125rem; color:var(--ax-text-secondary); margin-top:2px;">분양몰에서 판매된 본사 상품의 발주 내역을 확인하고, 셀러 입금 확인 및 송장 입력(분양몰 자동 동기화)을 처리합니다.</p>
+        </div>
+        <button type="button" id="btnRefreshHqDispatches" class="ax-btn ax-btn-secondary ax-btn-sm" onclick="loadHqDispatches()">새로고침</button>
+    </div>
+
+    <div class="ax-sourcing-kpi-grid ax-sourcing-kpi-4">
+        <article class="ax-kpi-card ax-sourcing-kpi-item">
+            <div class="ax-sourcing-kpi-label">입금 받아야 할 총액 (미입금+대기)</div>
+            <div class="ax-sourcing-kpi-val ax-num is-accent" id="hqKpiReceivableAmt">0원</div>
+            <div class="ax-sourcing-kpi-sub ax-num" id="hqKpiReceivableCnt">0건</div>
+        </article>
+        <article class="ax-kpi-card ax-sourcing-kpi-item">
+            <div class="ax-sourcing-kpi-label">셀러 미입금</div>
+            <div class="ax-sourcing-kpi-val ax-num is-danger" id="hqKpiUnpaidAmt">0원</div>
+            <div class="ax-sourcing-kpi-sub ax-num" id="hqKpiUnpaidCnt">0건</div>
+        </article>
+        <article class="ax-kpi-card ax-sourcing-kpi-item">
+            <div class="ax-sourcing-kpi-label">입금 확인 대기 (셀러 입금표시)</div>
+            <div class="ax-sourcing-kpi-val ax-num is-warning" id="hqKpiReportedAmt">0원</div>
+            <div class="ax-sourcing-kpi-sub ax-num" id="hqKpiReportedCnt">0건</div>
+        </article>
+        <article class="ax-kpi-card ax-sourcing-kpi-item">
+            <div class="ax-sourcing-kpi-label">입금 확인 완료 누적</div>
+            <div class="ax-sourcing-kpi-val ax-num is-success" id="hqKpiConfirmedAmt">0원</div>
+            <div class="ax-sourcing-kpi-sub ax-num" id="hqKpiConfirmedCnt">0건</div>
+        </article>
+    </div>
+
+    <div class="ax-sourcing-tenant-chips" id="hqDispatchTenantSummary"></div>
+
+    <div class="ax-sourcing-toolbar">
+        <nav class="ax-segmented-bar" id="hqDispStatusTabs" aria-label="정산 상태 필터">
+            <button type="button" class="ax-tab-btn active" data-hq-status="ALL" onclick="setHqDispatchSettlementFilter(this.dataset.hqStatus)">전체</button>
+            <button type="button" class="ax-tab-btn" data-hq-status="미입금" onclick="setHqDispatchSettlementFilter(this.dataset.hqStatus)">미입금</button>
+            <button type="button" class="ax-tab-btn" data-hq-status="입금요청" onclick="setHqDispatchSettlementFilter(this.dataset.hqStatus)">입금 확인 대기</button>
+            <button type="button" class="ax-tab-btn" data-hq-status="입금확인" onclick="setHqDispatchSettlementFilter(this.dataset.hqStatus)">입금 확인 완료</button>
+            <button type="button" class="ax-tab-btn" data-hq-status="정산취소" onclick="setHqDispatchSettlementFilter(this.dataset.hqStatus)">정산취소</button>
+        </nav>
+        <div class="ax-toolbar-search">
+            <select id="hqDispTenantFilter" class="ax-select ax-select-compact" onchange="loadHqDispatches()" aria-label="분양몰 필터">
+                <option value="ALL">전체 분양몰</option>
+            </select>
+            <select id="hqDispOrderFilter" class="ax-select ax-select-compact" onchange="loadHqDispatches()" aria-label="배송 필터">
+                <option value="ALL">전체 배송상태</option>
+                <option value="UNSHIPPED">미발송만</option>
+                <option value="배송중">배송중</option>
+                <option value="배송완료">배송완료</option>
+                <option value="주문취소">주문취소</option>
+            </select>
+            <div class="ax-search-wrap">
+                <svg class="ax-icon-sm ax-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                <input type="text" id="hqDispSearchInput" class="ax-input ax-input-search ax-input-compact" placeholder="분양몰, 주문번호, 상품명, 입금자, 송장 검색..." oninput="debouncedLoadHqDispatches()">
+            </div>
+        </div>
+    </div>
+
+    <div id="hqDispatchesList" class="ax-sourcing-list"></div>
+</section>
+{% endif %}
+
 <!-- 상품 등록 / 수정 Astryx Dialog 모달 -->
 <div class="ax-dialog-backdrop" id="adminProductModal" role="dialog" aria-modal="true" aria-labelledby="adminProductModalTitle" onpointerdown="handleDialogBackdropPointerDown(event, this)" onpointerup="handleDialogBackdropPointerUp(event, this)" onclick="handleDialogBackdropClick(event, this, closeAdminProductModal)">
     <div class="ax-dialog-card ax-dialog-wide">
@@ -1401,6 +1549,10 @@
 
         <form id="adminProductForm" onsubmit="saveAdminProduct(event)">
             <input type="hidden" id="apEditId" value="">
+            <div id="adminProdSourcingBanner" class="ax-sourcing-lock-banner ax-is-hidden">
+                <strong>본사 소싱 상품 (실시간 본사 재고 연동)</strong>
+                <span>상품명·이미지·상세설명·옵션·재고는 본사 최신 정보와 실시간 동기화되어 수정할 수 없습니다. 판매가·라이브 특가·소비자가·카테고리·진열 여부만 변경할 수 있습니다.</span>
+            </div>
 
             <!-- 1. 기본 정보 & 카테고리 & 가격 -->
             <div class="ax-admin-modal-section">
@@ -1651,6 +1803,47 @@
         </form>
     </div>
 </div>
+
+{% if is_tenant_mall %}
+<!-- 본사 메인 쇼핑몰 상품 가져오기 모달 -->
+<div class="ax-dialog-backdrop" id="hqCatalogModal" role="dialog" aria-modal="true" aria-labelledby="hqCatalogModalTitle" onpointerdown="handleDialogBackdropPointerDown(event, this)" onpointerup="handleDialogBackdropPointerUp(event, this)" onclick="handleDialogBackdropClick(event, this, closeHqCatalogModal)">
+    <div class="ax-dialog-card ax-dialog-wide">
+        <div class="ax-dialog-header">
+            <div class="ax-sourcing-head-group">
+                <h3 id="hqCatalogModalTitle" class="ax-sourcing-modal-title">본사 메인 쇼핑몰 상품 가져오기</h3>
+                <span class="ax-badge ax-badge-indigo">실시간 본사 재고 공유</span>
+            </div>
+            <button type="button" class="ax-icon-btn" onclick="closeHqCatalogModal()" aria-label="본사 상품 모달 닫기">
+                <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+        </div>
+
+        <div class="ax-sourcing-toolbar">
+            <select id="hqCatFilter" class="ax-select ax-select-compact" onchange="loadHqCatalog()" aria-label="본사 카테고리 필터">
+                <option value="ALL">전체 카테고리</option>
+            </select>
+            <label class="ax-sourcing-check-label">
+                <input type="checkbox" id="hqOnlyUnimportedCheck" onchange="loadHqCatalog()">
+                <span>미가져오기만 보기</span>
+            </label>
+            <div class="ax-search-wrap" style="flex:1; min-width:180px;">
+                <svg class="ax-icon-sm ax-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                <input type="text" id="hqCatalogSearchInput" class="ax-input ax-input-search ax-input-compact" placeholder="본사 상품명 또는 번호 검색..." oninput="debouncedLoadHqCatalog()">
+            </div>
+        </div>
+
+        <div class="ax-dialog-body ax-sourcing-catalog-body" id="hqCatalogList"></div>
+
+        <div class="ax-sourcing-modal-footer">
+            <span class="ax-num ax-sourcing-selected-note" id="hqCatalogSelectedCount">선택 0개</span>
+            <div style="display:flex; gap:8px;">
+                <button type="button" class="ax-btn ax-btn-secondary" onclick="closeHqCatalogModal()">닫기</button>
+                <button type="button" id="btnImportSelectedHqProducts" class="ax-btn ax-btn-primary" onclick="importSelectedHqProducts()">선택 상품 내 쇼핑몰로 가져오기</button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
 {% endblock %}
 
 {% block extra_scripts %}
@@ -1663,6 +1856,8 @@
      data-banners="{{ (hero_banners or []) | tojson | forceescape }}"
      data-suppliers="{{ (suppliers or []) | tojson | forceescape }}"
      data-carriers="{{ (carrier_catalog or []) | tojson | forceescape }}"
+     data-is-tenant-mall="{{ (is_tenant_mall | default(false)) | tojson | forceescape }}"
+     data-hq-bank="{{ (hq_bank_info or {}) | tojson | forceescape }}"
      data-current-user-id="{{ (current_mall_user.id if current_mall_user else 0) | tojson | forceescape }}"></div>
-<script src="{{ mall_base_url }}/static/js/mall_admin.js?v=20261223m1"></script>
+<script src="{{ mall_base_url }}/static/js/mall_admin.js?v=20261228s1"></script>
 {% endblock %}

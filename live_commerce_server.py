@@ -4482,23 +4482,13 @@ def _backfill_unsynced_tenant_mall_products_to_obs(tenant_row: Optional[dict]) -
         m_cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='mall_products'")
         if not m_cur.fetchone():
             return 0
-        m_cur.execute(
-            "SELECT COUNT(*) FROM mall_products WHERE COALESCE(is_draft, 0) = 0 AND COALESCE(obs_product_id, 0) = 0"
-        )
-        unsynced_cnt = int((m_cur.fetchone() or [0])[0] or 0)
-        if unsynced_cnt <= 0:
-            return 0
 
         m_cur.execute("PRAGMA table_info(mall_products)")
         mall_cols = {str(r[1]) for r in m_cur.fetchall()}
         has_cost = "cost_price" in mall_cols
-        m_cur.execute(
-            "SELECT * FROM mall_products WHERE COALESCE(is_draft, 0) = 0 AND COALESCE(obs_product_id, 0) = 0 ORDER BY num ASC, id ASC"
-        )
-        rows = [dict(r) for r in m_cur.fetchall()]
-        if not rows:
-            return 0
+        has_hq_src = "source_hq_product_id" in mall_cols
 
+        # 숨김(is_draft=1) 상품이 obs.db에 남아 있다면 제거하고, 본사 소싱 상품의 실시간 재고도 반영
         obs_conn = sqlite3.connect(obs_db_path, timeout=10.0)
         obs_conn.row_factory = sqlite3.Row
         obs_conn.execute("PRAGMA foreign_keys = ON")
@@ -4506,6 +4496,95 @@ def _backfill_unsynced_tenant_mall_products_to_obs(tenant_row: Optional[dict]) -
         o_cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='products'")
         if not o_cur.fetchone():
             return 0
+
+        removed_hidden = 0
+        m_cur.execute("SELECT id, num, COALESCE(obs_product_id, 0) AS obs_id FROM mall_products WHERE COALESCE(is_draft, 0) != 0")
+        for h_row in m_cur.fetchall():
+            h_obs_id = int(h_row["obs_id"] or 0)
+            if h_obs_id > 0:
+                o_cur.execute("DELETE FROM products WHERE id = ?", (h_obs_id,))
+                removed_hidden += o_cur.rowcount
+                m_cur.execute("UPDATE mall_products SET obs_product_id = 0 WHERE id = ?", (int(h_row["id"]),))
+
+        hq_synced_cnt = 0
+        if has_hq_src:
+            _mall_db_mod = sys.modules.get("mall_database")
+            if _mall_db_mod is not None and getattr(_mall_db_mod, "MALL_DB_PATH", None):
+                hq_db_path = str(_mall_db_mod.MALL_DB_PATH)
+            else:
+                hq_db_path = os.getenv("MALL_DB_PATH") or os.path.join(
+                    os.path.dirname(os.path.abspath(__file__)), "shopping_mall", "shopping_mall.db"
+                )
+            m_cur.execute(
+                "SELECT id, num, obs_product_id, source_hq_product_id FROM mall_products WHERE COALESCE(is_draft, 0) = 0 AND COALESCE(source_hq_product_id, 0) > 0 AND COALESCE(obs_product_id, 0) > 0"
+            )
+            sourced_rows = m_cur.fetchall()
+            if sourced_rows and os.path.exists(hq_db_path):
+                hq_conn = None
+                try:
+                    hq_conn = sqlite3.connect(hq_db_path, timeout=5.0)
+                    hq_conn.row_factory = sqlite3.Row
+                    hq_cur = hq_conn.cursor()
+                    for sr in sourced_rows:
+                        hq_pid = int(sr["source_hq_product_id"] or 0)
+                        target_obs_id = int(sr["obs_product_id"] or 0)
+                        if hq_pid <= 0 or target_obs_id <= 0:
+                            continue
+                        hq_cur.execute("SELECT id, name, image_url, is_draft FROM mall_products WHERE id = ? LIMIT 1", (hq_pid,))
+                        hq_prod = hq_cur.fetchone()
+                        if not hq_prod or int(hq_prod["is_draft"] or 0) != 0:
+                            o_cur.execute("UPDATE product_options SET stock = 0 WHERE product_id = ?", (target_obs_id,))
+                        else:
+                            norm_hq_img = _normalize_tenant_obs_media_url(str(hq_prod["image_url"] or ""), slug)
+                            o_cur.execute(
+                                "UPDATE products SET name = ?, image_url = ? WHERE id = ?",
+                                (str(hq_prod["name"] or ""), norm_hq_img, target_obs_id),
+                            )
+                            hq_cur.execute(
+                                "SELECT color, size, stock FROM mall_product_options WHERE product_id = ? ORDER BY id ASC",
+                                (hq_pid,),
+                            )
+                            hq_opts = hq_cur.fetchall()
+                            o_cur.execute("DELETE FROM product_options WHERE product_id = ?", (target_obs_id,))
+                            for ho in hq_opts:
+                                o_cur.execute(
+                                    "INSERT OR REPLACE INTO product_options (product_id, color, size, stock) VALUES (?, ?, ?, ?)",
+                                    (
+                                        target_obs_id,
+                                        str(ho["color"] or "-").strip() or "-",
+                                        str(ho["size"] or "-").strip() or "-",
+                                        max(0, int(ho["stock"] or 0)),
+                                    ),
+                                )
+                        hq_synced_cnt += 1
+                except Exception as hq_exc:
+                    _logger.warning("Tenant(%s) HQ stock -> OBS sync warning: %s", slug, hq_exc)
+                finally:
+                    if hq_conn is not None:
+                        try:
+                            hq_conn.close()
+                        except Exception:
+                            pass
+
+        m_cur.execute(
+            "SELECT COUNT(*) FROM mall_products WHERE COALESCE(is_draft, 0) = 0 AND COALESCE(obs_product_id, 0) = 0"
+        )
+        unsynced_cnt = int((m_cur.fetchone() or [0])[0] or 0)
+        if unsynced_cnt <= 0:
+            if removed_hidden > 0 or hq_synced_cnt > 0:
+                obs_conn.commit()
+                mall_conn.commit()
+            return removed_hidden + hq_synced_cnt
+
+        m_cur.execute(
+            "SELECT * FROM mall_products WHERE COALESCE(is_draft, 0) = 0 AND COALESCE(obs_product_id, 0) = 0 ORDER BY num ASC, id ASC"
+        )
+        rows = [dict(r) for r in m_cur.fetchall()]
+        if not rows:
+            if removed_hidden > 0 or hq_synced_cnt > 0:
+                obs_conn.commit()
+                mall_conn.commit()
+            return removed_hidden + hq_synced_cnt
         for col_name, col_def in (
             ("category", "TEXT DEFAULT ''"),
             ("live_price", "INTEGER DEFAULT 0"),
