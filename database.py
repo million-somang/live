@@ -3411,6 +3411,26 @@ def delete_broadcast_session(session_id):
             conn.close()
 
 
+def _safe_excel_int(val, default=0, zero_as_default=False):
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        if isinstance(val, int):
+            num = val
+        elif isinstance(val, float):
+            num = int(val)
+        else:
+            s = str(val).strip().replace(",", "")
+            if not s:
+                return default
+            num = int(float(s))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if zero_as_default and num == 0:
+        return default
+    return num
+
+
 def export_session_orders_to_excel(session_id, excel_path):
     """특정 이전 방송 세션에 보관된 주문 내역을 엑셀 파일로 생성합니다."""
     if openpyxl is None:
@@ -3445,10 +3465,10 @@ def export_session_orders_to_excel(session_id, excel_path):
             r.get("item_name", ""),
             r.get("color", "-"),
             r.get("size", "-"),
-            int(r.get("quantity", 1)),
-            int(r.get("unit_price", 0)),
-            int(r.get("unit_cost", 0)),
-            int(r.get("profit", 0)),
+            _safe_excel_int(r.get("quantity"), default=1, zero_as_default=True),
+            _safe_excel_int(r.get("unit_price"), default=0),
+            _safe_excel_int(r.get("unit_cost"), default=0),
+            _safe_excel_int(r.get("profit"), default=0),
             st_kr,
             r.get("raw_message", ""),
             r.get("reply_text", "")

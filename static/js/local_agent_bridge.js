@@ -63,6 +63,7 @@
     const bridgeState = {
         isRemoteCloudHost: isRemoteCloudHost,
         connected: !isRemoteCloudHost,
+        cloudBridgeActive: false,
         agentBaseUrl: LOCAL_AGENT_HTTP,
         health: null,
         lastCheckTs: 0,
@@ -71,6 +72,14 @@
     };
 
     window.__ZERO_TRAFFIC_AGENT_BRIDGE__ = bridgeState;
+
+    function notifyToast(msg) {
+        if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
+            window.showToast(msg);
+        } else if (typeof showToast === 'function') {
+            showToast(msg);
+        }
+    }
 
     function buildLocalAgentUrl(relPath) {
         const sep = relPath.includes('?') ? '&' : '?';
@@ -172,8 +181,10 @@
                     pc_ip: cloudData.pc_ip || cloudData.local_ip,
                     https_port: cloudData.https_port || 5443,
                 });
-                updateHeaderAgentBadgeUI();
+            } else {
+                bridgeState.cloudBridgeActive = false;
             }
+            updateHeaderAgentBadgeUI();
             bridgeState.camSourceServer[1] = 'cloud';
             bridgeState.camSourceServer[2] = 'cloud';
             return new Response(JSON.stringify(cloudData || { status: 'error' }), {
@@ -341,6 +352,7 @@
 
     async function checkLocalAgentHealth() {
         if (!isRemoteCloudHost) {
+            bridgeState.cloudBridgeActive = false;
             try {
                 const res = await nativeFetch(withObsBase('/api/agent/health'), {
                     headers: { 'X-Local-Agent-Bridge': '1' },
@@ -350,9 +362,12 @@
                     bridgeState.connected = true;
                 }
             } catch (e) {}
+            bridgeState.lastCheckTs = Date.now();
             updateHeaderAgentBadgeUI();
             return true;
         }
+
+        bridgeState.cloudBridgeActive = false;
 
         // 비보안 HTTP(http://49.50.132.140:5000) 접속 시 크롬 PNA 정책이 127.0.0.1 직접 호출을 차단하므로
         // 서버 간 역방향 브릿지(/api/agent/bridge-sync) 상태를 우선 확인하여 불필요한 127.0.0.1:5443 TLS 실패 소켓 생성을 방지
@@ -363,6 +378,8 @@
                     const dInfo = await rInfo.json();
                     if (dInfo && dInfo.local_bridge_connected && dInfo.local_ip) {
                         bridgeState.cloudBridgeActive = true;
+                        bridgeState.connected = false;
+                        bridgeState.lastCheckTs = Date.now();
                         bridgeState.health = {
                             status: 'ok',
                             local_ip: dInfo.local_ip,
@@ -375,6 +392,7 @@
                     }
                 }
             } catch (e) {}
+            bridgeState.cloudBridgeActive = false;
         }
 
         const candidates = window.location.protocol === 'http:' ? [LOCAL_AGENT_HTTP] : [LOCAL_AGENT_HTTP, LOCAL_AGENT_HTTPS];
@@ -392,6 +410,7 @@
                     const data = await res.json();
                     if (data && data.status === 'ok') {
                         bridgeState.connected = true;
+                        bridgeState.cloudBridgeActive = false;
                         bridgeState.agentBaseUrl = base;
                         bridgeState.health = data;
                         bridgeState.lastCheckTs = Date.now();
@@ -403,27 +422,110 @@
         }
 
         bridgeState.connected = false;
+        bridgeState.cloudBridgeActive = false;
+        bridgeState.lastCheckTs = Date.now();
         stopHealthKeepAlivePoll();
         updateHeaderAgentBadgeUI();
         return false;
     }
 
     // 6. 스튜디오 상단 헤더 배지 & 원클릭 실행 모달 UI 렌더링
+    let activeProtocolPollTimer = null;
+    let activeProtocolPollToken = 0;
+    let protocolPollInFlight = false;
+    let healthRecheckInFlight = false;
+
+    function formatLastCheckTime(ts) {
+        if (!ts || Number(ts) <= 0) return '미확인';
+        try {
+            return new Date(ts).toLocaleTimeString('ko-KR');
+        } catch (e) {
+            return new Date(ts).toLocaleTimeString();
+        }
+    }
+
+    function setModalActionHint(html, tone) {
+        if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+        const hintEl = document.getElementById('localAgentModalActionHint');
+        if (!hintEl) return;
+        if (!html) {
+            hintEl.innerHTML = '';
+            if (hintEl.style) hintEl.style.display = 'none';
+            return;
+        }
+        hintEl.innerHTML = html;
+        if (hintEl.style) {
+            hintEl.style.display = 'block';
+            if (tone === 'warn') {
+                hintEl.style.background = '#fff7ed';
+                hintEl.style.borderColor = '#fb923c';
+                hintEl.style.color = '#9a3412';
+            } else if (tone === 'success') {
+                hintEl.style.background = '#ecfdf5';
+                hintEl.style.borderColor = '#10b981';
+                hintEl.style.color = '#065f46';
+            } else {
+                hintEl.style.background = '#eff6ff';
+                hintEl.style.borderColor = '#60a5fa';
+                hintEl.style.color = '#1e40af';
+            }
+        }
+    }
+
+    function setTriggerProtocolBtnBusy(isBusy) {
+        if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+        const btn = document.getElementById('btnTriggerLocalAgentProtocol');
+        if (!btn) return;
+        if (!btn.dataset) btn.dataset = {};
+        if (isBusy) {
+            if (!btn.dataset.origHtml) {
+                btn.dataset.origHtml = btn.innerHTML || '🚀 로컬 에이전트 원클릭 실행 (golabang-agent://)';
+            }
+            btn.innerHTML = '⏳ 에이전트 연결 대기 중...';
+            if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-busy', 'true');
+        } else {
+            if (btn.dataset.origHtml) {
+                btn.innerHTML = btn.dataset.origHtml;
+            }
+            if (typeof btn.removeAttribute === 'function') btn.removeAttribute('aria-busy');
+        }
+    }
+
+    function stopProtocolPoll(opts) {
+        const restoreBtn = !opts || opts.restoreBtn !== false;
+        activeProtocolPollToken += 1;
+        if (activeProtocolPollTimer !== null) {
+            clearInterval(activeProtocolPollTimer);
+            activeProtocolPollTimer = null;
+        }
+        protocolPollInFlight = false;
+        if (restoreBtn) {
+            setTriggerProtocolBtnBusy(false);
+        }
+    }
+
     function updateHeaderAgentBadgeUI() {
+        if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
         const btn = document.getElementById('btnLocalAgentZeroTrafficBadge');
         const modalStatus = document.getElementById('localAgentModalStatusBox');
+        const lastCheckText = formatLastCheckTime(bridgeState.lastCheckTs);
+
         if (btn) {
             if (bridgeState.connected || bridgeState.cloudBridgeActive) {
                 const ipTxt = (bridgeState.health && bridgeState.health.local_ip) ? ` · ${escapeHtml(bridgeState.health.local_ip)}` : '';
-                btn.style.background = '#ecfdf5';
-                btn.style.borderColor = '#10b981';
-                btn.style.color = '#047857';
+                if (btn.style) {
+                    btn.style.background = '#ecfdf5';
+                    btn.style.borderColor = '#10b981';
+                    btn.style.color = '#047857';
+                }
                 btn.innerHTML = `<span class="agent-badge-short">🟢 로컬 직결</span><span class="header-badge-text-full"> (서버트래픽 0B${ipTxt})</span>`;
                 btn.title = `로컬 PC 에이전트 연결됨 · 서버 영상트래픽 0B${(bridgeState.health && bridgeState.health.local_ip) ? ' · ' + bridgeState.health.local_ip : ''}`;
             } else {
-                btn.style.background = '#fff1f2';
-                btn.style.borderColor = '#f43f5e';
-                btn.style.color = '#be123c';
+                if (btn.style) {
+                    btn.style.background = '#fff1f2';
+                    btn.style.borderColor = '#f43f5e';
+                    btn.style.color = '#be123c';
+                }
                 btn.innerHTML = `<span class="agent-badge-short">🚀 로컬 에이전트</span><span class="header-badge-text-full"> 실행 (트래픽 0원)</span>`;
                 btn.title = '로컬 PC 에이전트 실행 (서버 영상트래픽 0원) · 클릭하여 연결 상태 확인';
             }
@@ -431,24 +533,34 @@
         if (modalStatus) {
             if (bridgeState.connected || bridgeState.cloudBridgeActive) {
                 const h = bridgeState.health || {};
-                modalStatus.style.background = '#ecfdf5';
-                modalStatus.style.borderColor = '#10b981';
-                modalStatus.style.color = '#065f46';
+                const connModeLabel = bridgeState.connected
+                    ? `127.0.0.1:5000 직결 (${escapeHtml(bridgeState.agentBaseUrl)})`
+                    : '클라우드 역방향 브릿지';
+                if (modalStatus.style) {
+                    modalStatus.style.background = '#ecfdf5';
+                    modalStatus.style.borderColor = '#10b981';
+                    modalStatus.style.color = '#065f46';
+                }
                 modalStatus.innerHTML = `
-                    <div style="font-weight:900; font-size:0.92rem;">✅ 로컬 PC 에이전트 연결 완료 (${escapeHtml(bridgeState.agentBaseUrl)})</div>
+                    <div style="font-weight:900; font-size:0.92rem;">✅ 로컬 PC 에이전트 연결 완료 · <span>${connModeLabel}</span></div>
                     <div style="font-size:0.8rem; margin-top:4px;">
+                        • 연결 방식: <strong>${connModeLabel}</strong> · 마지막 확인: <strong>${escapeHtml(lastCheckText)}</strong><br>
                         • 로컬 Wi-Fi 카메라 IP: <strong>${escapeHtml(h.local_ip || '127.0.0.1')}:${escapeHtml(h.https_port || 5443)}</strong><br>
                         • FFmpeg 인코더: <strong>${h.ffmpeg_available ? '정상 감지됨' : '확인 필요'}</strong> · 클라우드 서버 영상 트래픽: <strong>0 Byte</strong>
                     </div>
                 `;
             } else {
-                modalStatus.style.background = '#fffbeb';
-                modalStatus.style.borderColor = '#f59e0b';
-                modalStatus.style.color = '#92400e';
+                if (modalStatus.style) {
+                    modalStatus.style.background = '#fffbeb';
+                    modalStatus.style.borderColor = '#f59e0b';
+                    modalStatus.style.color = '#92400e';
+                }
                 modalStatus.innerHTML = `
                     <div style="font-weight:900; font-size:0.92rem;">⚠️ 현재 방송자 PC의 로컬 에이전트(127.0.0.1:5000)가 실행되지 않았습니다.</div>
                     <div style="font-size:0.8rem; margin-top:4px;">
-                        아래 <strong>[🚀 로컬 에이전트 원클릭 실행]</strong> 버튼을 누르거나 PC에서 <code>start_local_agent.bat</code>를 실행하면 카메라·RTMP 송출이 서버 트래픽 0원으로 즉시 연결됩니다.
+                        • 마지막 확인 시각: <strong>${escapeHtml(lastCheckText)}</strong><br>
+                        • 조치 1 (최초 1회 프로토콜 등록): PC에서 <code>local_agent_setup.bat</code> 또는 <code>register_agent_protocol.bat</code> 실행<br>
+                        • 조치 2 (에이전트 실행): <code>start_local_agent.bat</code> 실행 또는 아래 <strong>[🚀 로컬 에이전트 원클릭 실행]</strong> 버튼 클릭
                     </div>
                 `;
             }
@@ -456,13 +568,15 @@
     }
 
     function ensureLocalAgentModalMounted() {
-        if (document.getElementById('localAgentZeroTrafficModal')) return;
+        if (typeof document === 'undefined') return;
+        if (typeof document.getElementById === 'function' && document.getElementById('localAgentZeroTrafficModal')) return;
+        if (typeof document.createElement !== 'function' || !document.body) return;
         const modal = document.createElement('div');
         modal.id = 'localAgentZeroTrafficModal';
         modal.className = 'session-modal-backdrop';
         modal.style.display = 'none';
         modal.onclick = function (e) {
-            if (e.target === modal) closeLocalAgentZeroTrafficModal();
+            if (e.target === modal) window.closeLocalAgentZeroTrafficModal();
         };
         modal.innerHTML = `
             <div class="session-modal-card" style="width:100%; max-width:560px; padding:24px; gap:16px; background:#ffffff; color:#0f172a; border:1px solid #cbd5e1;">
@@ -475,18 +589,20 @@
 
                 <div id="localAgentModalStatusBox" style="padding:12px 14px; border-radius:12px; border:1.5px solid #cbd5e1; font-size:0.85rem; line-height:1.5;"></div>
 
+                <div id="localAgentModalActionHint" style="display:none; padding:10px 12px; border-radius:10px; border:1px solid #cbd5e1; background:#f8fafc; font-size:0.82rem; line-height:1.5; color:#334155;"></div>
+
                 <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:14px; font-size:0.82rem; color:#334155; line-height:1.6;">
                     <div style="font-weight:900; color:#0f172a; margin-bottom:6px;">💡 왜 로컬 에이전트를 연결하나요?</div>
                     1. <strong>서버 영상 트래픽 0원</strong>: 스마트폰 무선 카메라 수신과 유튜브·틱톡·인스타 FFmpeg 인코딩을 내 PC(<code>127.0.0.1:5000</code>)에서 직접 처리하여 클라우드 서버(<code>49.50.132.140</code>) 영상 트래픽이 <strong>0 Byte</strong>가 됩니다.<br>
                     2. <strong>초저지연 로컬 Wi-Fi 카메라</strong>: 스마트폰 QR 스캔 시 공유기 내부 Wi-Fi(<code>192.168.x.x:5443</code>)로 직결되어 끊김이 없습니다.<br>
-                    3. <strong>최초 1회 프로토콜 등록</strong>: 방송자 PC의 프로젝트 폴더에서 <code>register_agent_protocol.bat</code>를 1회 실행해 두면, 앞으로 웹에서 아래 버튼 클릭 한 번으로 자동 실행됩니다.
+                    3. <strong>최초 1회 프로토콜 등록</strong>: 방송자 PC의 프로젝트 폴더에서 <code>local_agent_setup.bat</code> 또는 <code>register_agent_protocol.bat</code>를 1회 실행해 두면, 앞으로 웹에서 아래 버튼 클릭 한 번으로 자동 실행됩니다.
                 </div>
 
                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                    <a href="golabang-agent://start" onclick="onTriggerLocalAgentProtocol()" style="flex:1; text-align:center; background:#2563eb; color:#ffffff; font-weight:900; font-size:0.9rem; padding:12px 16px; border-radius:10px; text-decoration:none; box-shadow:0 4px 12px rgba(37,99,235,0.25);">
+                    <a id="btnTriggerLocalAgentProtocol" href="golabang-agent://start" onclick="onTriggerLocalAgentProtocol()" style="flex:1; text-align:center; background:#2563eb; color:#ffffff; font-weight:900; font-size:0.9rem; padding:12px 16px; border-radius:10px; text-decoration:none; box-shadow:0 4px 12px rgba(37,99,235,0.25);">
                         🚀 로컬 에이전트 원클릭 실행 (golabang-agent://)
                     </a>
-                    <button type="button" onclick="checkLocalAgentHealthNow()" style="background:#f1f5f9; border:1px solid #cbd5e1; color:#0f172a; font-weight:800; font-size:0.85rem; padding:12px 14px; border-radius:10px; cursor:pointer;">
+                    <button type="button" id="btnRecheckLocalAgentHealth" onclick="checkLocalAgentHealthNow()" style="background:#f1f5f9; border:1px solid #cbd5e1; color:#0f172a; font-weight:800; font-size:0.85rem; padding:12px 14px; border-radius:10px; cursor:pointer;">
                         🔄 연결 상태 다시 확인
                     </button>
                 </div>
@@ -498,45 +614,116 @@
     window.openLocalAgentZeroTrafficModal = function () {
         ensureLocalAgentModalMounted();
         updateHeaderAgentBadgeUI();
-        const m = document.getElementById('localAgentZeroTrafficModal');
-        if (m) m.style.display = 'flex';
+        if (bridgeState.connected || bridgeState.cloudBridgeActive) {
+            setModalActionHint('', 'success');
+        }
+        const m = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
+            ? document.getElementById('localAgentZeroTrafficModal')
+            : null;
+        if (m && m.style) m.style.display = 'flex';
     };
 
     window.closeLocalAgentZeroTrafficModal = function () {
+        stopProtocolPoll({ restoreBtn: true });
+        if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
         const m = document.getElementById('localAgentZeroTrafficModal');
-        if (m) m.style.display = 'none';
+        if (m && m.style) m.style.display = 'none';
     };
 
     window.checkLocalAgentHealthNow = async function () {
-        const ok = await checkLocalAgentHealth();
-        if (ok) {
-            startHealthKeepAlivePoll();
+        if (healthRecheckInFlight) return;
+        healthRecheckInFlight = true;
+        const recheckBtn = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
+            ? document.getElementById('btnRecheckLocalAgentHealth')
+            : null;
+        if (recheckBtn) {
+            if (!recheckBtn.dataset) recheckBtn.dataset = {};
+            if (!recheckBtn.dataset.origHtml) {
+                recheckBtn.dataset.origHtml = recheckBtn.innerHTML || '🔄 연결 상태 다시 확인';
+            }
+            recheckBtn.disabled = true;
+            recheckBtn.innerHTML = '⏳ 확인 중...';
         }
-        if (bridgeState.connected && typeof showToast === 'function') {
-            showToast('🟢 로컬 PC 에이전트(127.0.0.1:5000)와 직결되었습니다! (서버 영상트래픽 0B)');
+        try {
+            const ok = await checkLocalAgentHealth();
+            if (ok && (bridgeState.connected || bridgeState.cloudBridgeActive)) {
+                startHealthKeepAlivePoll();
+                updateHeaderAgentBadgeUI();
+                setModalActionHint('', 'success');
+                if (bridgeState.connected) {
+                    notifyToast('🟢 로컬 PC 에이전트(127.0.0.1:5000)와 직결되었습니다! (서버 영상트래픽 0B)');
+                } else {
+                    notifyToast('🟢 클라우드 역방향 브릿지로 로컬 에이전트가 연결되었습니다! (서버 영상트래픽 0B)');
+                }
+            } else {
+                updateHeaderAgentBadgeUI();
+                setModalActionHint(
+                    `<strong>⚠️ 로컬 PC 에이전트 연결이 확인되지 않았습니다.</strong><br>` +
+                    `• 1단계: <code>local_agent_setup.bat</code> 또는 <code>register_agent_protocol.bat</code> 1회 등록<br>` +
+                    `• 2단계: <code>start_local_agent.bat</code> 실행 후 다시 확인`,
+                    'warn'
+                );
+                notifyToast('⚠️ 로컬 PC 에이전트 연결이 확인되지 않았습니다. 에이전트 실행 상태를 확인해 주세요.');
+            }
+        } finally {
+            healthRecheckInFlight = false;
+            if (recheckBtn) {
+                recheckBtn.disabled = false;
+                if (recheckBtn.dataset && recheckBtn.dataset.origHtml) {
+                    recheckBtn.innerHTML = recheckBtn.dataset.origHtml;
+                }
+            }
         }
     };
 
     window.onTriggerLocalAgentProtocol = function () {
+        stopProtocolPoll({ restoreBtn: false });
+        const myToken = activeProtocolPollToken;
+        setTriggerProtocolBtnBusy(true);
+        notifyToast('🚀 로컬 PC 에이전트 실행을 요청했습니다. 연결 확인 중...');
+        setModalActionHint('⏳ 에이전트 연결 대기 중... (0/10) — 브라우저 상단 팝업에서 <strong>golabang-agent</strong> 열기를 허용해 주세요.', 'info');
+
         let tries = 0;
-        const fastPoll = setInterval(async () => {
-            tries++;
-            const ok = await checkLocalAgentHealth();
-            if (ok || tries >= 10) {
-                clearInterval(fastPoll);
+        activeProtocolPollTimer = setInterval(async () => {
+            if (myToken !== activeProtocolPollToken || protocolPollInFlight) return;
+            protocolPollInFlight = true;
+            tries += 1;
+            setModalActionHint(`⏳ 에이전트 연결 대기 중... (${tries}/10)`, 'info');
+            try {
+                const ok = await checkLocalAgentHealth();
+                if (myToken !== activeProtocolPollToken) return;
                 if (ok) {
+                    stopProtocolPoll({ restoreBtn: true });
                     startHealthKeepAlivePoll();
-                    closeLocalAgentZeroTrafficModal();
+                    updateHeaderAgentBadgeUI();
+                    setModalActionHint('', 'success');
+                    window.closeLocalAgentZeroTrafficModal();
+                    notifyToast('🟢 로컬 PC 에이전트 연결이 완료되었습니다! (서버 영상트래픽 0B)');
+                } else if (tries >= 10) {
+                    stopProtocolPoll({ restoreBtn: true });
+                    setModalActionHint(
+                        `<strong>⚠️ 10회 확인 동안 로컬 에이전트 응답이 없습니다.</strong><br>` +
+                        `• 원인: <code>golabang-agent://</code> 프로토콜 미등록 또는 PC 에이전트 미실행 상태일 수 있습니다.<br>` +
+                        `• 해결: PC에서 <code>local_agent_setup.bat</code> 또는 <code>register_agent_protocol.bat</code> 1회 등록 → <code>start_local_agent.bat</code> 실행 후 다시 시도해 주세요.`,
+                        'warn'
+                    );
+                    notifyToast('⚠️ 로컬 에이전트 응답이 없습니다. PC에서 프로토콜 등록 또는 start_local_agent.bat 실행을 확인해 주세요.');
+                }
+            } finally {
+                if (myToken === activeProtocolPollToken) {
+                    protocolPollInFlight = false;
                 }
             }
         }, 1200);
     };
 
-    document.addEventListener('DOMContentLoaded', async () => {
-        ensureLocalAgentModalMounted();
-        const ok = await checkLocalAgentHealth();
-        if (!isRemoteCloudHost || ok) {
-            startHealthKeepAlivePoll();
-        }
-    });
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('DOMContentLoaded', async () => {
+            ensureLocalAgentModalMounted();
+            const ok = await checkLocalAgentHealth();
+            if (!isRemoteCloudHost || ok) {
+                startHealthKeepAlivePoll();
+            }
+        });
+    }
 })();

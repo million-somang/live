@@ -12,7 +12,7 @@
     <link rel="stylesheet" href="/static/css/light_theme.css">
     <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261228d">
     <script src="/static/js/studio_common.js"></script>
-    <script src="/static/js/local_agent_bridge.js?v=20261223b"></script>
+    <script src="/static/js/local_agent_bridge.js?v=20261228d"></script>
 </head>
 <body class="font-regular">
     <div id="unifiedStudioShell" class="unified-studio-shell" data-entry-mode="{{ entry_mode|default('unified') }}">
@@ -2025,7 +2025,7 @@
                                             <span class="summary-pill" id="hudAudioDropPill" style="background:#ecfdf5; color:#047857;">🚨 음성 끊김: 0회</span>
                                             <span class="summary-pill" id="hudAudioSyncPill" style="background:#eff6ff; color:#1d4ed8;">⚖️ 화면-음성 오차: 0.0 ms</span>
                                         </div>
-                                        <button type="button" class="btn-guide-mini" onclick="window.open('/api/youtube/audio-diagnostics?history=1', '_blank')">📥 기록 데이터</button>
+                                        <button type="button" class="btn-guide-mini" onclick="window.open(window.StudioCommon ? window.StudioCommon.obsUrl('/api/youtube/audio-diagnostics?history=1') : '/api/youtube/audio-diagnostics?history=1', '_blank')">📥 기록 데이터</button>
                                     </div>
                                     <div class="pipeline-5stage-grid">
                                         <div class="stage-node-card" id="hudAudioStage1Card">
@@ -2837,7 +2837,7 @@
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
     <script src="/static/js/unified_studio_broadcast.js?v=20261228b"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261228c"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261228d"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

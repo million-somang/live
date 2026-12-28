@@ -2897,7 +2897,7 @@
             setTxt('histDetailTitle', `🎬 ${sess.title}`);
             setTxt('histDetailPeriod', `방송 시간: ${sess.started_at} ~ ${sess.ended_at} (기록 #${sess.id})`);
             const dlBtn = document.getElementById('btnHistExcelDownload');
-            if (dlBtn) dlBtn.href = `/api/broadcast/history/${sess.id}/excel`;
+            if (dlBtn) dlBtn.href = obsUrl(`/api/broadcast/history/${sess.id}/excel`);
 
             const orders = sess.orders || [];
             const chats = sess.chats || [];

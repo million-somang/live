@@ -484,3 +484,130 @@ def test_host_prompter_and_site_controller_tenant_isolation(isolated_env, monkey
         assert live_commerce_server.host_site_mirror.active is False
     with database.tenant_obs_db_context(t_b["obs_db_path"], tenant_slug="beta"):
         assert live_commerce_server.host_site_mirror.active is True
+
+
+def test_history_excel_and_audio_diagnostics_obs_url_contract():
+    """[P0-1] unified_studio_obs.js 엑셀 다운로드 href 및 unified_studio.html 오디오 기록 버튼의 obsUrl() 라우팅 정적 계약 검증."""
+    obs_js_path = os.path.join(ROOT_DIR, "static", "js", "unified_studio_obs.js")
+    studio_html_path = os.path.join(ROOT_DIR, "templates", "unified_studio.html")
+
+    with open(obs_js_path, "r", encoding="utf-8") as f:
+        obs_js = f.read()
+    with open(studio_html_path, "r", encoding="utf-8") as f:
+        studio_html = f.read()
+
+    assert "dlBtn.href = obsUrl(`/api/broadcast/history/${sess.id}/excel`)" in obs_js
+    assert "dlBtn.href = `/api/broadcast/history/${sess.id}/excel`" not in obs_js
+    assert "StudioCommon.obsUrl('/api/youtube/audio-diagnostics?history=1')" in studio_html
+
+
+def test_tenant_broadcast_history_excel_download_empty_and_none_fields(isolated_env, monkeypatch):
+    """[P0-1] 테넌트(/alpha/obs) 이전 방송 기록 엑셀 다운로드: 주문 0건 및 None/비정형 숫자 필드 포함 시 HTTP 200 (.xlsx) 반환 검증."""
+    _, t_a = _create_and_provision("alpha", "user_alpha", isolated_env)
+
+    orders_edge = [
+        {
+            "order_time": "2026-12-28 10:00:00",
+            "platform": "YOUTUBE",
+            "buyer_name": "널고객",
+            "item_name": "테스트상품A",
+            "color": "Black",
+            "size": "M",
+            "quantity": None,
+            "unit_price": None,
+            "unit_cost": None,
+            "profit": None,
+            "status": "PENDING",
+            "raw_message": "주문",
+            "reply_text": "안내",
+        },
+        {
+            "order_time": "2026-12-28 10:05:00",
+            "platform": "TIKTOK",
+            "buyer_name": "비정형고객",
+            "item_name": "테스트상품B",
+            "color": "White",
+            "size": "L",
+            "quantity": "  ",
+            "unit_price": "1,000",
+            "unit_cost": "500.0",
+            "profit": "N/A",
+            "status": "CONFIRMED",
+            "raw_message": "1개 주문",
+            "reply_text": "완료",
+        },
+    ]
+
+    with database.tenant_obs_db_context(t_a["obs_db_path"], tenant_slug="alpha"):
+        conn = database.get_connection()
+        try:
+            conn.execute(
+                """
+                INSERT INTO broadcast_sessions (
+                    id, title, total_orders, total_revenue, orders_json, started_at, ended_at
+                ) VALUES (10, '주문0건방송', 0, 0, '[]', '2026-12-28 09:00:00', '2026-12-28 09:30:00')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO broadcast_sessions (
+                    id, title, total_orders, total_revenue, orders_json, started_at, ended_at
+                ) VALUES (11, '엣지필드방송', 2, 1000, ?, '2026-12-28 10:00:00', '2026-12-28 10:30:00')
+                """,
+                (json.dumps(orders_edge, ensure_ascii=False),),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    captured_rows = []
+    if database.openpyxl is None:
+        class _FakeSheet:
+            title = ""
+
+            def append(self, row):
+                captured_rows.append(list(row))
+
+        class _FakeWB:
+            def __init__(self):
+                self.active = _FakeSheet()
+
+            def create_sheet(self, title=""):
+                return _FakeSheet()
+
+            def save(self, p):
+                with open(p, "wb") as f:
+                    f.write(b"PK\x03\x04FAKE_XLSX")
+
+        class _FakeOpenpyxl:
+            Workbook = _FakeWB
+
+        monkeypatch.setattr(database, "openpyxl", _FakeOpenpyxl())
+
+    c_a = live_commerce_server.app.test_client()
+    login_a = _login_studio_user(c_a, "user_alpha")
+    assert login_a.status_code in (200, 302)
+
+    monkeypatch.setattr(live_commerce_server.app, "root_path", isolated_env)
+
+    # 1) 주문 0건 세션 다운로드 -> 200 + .xlsx 파일 생성
+    r_empty = c_a.get("/alpha/obs/api/broadcast/history/10/excel")
+    assert r_empty.status_code == 200
+    assert ".xlsx" in (r_empty.headers.get("Content-Disposition") or "")
+    xlsx_empty = os.path.join(isolated_env, "data", "tenants", "alpha", "archives", "broadcast_session_10.xlsx")
+    assert os.path.exists(xlsx_empty)
+
+    # 2) None / 공백 / 콤마 / 실수문자 / 비숫자 주문행 포함 세션 다운로드 -> 200 + .xlsx 파일 생성
+    captured_rows.clear()
+    r_edge = c_a.get("/alpha/obs/api/broadcast/history/11/excel")
+    assert r_edge.status_code == 200
+    assert ".xlsx" in (r_edge.headers.get("Content-Disposition") or "")
+    xlsx_edge = os.path.join(isolated_env, "data", "tenants", "alpha", "archives", "broadcast_session_11.xlsx")
+    assert os.path.exists(xlsx_edge)
+
+    if captured_rows:
+        # header + 2 rows (reversed from orders_edge)
+        assert len(captured_rows) == 3
+        data_rows = {row[2]: row for row in captured_rows[1:]}
+        assert data_rows["널고객"][6:10] == [1, 0, 0, 0]
+        assert data_rows["비정형고객"][6:10] == [1, 1000, 500, 0]

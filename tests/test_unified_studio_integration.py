@@ -896,17 +896,22 @@ def test_gnb_subpage_active_indigo_and_drawer_link_close_playwright(isolated_env
 # =====================================================================
 
 def test_unified_studio_cache_busters_present(isolated_env):
-    """/live-studio 및 /guest1/obs/live-studio HTML이 정적 자산 캐시 버스터(?v=...)를 포함하는지 검증."""
+    """/live-studio, /guest1/obs/live-studio, /host, /guest1/obs/host HTML이 정적 자산 캐시 버스터(?v=...)를 포함하는지 검증."""
     import re
     admin_client = live_commerce_server.app.test_client()
     _set_studio_session(admin_client, isolated_env["admin_user"])
     r_root = admin_client.get("/live-studio")
     assert r_root.status_code == 200
     root_html = r_root.get_data(as_text=True)
-    assert "/static/js/local_agent_bridge.js?v=20261223b" in root_html
+    assert "/static/js/local_agent_bridge.js?v=20261228d" in root_html
+    assert "/static/js/unified_studio_obs.js?v=20261228d" in root_html
     assert re.search(r"/static/js/studio_assist\.js\?v=[0-9a-zA-Z]+", root_html)
     assert "/static/js/unified_studio_broadcast.js?v=20261228b" in root_html
     assert "/static/css/unified_studio.css?v=20261228d" in root_html
+
+    r_root_host = admin_client.get("/host")
+    assert r_root_host.status_code == 200
+    assert "/static/js/local_agent_bridge.js?v=20261228d" in r_root_host.get_data(as_text=True)
 
     tenant_user = _create_approved_tenant("guest1", "guest1_owner", isolated_env["tmp_dir"])
     t_client = live_commerce_server.app.test_client()
@@ -914,10 +919,15 @@ def test_unified_studio_cache_busters_present(isolated_env):
     r_tenant = t_client.get("/guest1/obs/live-studio")
     assert r_tenant.status_code == 200
     tenant_html = r_tenant.get_data(as_text=True)
-    assert "/static/js/local_agent_bridge.js?v=20261223b" in tenant_html
+    assert "/static/js/local_agent_bridge.js?v=20261228d" in tenant_html
+    assert "/static/js/unified_studio_obs.js?v=20261228d" in tenant_html
     assert re.search(r"/static/js/studio_assist\.js\?v=[0-9a-zA-Z]+", tenant_html)
     assert "/static/js/unified_studio_broadcast.js?v=20261228b" in tenant_html
     assert "/static/css/unified_studio.css?v=20261228d" in tenant_html
+
+    r_tenant_host = t_client.get("/guest1/obs/host")
+    assert r_tenant_host.status_code == 200
+    assert "/static/js/local_agent_bridge.js?v=20261228d" in r_tenant_host.get_data(as_text=True)
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js runtime required for local_agent_bridge.js VM check")
@@ -1874,3 +1884,338 @@ def test_tenant_mobile_host_audio_to_live_studio_e2e_playwright(isolated_env, mo
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js runtime required for local_agent_bridge.js VM check")
+def test_local_agent_bridge_protocol_and_recheck_ux_via_node():
+    """[P0-3] local_agent_bridge.js onTriggerLocalAgentProtocol() 및 checkLocalAgentHealthNow() UX/진단/중복방지 계약 검증."""
+    common_js_path = os.path.join(ROOT_DIR, "static", "js", "studio_common.js")
+    bridge_js_path = os.path.join(ROOT_DIR, "static", "js", "local_agent_bridge.js")
+
+    js_probe = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+function makeEl(id, initialHtml = '') {
+    return {
+        id,
+        innerHTML: initialHtml,
+        title: '',
+        disabled: false,
+        dataset: {},
+        style: {},
+        attrs: {},
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        removeAttribute(k) { delete this.attrs[k]; },
+    };
+}
+
+function createHarness({ protocol = 'http:', hostname = 'live.example.com', obsBase = '/guest1/obs' } = {}) {
+    const toasts = [];
+    const intervals = new Map();
+    const clearedIntervals = [];
+    let nextTimerId = 1;
+    let fetchHandler = async () => ({ ok: false, status: 503, json: async () => ({}) });
+
+    const elements = {
+        btnLocalAgentZeroTrafficBadge: makeEl('btnLocalAgentZeroTrafficBadge'),
+        localAgentZeroTrafficModal: makeEl('localAgentZeroTrafficModal'),
+        localAgentModalStatusBox: makeEl('localAgentModalStatusBox'),
+        localAgentModalActionHint: makeEl('localAgentModalActionHint'),
+        btnTriggerLocalAgentProtocol: makeEl('btnTriggerLocalAgentProtocol', '🚀 로컬 에이전트 원클릭 실행 (golabang-agent://)'),
+        btnRecheckLocalAgentHealth: makeEl('btnRecheckLocalAgentHealth', '🔄 연결 상태 다시 확인'),
+    };
+    elements.localAgentZeroTrafficModal.style.display = 'flex';
+    elements.localAgentModalActionHint.style.display = 'none';
+
+    const sandbox = {
+        console, URL, Date, Math, Number, String, Boolean, Array, Object, Set, Map, Promise, AbortController,
+        setTimeout: (fn, _ms) => {
+            const id = nextTimerId++;
+            return id;
+        },
+        clearTimeout: () => {},
+        setInterval: (fn, ms) => {
+            const id = nextTimerId++;
+            intervals.set(id, { id, fn, ms });
+            return id;
+        },
+        clearInterval: (id) => {
+            if (intervals.has(id)) {
+                intervals.delete(id);
+                clearedIntervals.push(id);
+            }
+        },
+        fetch: (url, init) => fetchHandler(String(url), init || {}),
+        showToast: (msg) => { toasts.push(String(msg)); },
+        navigator: {},
+        document: {
+            querySelector: (sel) => (
+                sel === 'meta[name="obs-base-url"]' && obsBase
+                    ? { getAttribute: () => obsBase }
+                    : null
+            ),
+            querySelectorAll: () => [],
+            getElementById: (id) => elements[id] || null,
+            addEventListener: () => {},
+            visibilityState: 'visible',
+        },
+        location: {
+            hostname,
+            pathname: `${obsBase}/live-studio`,
+            origin: `${protocol}//${hostname}`,
+            protocol,
+        },
+        __OBS_BASE_URL__: obsBase,
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(fs.readFileSync(process.env.COMMON_JS_PATH, 'utf8'), sandbox);
+    vm.runInNewContext(fs.readFileSync(process.env.BRIDGE_JS_PATH, 'utf8'), sandbox);
+
+    return {
+        sandbox,
+        elements,
+        toasts,
+        intervals,
+        clearedIntervals,
+        setFetchHandler: (fn) => { fetchHandler = fn; },
+        getProtocolTimers: () => Array.from(intervals.values()).filter(t => t.ms === 1200),
+        tickInterval: async (timer) => { await timer.fn(); },
+    };
+}
+
+// =========================================================
+// A. onTriggerLocalAgentProtocol() 단위 검증
+// =========================================================
+{
+    // A-1) 즉시 토스트 + 대기 표시 + 중복 클릭 시 이전 타이머 교체 + 성공 시 모달 닫기/복원/완료 토스트
+    const h = createHarness({ protocol: 'http:' });
+    let healthReady = false;
+    h.setFetchHandler(async (url) => {
+        if (healthReady && url.includes('127.0.0.1:5000/api/agent/health')) {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ status: 'ok', local_ip: '192.168.0.55', https_port: 5443, ffmpeg_available: true }),
+            };
+        }
+        return { ok: false, status: 503, json: async () => ({}) };
+    });
+
+    h.sandbox.onTriggerLocalAgentProtocol();
+    assert.equal(h.toasts.length, 1);
+    assert.ok(h.toasts[0].includes('요청'), `즉시 토스트 누락: ${h.toasts[0]}`);
+    assert.ok(h.elements.localAgentModalActionHint.innerHTML.includes('⏳'), '대기 힌트 누락');
+    assert.ok(h.elements.btnTriggerLocalAgentProtocol.innerHTML.includes('⏳'), '버튼 대기 텍스트 누락');
+    assert.equal(h.elements.btnTriggerLocalAgentProtocol.attrs['aria-busy'], 'true');
+    assert.equal(h.elements.btnTriggerLocalAgentProtocol.dataset.origHtml, '🚀 로컬 에이전트 원클릭 실행 (golabang-agent://)');
+
+    const firstTimers = h.getProtocolTimers();
+    assert.equal(firstTimers.length, 1);
+    const firstId = firstTimers[0].id;
+
+    // 중복 클릭: 이전 폴러는 clearInterval 되고 단일 폴러만 유지, origHtml 보존
+    h.sandbox.onTriggerLocalAgentProtocol();
+    assert.ok(h.clearedIntervals.includes(firstId), '중복 클릭 시 이전 폴러가 정리되지 않음');
+    const secondTimers = h.getProtocolTimers();
+    assert.equal(secondTimers.length, 1);
+    assert.notEqual(secondTimers[0].id, firstId);
+    assert.equal(h.elements.btnTriggerLocalAgentProtocol.dataset.origHtml, '🚀 로컬 에이전트 원클릭 실행 (golabang-agent://)');
+
+    // 1회 실패 후 2회차 성공
+    await h.tickInterval(secondTimers[0]);
+    assert.ok(h.elements.localAgentModalActionHint.innerHTML.includes('1/10'));
+    healthReady = true;
+    await h.tickInterval(secondTimers[0]);
+
+    assert.equal(h.getProtocolTimers().length, 0, '성공 후 폴링 타이머가 정지되지 않음');
+    assert.equal(h.elements.localAgentZeroTrafficModal.style.display, 'none', '성공 후 모달이 닫히지 않음');
+    assert.equal(h.elements.btnTriggerLocalAgentProtocol.innerHTML, '🚀 로컬 에이전트 원클릭 실행 (golabang-agent://)');
+    assert.equal(h.elements.btnTriggerLocalAgentProtocol.attrs['aria-busy'], undefined);
+    assert.equal(h.sandbox.__ZERO_TRAFFIC_AGENT_BRIDGE__.connected, true);
+    assert.ok(h.elements.btnLocalAgentZeroTrafficBadge.innerHTML.includes('로컬 직결'));
+    assert.ok(h.toasts[h.toasts.length - 1].includes('완료'), `완료 토스트 누락: ${h.toasts[h.toasts.length - 1]}`);
+}
+
+{
+    // A-2) 10회 타임아웃: 폴링 중단 + 버튼 복원 + 원인 진단 문구 + 경고 토스트
+    const h = createHarness({ protocol: 'http:' });
+    h.setFetchHandler(async () => ({ ok: false, status: 503, json: async () => ({}) }));
+
+    h.sandbox.onTriggerLocalAgentProtocol();
+    const timers = h.getProtocolTimers();
+    assert.equal(timers.length, 1);
+    for (let i = 0; i < 10; i++) {
+        await h.tickInterval(timers[0]);
+    }
+
+    assert.equal(h.getProtocolTimers().length, 0, '10회 타임아웃 후 폴링이 중단되지 않음');
+    assert.equal(h.elements.btnTriggerLocalAgentProtocol.innerHTML, '🚀 로컬 에이전트 원클릭 실행 (golabang-agent://)');
+    assert.equal(h.elements.btnTriggerLocalAgentProtocol.attrs['aria-busy'], undefined);
+    const hint = h.elements.localAgentModalActionHint.innerHTML;
+    assert.ok(hint.includes('register_agent_protocol.bat'), `진단 안내(register_agent_protocol.bat) 누락: ${hint}`);
+    assert.ok(hint.includes('start_local_agent.bat'), `진단 안내(start_local_agent.bat) 누락: ${hint}`);
+    assert.ok(h.toasts[h.toasts.length - 1].includes('응답이 없습니다'), `경고 토스트 누락: ${h.toasts[h.toasts.length - 1]}`);
+}
+
+{
+    // A-3) 모달 닫기 시 진행 중인 in-flight 프로브가 재오픈된 모달을 닫지 않는지 검증
+    const h = createHarness({ protocol: 'http:' });
+    let resolveProbe = null;
+    h.setFetchHandler((url) => {
+        if (url === '/guest1/obs/api/camera/host-info') {
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                json: async () => ({ local_bridge_connected: false }),
+            });
+        }
+        return new Promise((resolve) => {
+            resolveProbe = () => resolve({
+                ok: true,
+                status: 200,
+                json: async () => ({ status: 'ok', local_ip: '192.168.0.77', ffmpeg_available: true }),
+            });
+        });
+    });
+
+    h.sandbox.onTriggerLocalAgentProtocol();
+    const timer = h.getProtocolTimers()[0];
+    const tickPromise = h.tickInterval(timer);
+
+    // /api/camera/host-info 이후 127.0.0.1:5000 프로브 진입까지 마이크로태스크 대기
+    for (let i = 0; i < 10 && !resolveProbe; i++) {
+        await Promise.resolve();
+    }
+    assert.ok(resolveProbe, 'in-flight probe not initiated');
+
+    // 응답 도착 전 모달 닫기 -> 폴링 취소 & 버튼 복원 -> 모달 재오픈
+    h.sandbox.closeLocalAgentZeroTrafficModal();
+    assert.equal(h.getProtocolTimers().length, 0);
+    assert.equal(h.elements.btnTriggerLocalAgentProtocol.innerHTML, '🚀 로컬 에이전트 원클릭 실행 (golabang-agent://)');
+    h.elements.localAgentZeroTrafficModal.style.display = 'flex';
+
+    resolveProbe();
+    await tickPromise;
+    assert.equal(h.elements.localAgentZeroTrafficModal.style.display, 'flex', 'stale 프로브가 재오픈된 모달을 닫음');
+}
+
+// =========================================================
+// B. checkLocalAgentHealthNow() 3가지 케이스 검증
+// =========================================================
+{
+    // B-1) 미연결 케이스: 확인 중 버튼 disabled/'⏳ 확인 중...' -> 복원, 동시 재진입 차단, 상태박스/힌트/경고 토스트
+    const h = createHarness({ protocol: 'http:' });
+    let resolveFetch = null;
+    let agentProbeCalls = 0;
+    h.setFetchHandler((url) => {
+        if (url === '/guest1/obs/api/camera/host-info') {
+            return Promise.resolve({ ok: false, status: 503, json: async () => ({}) });
+        }
+        agentProbeCalls += 1;
+        return new Promise((resolve) => {
+            resolveFetch = () => resolve({ ok: false, status: 503, json: async () => ({}) });
+        });
+    });
+
+    const p1 = h.sandbox.checkLocalAgentHealthNow();
+    assert.equal(h.elements.btnRecheckLocalAgentHealth.disabled, true);
+    assert.ok(h.elements.btnRecheckLocalAgentHealth.innerHTML.includes('⏳ 확인 중'));
+
+    for (let i = 0; i < 10 && !resolveFetch; i++) {
+        await Promise.resolve();
+    }
+    assert.ok(resolveFetch, 'agent health probe not initiated');
+
+    // 동시 재진입 무시
+    const p2 = h.sandbox.checkLocalAgentHealthNow();
+    assert.equal(agentProbeCalls, 1);
+
+    resolveFetch();
+    await p1;
+    await p2;
+
+    assert.equal(h.elements.btnRecheckLocalAgentHealth.disabled, false);
+    assert.equal(h.elements.btnRecheckLocalAgentHealth.innerHTML, '🔄 연결 상태 다시 확인');
+    const st = h.sandbox.__ZERO_TRAFFIC_AGENT_BRIDGE__;
+    assert.equal(st.connected, false);
+    assert.equal(st.cloudBridgeActive, false);
+    assert.ok(st.lastCheckTs > 0);
+    const box = h.elements.localAgentModalStatusBox.innerHTML;
+    assert.ok(box.includes('마지막 확인 시각'), `상태 박스 마지막 확인 누락: ${box}`);
+    assert.ok(box.includes('register_agent_protocol.bat') && box.includes('start_local_agent.bat'), `복구 안내 누락: ${box}`);
+    assert.ok(h.elements.localAgentModalActionHint.innerHTML.includes('start_local_agent.bat'));
+    assert.ok(h.toasts[h.toasts.length - 1].includes('연결이 확인되지 않았습니다'));
+}
+
+{
+    // B-2) 클라우드 역방향 브릿지 케이스 (http: 원격 호스트 + /api/camera/host-info -> local_bridge_connected: true)
+    const h = createHarness({ protocol: 'http:' });
+    let bridgeOk = true;
+    h.setFetchHandler(async (url) => {
+        if (url === '/guest1/obs/api/camera/host-info') {
+            if (bridgeOk) {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ local_bridge_connected: true, local_ip: '192.168.0.10', https_port: 5443 }),
+                };
+            }
+            return { ok: true, status: 200, json: async () => ({ local_bridge_connected: false }) };
+        }
+        return { ok: false, status: 503, json: async () => ({}) };
+    });
+
+    await h.sandbox.checkLocalAgentHealthNow();
+    const st = h.sandbox.__ZERO_TRAFFIC_AGENT_BRIDGE__;
+    assert.equal(st.cloudBridgeActive, true);
+    assert.equal(st.connected, false);
+    assert.ok(h.elements.localAgentModalStatusBox.innerHTML.includes('클라우드 역방향 브릿지'));
+    assert.ok(h.toasts[h.toasts.length - 1].includes('클라우드 역방향 브릿지'));
+
+    // 이후 브릿지 끊김 시 cloudBridgeActive false로 초기화
+    bridgeOk = false;
+    await h.sandbox.checkLocalAgentHealthNow();
+    assert.equal(st.cloudBridgeActive, false);
+}
+
+{
+    // B-3) 로컬 직결 케이스 (http://127.0.0.1:5000/api/agent/health -> status: 'ok')
+    const h = createHarness({ protocol: 'http:' });
+    h.setFetchHandler(async (url) => {
+        if (url === '/guest1/obs/api/camera/host-info') {
+            return { ok: true, status: 200, json: async () => ({ local_bridge_connected: false }) };
+        }
+        if (url.startsWith('http://127.0.0.1:5000/api/agent/health')) {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ status: 'ok', local_ip: '192.168.0.20', https_port: 5443, ffmpeg_available: true }),
+            };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    await h.sandbox.checkLocalAgentHealthNow();
+    const st = h.sandbox.__ZERO_TRAFFIC_AGENT_BRIDGE__;
+    assert.equal(st.connected, true);
+    assert.equal(st.cloudBridgeActive, false);
+    assert.ok(h.elements.localAgentModalStatusBox.innerHTML.includes('127.0.0.1:5000 직결'));
+    assert.ok(h.toasts[h.toasts.length - 1].includes('127.0.0.1:5000'));
+}
+
+console.log('BRIDGE_PROTOCOL_RECHECK_OK');
+"""
+    env = dict(os.environ, COMMON_JS_PATH=common_js_path, BRIDGE_JS_PATH=bridge_js_path)
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", js_probe],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"Node protocol/recheck probe failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    assert "BRIDGE_PROTOCOL_RECHECK_OK" in proc.stdout
