@@ -474,7 +474,8 @@
         if (btnNext) {
             const showNext = wizardCurrentStep < 5;
             if (btnNext.style) btnNext.style.display = showNext ? 'inline-flex' : 'none';
-            btnNext.disabled = !isStepSatisfied(wizardCurrentStep, pf);
+            const hasSelectedProductOnStep3 = wizardCurrentStep === 3 && Boolean(getSelectedWizardProductValue());
+            btnNext.disabled = !(isStepSatisfied(wizardCurrentStep, pf) || hasSelectedProductOnStep3);
         }
         const btnStart = document.getElementById('btnWizardStartBroadcast');
         if (btnStart) {
@@ -513,6 +514,14 @@
         }
     }
 
+    let wizardPinInFlightPromise = null;
+    let wizardPinInFlightVal = '';
+
+    function getSelectedWizardProductValue() {
+        const wizSel = document.getElementById('wizardProductSelect');
+        return wizSel ? String(wizSel.value || '').trim() : '';
+    }
+
     async function syncWizardProductSelect() {
         const wizSel = document.getElementById('wizardProductSelect');
         if (!wizSel) return;
@@ -534,6 +543,7 @@
                 }
                 if (prevWizVal) wizSel.value = prevWizVal;
                 if (!wizSel.value && mainSel.value) wizSel.value = mainSel.value;
+                renderWizardState();
                 return;
             }
         }
@@ -562,38 +572,54 @@
                 wizSel.value = prevWizVal;
                 if (mainSel) mainSel.value = prevWizVal;
             }
+            renderWizardState();
         } catch (e) {}
     }
 
-    async function pinWizardProduct() {
+    function pinWizardProduct() {
         const wizSel = document.getElementById('wizardProductSelect');
         const mainSel = document.getElementById('productSelect');
-        const val = wizSel ? wizSel.value : (mainSel ? mainSel.value : '');
+        const val = wizSel ? String(wizSel.value || '').trim() : (mainSel ? String(mainSel.value || '').trim() : '');
         if (!val) {
             toast('화면에 고정할 상품을 먼저 선택해 주세요.');
             if (wizSel && typeof wizSel.focus === 'function') wizSel.focus();
-            return null;
+            return Promise.resolve(null);
+        }
+        if (wizardPinInFlightPromise && wizardPinInFlightVal === val) {
+            return wizardPinInFlightPromise;
         }
 
-        if (mainSel) {
-            mainSel.value = val;
-        }
-        if (typeof global.onProductSelectChange === 'function') {
-            global.onProductSelectChange(val, false);
-        }
-        if (typeof global.applyPinProduct === 'function') {
-            await global.applyPinProduct(val, false);
-        } else {
-            const headers = { 'Content-Type': 'application/json' };
-            const csrfTok = getCsrfToken();
-            if (csrfTok) headers['X-CSRF-Token'] = csrfTok;
-            await fetch('/api/overlay/pin-product', {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({ product_num: val })
-            });
-        }
-        return evaluatePreflightChecks();
+        const pinPromise = (async () => {
+            if (mainSel) {
+                mainSel.value = val;
+            }
+            if (typeof global.onProductSelectChange === 'function') {
+                global.onProductSelectChange(val, false);
+            }
+            if (typeof global.applyPinProduct === 'function') {
+                await global.applyPinProduct(val, false);
+            } else {
+                const headers = { 'Content-Type': 'application/json' };
+                const csrfTok = getCsrfToken();
+                if (csrfTok) headers['X-CSRF-Token'] = csrfTok;
+                await fetch('/api/overlay/pin-product', {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify({ product_num: val })
+                });
+            }
+            return evaluatePreflightChecks();
+        })();
+
+        wizardPinInFlightPromise = pinPromise;
+        wizardPinInFlightVal = val;
+        pinPromise.finally(() => {
+            if (wizardPinInFlightPromise === pinPromise) {
+                wizardPinInFlightPromise = null;
+                wizardPinInFlightVal = '';
+            }
+        });
+        return pinPromise;
     }
 
     async function saveWizardPaymentAccount(ev) {
@@ -709,6 +735,20 @@
 
     function nextWizardStep() {
         if (wizardCurrentStep >= 5) return false;
+        if (wizardCurrentStep === 3 && !isStepSatisfied(3)) {
+            if (getSelectedWizardProductValue()) {
+                return pinWizardProduct().then(() => {
+                    if (isStepSatisfied(3)) {
+                        return goToWizardStep(4);
+                    }
+                    renderWizardState();
+                    return false;
+                });
+            }
+            toast('현재 단계의 필수 준비 항목을 먼저 완료해 주세요.');
+            renderWizardState();
+            return false;
+        }
         if (!isStepSatisfied(wizardCurrentStep)) {
             toast('현재 단계의 필수 준비 항목을 먼저 완료해 주세요.');
             renderWizardState();
@@ -1076,6 +1116,17 @@
         if (paymentForm && (!paymentForm.dataset || !paymentForm.dataset.assistBound)) {
             if (paymentForm.dataset) paymentForm.dataset.assistBound = '1';
             paymentForm.addEventListener('submit', saveWizardPaymentAccount);
+        }
+
+        const wizSel = document.getElementById('wizardProductSelect');
+        if (wizSel && typeof wizSel.addEventListener === 'function' && (!wizSel.dataset || !wizSel.dataset.assistBound)) {
+            if (wizSel.dataset) wizSel.dataset.assistBound = '1';
+            wizSel.addEventListener('change', () => {
+                renderWizardState();
+                if (getSelectedWizardProductValue()) {
+                    pinWizardProduct();
+                }
+            });
         }
 
         bindClickIfUnbound('btnOpenPrepWizard', () => openPrepWizard({ manual: true }));
