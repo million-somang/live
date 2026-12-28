@@ -841,6 +841,7 @@ _PUBLIC_INTERNAL_PRODUCT_KEYS = (
     "source_hq_cost_price",
     "source_hq_price",
     "hq_supply_price",
+    "seller_supply_price",
 )
 _STORE_SENSITIVE_PRODUCT_KEYS = ("live_price", "live_discount_rate", *_PUBLIC_INTERNAL_PRODUCT_KEYS)
 

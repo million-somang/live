@@ -515,6 +515,7 @@ def init_mall_db(db_path: Optional[str] = None, create_default_admin: bool = Tru
             for tbl, col_name, col_def in [
                 ("mall_products", "live_price", "INTEGER NOT NULL DEFAULT 0"),
                 ("mall_products", "cost_price", "INTEGER NOT NULL DEFAULT 0"),
+                ("mall_products", "seller_supply_price", "INTEGER NOT NULL DEFAULT 0"),
                 ("mall_products", "supplier_id", "INTEGER DEFAULT NULL"),
                 ("mall_products", "detail_content", "TEXT DEFAULT ''"),
                 ("mall_products", "detail_images", "TEXT DEFAULT '[]'"),
@@ -1152,6 +1153,7 @@ def _format_product_row(prow, opt_rows, supplier_map: dict[int, str] | None = No
     src_hq_num = max(0, int(prow["source_hq_product_num"] or 0)) if "source_hq_product_num" in keys and prow["source_hq_product_num"] is not None else 0
     src_hq_price = max(0, int(prow["source_hq_price"] or 0)) if "source_hq_price" in keys and prow["source_hq_price"] is not None else 0
     src_hq_cost = max(0, int(prow["source_hq_cost_price"] or 0)) if "source_hq_cost_price" in keys and prow["source_hq_cost_price"] is not None else 0
+    seller_sup_p = max(0, int(prow["seller_supply_price"] or 0)) if "seller_supply_price" in keys and prow["seller_supply_price"] is not None else 0
     hq_supply_p = (src_hq_cost if src_hq_cost > 0 else src_hq_price) if src_hq_pid > 0 else 0
 
     return {
@@ -1161,6 +1163,7 @@ def _format_product_row(prow, opt_rows, supplier_map: dict[int, str] | None = No
         "source_hq_product_num": src_hq_num,
         "source_hq_price": src_hq_price,
         "source_hq_cost_price": src_hq_cost,
+        "seller_supply_price": seller_sup_p if src_hq_pid == 0 else hq_supply_p,
         "hq_supply_price": hq_supply_p,
         "is_hq_sourced": src_hq_pid > 0,
         "is_hq_discontinued": False,
@@ -2151,6 +2154,14 @@ def create_mall_product(prod_data: Any) -> dict:
         if cost_price is None:
             return {"ok": False, "message": "가격 및 원가는 올바른 정수로 입력해 주세요."}
 
+    raw_seller_sup = prod_data.get("seller_supply_price")
+    if raw_seller_sup in (None, ""):
+        seller_supply_price = 0
+    else:
+        seller_supply_price = parse_strict_int64(raw_seller_sup, min_val=0)
+        if seller_supply_price is None:
+            return {"ok": False, "message": "셀러 배급가는 0 이상의 올바른 정수로 입력해 주세요."}
+
     raw_sup_id = prod_data.get("supplier_id")
     if isinstance(raw_sup_id, (bool, float)):
         return {"ok": False, "message": "선택한 매입업체 ID가 올바르지 않습니다."}
@@ -2211,13 +2222,13 @@ def create_mall_product(prod_data: Any) -> dict:
 
             cur.execute("""
                 INSERT INTO mall_products
-                (obs_product_id, num, name, category, price, live_price, consumer_price, cost_price, supplier_id,
+                (obs_product_id, num, name, category, price, live_price, consumer_price, cost_price, seller_supply_price, supplier_id,
                  image_url, specs, detail_content, detail_images,
                  shipping_info, exchange_return_info, non_returnable_info, as_info,
                  is_featured, is_draft, updated_at, created_at)
-                VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
             """, (
-                num, name, category, sell_price, live_price, consumer_price, cost_price, supplier_id,
+                num, name, category, sell_price, live_price, consumer_price, cost_price, seller_supply_price, supplier_id,
                 image_url, specs,
                 mall_security.sanitize_detail_html(prod_data.get("detail_content") or ""),
                 _serialize_detail_images(prod_data.get("detail_images")),
@@ -2339,6 +2350,22 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
             else:
                 cost_price = existing_cost
 
+            existing_seller_sup = (
+                int(existing["seller_supply_price"] or 0)
+                if "seller_supply_price" in ext_keys and existing["seller_supply_price"] is not None
+                else 0
+            )
+            if "seller_supply_price" in prod_data and not is_locked_hq_sourced:
+                raw_ss = prod_data.get("seller_supply_price")
+                if raw_ss in (None, ""):
+                    seller_supply_price = 0
+                else:
+                    seller_supply_price = parse_strict_int64(raw_ss, min_val=0)
+                    if seller_supply_price is None:
+                        return {"ok": False, "message": "셀러 배급가는 0 이상의 올바른 정수로 입력해 주세요."}
+            else:
+                seller_supply_price = existing_seller_sup
+
             if "supplier_id" in prod_data:
                 raw_sup = prod_data.get("supplier_id")
                 if isinstance(raw_sup, (bool, float)):
@@ -2387,7 +2414,7 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
             cur.execute("""
                 UPDATE mall_products
                 SET num = ?, name = ?, category = ?, price = ?, live_price = ?, consumer_price = ?,
-                    cost_price = ?, supplier_id = ?,
+                    cost_price = ?, seller_supply_price = ?, supplier_id = ?,
                     image_url = ?, specs = ?,
                     detail_content = ?, detail_images = ?,
                     shipping_info = ?, exchange_return_info = ?, non_returnable_info = ?, as_info = ?,
@@ -2395,7 +2422,7 @@ def update_mall_product(product_id: int, prod_data: Any) -> dict:
                 WHERE id = ?
             """, (
                 target_num, name, category, sell_price, live_price, consumer_price,
-                cost_price, supplier_id,
+                cost_price, seller_supply_price, supplier_id,
                 image_url, specs,
                 resolved_texts["detail_content"], detail_imgs,
                 resolved_texts["shipping_info"], resolved_texts["exchange_return_info"],

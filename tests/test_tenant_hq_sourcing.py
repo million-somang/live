@@ -47,7 +47,7 @@ def sourcing_env(monkeypatch):
         "bank_holder": "본사주식회사",
     })
 
-    # 테스트용 본사 상품 2건 등록 (#1 선택 대상, #2 미선택 대상)
+    # 테스트용 본사 상품 2건 등록 (#1 셀러 배급가 별도 지정 35,000, #2 미입력 0원 -> 본사 판매가 120,000 폴백)
     p1 = mall_database.create_mall_product({
         "num": 1,
         "name": "본사 캐시미어 니트",
@@ -55,7 +55,8 @@ def sourcing_env(monkeypatch):
         "price": 50000,
         "live_price": 45000,
         "consumer_price": 79000,
-        "cost_price": 30000,
+        "cost_price": 20000,
+        "seller_supply_price": 35000,
         "specs": "울 30% 캐시미어 10%",
         "options": [
             {"color": "블랙", "size": "M", "stock": 5},
@@ -71,6 +72,7 @@ def sourcing_env(monkeypatch):
         "live_price": 99000,
         "consumer_price": 159000,
         "cost_price": 70000,
+        "seller_supply_price": 0,
         "options": [{"color": "네이비", "size": "FREE", "stock": 10}],
     })
     assert p2.get("ok"), p2
@@ -178,17 +180,41 @@ def test_full_hq_sourcing_stock_visibility_dispatch_and_settlement(sourcing_env)
         hq_csrf = m_hq.group(1)
     assert 'id="adminTabHqDispatches"' in hq_admin_html
     assert 'id="adminPanelHqDispatches"' in hq_admin_html
+    assert 'id="apSellerSupplyPrice"' in hq_admin_html
+    # 본사 일반 공개 API에 seller_supply_price 노출 차단
+    hq_pub_prods = hq_client.get("/api/catalog").get_json()["products"]
+    assert all("seller_supply_price" not in p for p in hq_pub_prods)
     s1_admin_html = s1_client.get("/seller1/mall/admin").get_data(as_text=True)
     assert 'id="btnOpenHqCatalogModal"' in s1_admin_html
     assert 'id="adminTabTenantSettlements"' in s1_admin_html
     assert 'id="hqCatalogModal"' in s1_admin_html
+    assert 'id="apSellerSupplyPrice"' not in s1_admin_html
 
-    # 3) 본사 카탈로그 조회
+    # 3) 본사 카탈로그 조회 — 셀러에게는 seller_supply_price만 표시, 본사 판매가/라이브가/원가 미노출
     rv_cat = s1_client.get("/seller1/mall/api/admin/hq-catalog")
     assert rv_cat.status_code == 200
     cat_prods = rv_cat.get_json()["products"]
     assert len(cat_prods) == 2
     assert all(p["already_imported"] is False for p in cat_prods)
+    c1 = next(p for p in cat_prods if p["hq_product_id"] == hq_p1["id"])
+    c2 = next(p for p in cat_prods if p["hq_product_id"] == hq_p2["id"])
+    assert c1["seller_supply_price"] == 35000
+    assert c2["seller_supply_price"] == 120000  # 0원 미입력 -> 본사 일반 판매가 폴백
+    for cp in (c1, c2):
+        for forbidden_key in ("hq_price", "hq_live_price", "hq_cost_price", "hq_consumer_price"):
+            assert forbidden_key not in cp, f"{forbidden_key} must NOT be exposed to tenant catalog"
+
+    # 3-1) 독립쇼핑몰 판매가·라이브 특가 중 하나라도 누락되면 가져오기 차단(400)
+    assert s1_client.post(
+        "/seller1/mall/api/admin/hq-catalog/import",
+        json={"items": [{"hq_product_id": hq_p1["id"], "price": 65000}]},
+        headers={"X-CSRF-Token": s1_csrf},
+    ).status_code == 400
+    assert s1_client.post(
+        "/seller1/mall/api/admin/hq-catalog/import",
+        json={"items": [{"hq_product_id": hq_p1["id"], "live_price": 55000}]},
+        headers={"X-CSRF-Token": s1_csrf},
+    ).status_code == 400
 
     # 4) 셀러1이 본사 상품 #1만 셀러 자유 가격(판매가 65,000 / 라이브가 55,000)으로 가져오기
     rv_imp = s1_client.post(
@@ -211,13 +237,14 @@ def test_full_hq_sourcing_stock_visibility_dispatch_and_settlement(sourcing_env)
     assert imported_prod["price"] == 65000
     assert imported_prod["live_price"] == 55000
     assert imported_prod["is_hq_sourced"] is True
-    assert imported_prod["hq_supply_price"] == 30000
+    assert imported_prod["seller_supply_price"] == 35000
+    assert imported_prod["hq_supply_price"] == 35000
     assert imported_prod["total_stock"] == 7
 
     # 중복 가져오기 차단
     rv_dup = s1_client.post(
         "/seller1/mall/api/admin/hq-catalog/import",
-        json={"items": [{"hq_product_id": hq_p1["id"], "price": 65000}]},
+        json={"items": [{"hq_product_id": hq_p1["id"], "price": 65000, "live_price": 55000}]},
         headers={"X-CSRF-Token": s1_csrf},
     )
     assert rv_dup.status_code == 400
@@ -311,12 +338,12 @@ def test_full_hq_sourcing_stock_visibility_dispatch_and_settlement(sourcing_env)
     assert s1_client.get("/seller1/mall/api/catalog").get_json()["products"][0]["total_stock"] == 5
     assert s1_client.get("/seller1/obs/api/products").get_json()["products"][0]["total_stock"] == 5
 
-    # 9) 셀러 정산·입금 조회 (본사 입금액 = 30,000 * 2 = 60,000원, 본사 계좌 표시)
+    # 9) 셀러 정산·입금 조회 (본사 입금액 = 셀러 배급가 35,000 * 2 = 70,000원, 본사 원가 20,000 아님!)
     rv_s1_settle = s1_client.get("/seller1/mall/api/admin/hq-settlements")
     assert rv_s1_settle.status_code == 200
     s1_settle = rv_s1_settle.get_json()
     assert s1_settle["hq_bank"]["bank_name"] == "국민은행"
-    assert s1_settle["summary"]["unpaid_amount"] == 60000
+    assert s1_settle["summary"]["unpaid_amount"] == 70000
     assert s1_settle["summary"]["unpaid_count"] == 1
     dispatch_id = s1_settle["dispatches"][0]["id"]
 
@@ -328,14 +355,14 @@ def test_full_hq_sourcing_stock_visibility_dispatch_and_settlement(sourcing_env)
     )
     assert rv_cross.status_code == 404
 
-    # 10) 본사 관리자 발주·정산 조회 (입금 받아야 할 총액 = 60,000원)
+    # 10) 본사 관리자 발주·정산 조회 (입금 받아야 할 총액 = 70,000원)
     rv_hq_disp = hq_client.get("/api/admin/hq-dispatches")
     assert rv_hq_disp.status_code == 200
     hq_disp = rv_hq_disp.get_json()
-    assert hq_disp["summary"]["receivable_total"] == 60000
-    assert hq_disp["summary"]["unpaid_amount"] == 60000
+    assert hq_disp["summary"]["receivable_total"] == 70000
+    assert hq_disp["summary"]["unpaid_amount"] == 70000
     assert hq_disp["by_tenant"][0]["tenant_slug"] == "seller1"
-    assert hq_disp["by_tenant"][0]["receivable_amount"] == 60000
+    assert hq_disp["by_tenant"][0]["receivable_amount"] == 70000
 
     # 11) 셀러가 입금 완료 표시 ('입금요청') -> 본사 확인 대기 집계
     rv_rep = s1_client.post(
@@ -345,11 +372,11 @@ def test_full_hq_sourcing_stock_visibility_dispatch_and_settlement(sourcing_env)
     )
     assert rv_rep.status_code == 200
     hq_disp_rep = hq_client.get("/api/admin/hq-dispatches").get_json()
-    assert hq_disp_rep["summary"]["reported_amount"] == 60000
+    assert hq_disp_rep["summary"]["reported_amount"] == 70000
     assert hq_disp_rep["summary"]["unpaid_amount"] == 0
-    assert hq_disp_rep["summary"]["receivable_total"] == 60000
+    assert hq_disp_rep["summary"]["receivable_total"] == 70000
 
-    # 12) 본사 입금 확인 완료 ('입금확인') -> 미수금 0원, 확인 완료 60,000원
+    # 12) 본사 입금 확인 완료 ('입금확인') -> 미수금 0원, 확인 완료 70,000원
     rv_conf = hq_client.post(
         "/api/admin/hq-dispatches/settlement",
         json={"dispatch_ids": [dispatch_id], "settlement_status": "입금확인"},
@@ -358,7 +385,7 @@ def test_full_hq_sourcing_stock_visibility_dispatch_and_settlement(sourcing_env)
     assert rv_conf.status_code == 200
     hq_disp_conf = hq_client.get("/api/admin/hq-dispatches").get_json()
     assert hq_disp_conf["summary"]["receivable_total"] == 0
-    assert hq_disp_conf["summary"]["confirmed_amount"] == 60000
+    assert hq_disp_conf["summary"]["confirmed_amount"] == 70000
 
     # 13) 본사 송장 입력 -> 분양몰 주문 자동 역동기화 ('배송중' + 송장번호)
     rv_trk = hq_client.post(

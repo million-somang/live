@@ -1597,6 +1597,22 @@
                         <input type="number" id="apLivePrice" class="ax-input ax-num" min="0" placeholder="미입력 시 판매가 동일" oninput="updateAdminProductMarginPreview()">
                     </div>
                 </div>
+                {% if not is_tenant_mall %}
+                <div class="ax-form-row-3" style="margin-top:12px;">
+                    <div class="ax-field" style="margin-bottom:0;">
+                        <label class="ax-label" for="apSupplierId">매입업체 (공급처)</label>
+                        <select id="apSupplierId" class="ax-select"></select>
+                    </div>
+                    <div class="ax-field" style="margin-bottom:0;">
+                        <label class="ax-label" for="apCostPrice">매입단가 (원가)</label>
+                        <input type="number" id="apCostPrice" class="ax-input ax-num" min="0" placeholder="예: 32000 (미입력 시 0원)" oninput="updateAdminProductMarginPreview()">
+                    </div>
+                    <div class="ax-field" style="margin-bottom:0;">
+                        <label class="ax-label" for="apSellerSupplyPrice">셀러 배급가</label>
+                        <input type="number" id="apSellerSupplyPrice" class="ax-input ax-num" min="0" placeholder="미입력 시 본사 판매가 적용" oninput="updateAdminProductMarginPreview()">
+                    </div>
+                </div>
+                {% else %}
                 <div class="ax-form-row-2" style="margin-top:12px;">
                     <div class="ax-field" style="margin-bottom:0;">
                         <label class="ax-label" for="apSupplierId">매입업체 (공급처)</label>
@@ -1607,6 +1623,7 @@
                         <input type="number" id="apCostPrice" class="ax-input ax-num" min="0" placeholder="예: 32000 (미입력 시 0원)" oninput="updateAdminProductMarginPreview()">
                     </div>
                 </div>
+                {% endif %}
                 <div id="apMarginPreview" class="ax-callout-indigo ax-num" style="margin-top:10px; font-size:0.8rem;"></div>
             </div>
 
@@ -1866,5 +1883,5 @@
      data-is-tenant-mall="{{ (is_tenant_mall | default(false)) | tojson | forceescape }}"
      data-hq-bank="{{ (hq_bank_info or {}) | tojson | forceescape }}"
      data-current-user-id="{{ (current_mall_user.id if current_mall_user else 0) | tojson | forceescape }}"></div>
-<script src="{{ mall_base_url }}/static/js/mall_admin.js?v=20261228s2"></script>
+<script src="{{ mall_base_url }}/static/js/mall_admin.js?v=20261228s3"></script>
 {% endblock %}

@@ -86,6 +86,7 @@ def ensure_hq_sourcing_schema(conn: sqlite3.Connection) -> None:
     cur.execute("CREATE INDEX IF NOT EXISTS idx_hq_disp_settlement ON hq_tenant_dispatches(settlement_status)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_hq_disp_order_status ON hq_tenant_dispatches(order_status)")
     for tbl, col_name, col_def in (
+        ("mall_products", "seller_supply_price", "INTEGER NOT NULL DEFAULT 0"),
         ("mall_products", "source_hq_product_id", "INTEGER NOT NULL DEFAULT 0"),
         ("mall_products", "source_hq_product_num", "INTEGER NOT NULL DEFAULT 0"),
         ("mall_products", "source_hq_price", "INTEGER NOT NULL DEFAULT 0"),
@@ -133,10 +134,11 @@ def _bump_catalog_version_on_conn(conn: sqlite3.Connection, now_str: str) -> Non
         )
 
 
-def _compute_supply_unit_price(hq_price: int, hq_cost_price: int) -> int:
-    c = max(0, int(hq_cost_price or 0))
+def _compute_supply_unit_price(hq_price: int, seller_supply_price: int) -> int:
+    """셀러 배급가가 설정(>0)되어 있으면 해당 값을, 미입력(0)이면 본사 일반 판매가를 폴백으로 반환합니다."""
+    s = max(0, int(seller_supply_price or 0))
     p = max(0, int(hq_price or 0))
-    return c if c > 0 else p
+    return s if s > 0 else p
 
 
 def _parse_json_list(raw: Any) -> list:
@@ -343,12 +345,8 @@ def list_hq_catalog_for_tenant(
                 })
 
             hq_price = int(pr["price"] or 0)
-            hq_live = int(pr["live_price"] or 0) if "live_price" in keys and pr["live_price"] else hq_price
-            if hq_live <= 0:
-                hq_live = hq_price
-            hq_cons = max(hq_price, int(pr["consumer_price"] or hq_price))
-            hq_cost = max(0, int(pr["cost_price"] or 0)) if "cost_price" in keys and pr["cost_price"] else 0
-            hq_supply = _compute_supply_unit_price(hq_price, hq_cost)
+            raw_seller_sup = max(0, int(pr["seller_supply_price"] or 0)) if "seller_supply_price" in keys and pr["seller_supply_price"] else 0
+            eff_seller_supply = _compute_supply_unit_price(hq_price, raw_seller_sup)
 
             items.append({
                 "hq_product_id": pid,
@@ -356,11 +354,8 @@ def list_hq_catalog_for_tenant(
                 "name": p_name,
                 "category": p_cat,
                 "category_name": cat_labels.get(p_cat, p_cat),
-                "hq_price": hq_price,
-                "hq_live_price": hq_live,
-                "hq_consumer_price": hq_cons,
-                "hq_cost_price": hq_cost,
-                "hq_supply_price": hq_supply,
+                "seller_supply_price": eff_seller_supply,
+                "hq_supply_price": eff_seller_supply,
                 "image_url": str(pr["image_url"] or "").strip(),
                 "detail_images_count": len(_parse_json_list(pr["detail_images"] if "detail_images" in keys else [])),
                 "specs": p_specs,
@@ -370,8 +365,8 @@ def list_hq_catalog_for_tenant(
                 "already_imported": already,
                 "tenant_product_id": imp_info["tenant_product_id"] if imp_info else None,
                 "tenant_num": imp_info["tenant_num"] if imp_info else None,
-                "tenant_price": imp_info["tenant_price"] if imp_info else hq_price,
-                "tenant_live_price": imp_info["tenant_live_price"] if imp_info else hq_live,
+                "tenant_price": imp_info["tenant_price"] if imp_info else None,
+                "tenant_live_price": imp_info["tenant_live_price"] if imp_info else None,
                 "tenant_is_visible": imp_info["tenant_is_visible"] if imp_info else False,
             })
 
@@ -444,38 +439,33 @@ def import_hq_products_to_tenant(tenant_slug: str, items: list[dict[str, Any]]) 
 
                     keys = set(hq_row.keys())
                     hq_price = int(hq_row["price"] or 0)
-                    hq_live = int(hq_row["live_price"] or 0) if "live_price" in keys and hq_row["live_price"] else hq_price
-                    if hq_live <= 0:
-                        hq_live = hq_price
-                    hq_cons = max(hq_price, int(hq_row["consumer_price"] or hq_price))
-                    hq_cost = max(0, int(hq_row["cost_price"] or 0)) if "cost_price" in keys and hq_row["cost_price"] else 0
+                    raw_seller_sup = max(0, int(hq_row["seller_supply_price"] or 0)) if "seller_supply_price" in keys and hq_row["seller_supply_price"] else 0
+                    eff_seller_supply = _compute_supply_unit_price(hq_price, raw_seller_sup)
 
                     raw_price = raw_item.get("price")
                     if raw_price in (None, ""):
-                        sell_price = hq_price
-                    else:
-                        sell_price = mall_database.parse_strict_int64(raw_price, min_val=0)
-                        if sell_price is None:
-                            skipped.append({"hq_product_id": hq_pid, "reason": "유효하지 않은 판매가"})
-                            continue
+                        skipped.append({"hq_product_id": hq_pid, "reason": "독립쇼핑몰 판매가를 입력해 주세요."})
+                        continue
+                    sell_price = mall_database.parse_strict_int64(raw_price, min_val=1)
+                    if sell_price is None:
+                        skipped.append({"hq_product_id": hq_pid, "reason": "유효한 독립쇼핑몰 판매가(1원 이상)를 입력해 주세요."})
+                        continue
 
                     raw_live = raw_item.get("live_price")
-                    if raw_live in (None, "", 0, "0"):
-                        live_price = hq_live if raw_live in (None, "") else sell_price
-                    else:
-                        live_price = mall_database.parse_strict_int64(raw_live, min_val=0)
-                        if live_price is None:
-                            skipped.append({"hq_product_id": hq_pid, "reason": "유효하지 않은 라이브 특가"})
-                            continue
-                        if live_price <= 0:
-                            live_price = sell_price
+                    if raw_live in (None, ""):
+                        skipped.append({"hq_product_id": hq_pid, "reason": "독립쇼핑몰 라이브 특가를 입력해 주세요."})
+                        continue
+                    live_price = mall_database.parse_strict_int64(raw_live, min_val=1)
+                    if live_price is None:
+                        skipped.append({"hq_product_id": hq_pid, "reason": "유효한 독립쇼핑몰 라이브 특가(1원 이상)를 입력해 주세요."})
+                        continue
 
                     raw_cons = raw_item.get("consumer_price")
                     if raw_cons in (None, "", 0, "0"):
-                        cons_price = max(sell_price, hq_cons)
+                        cons_price = max(sell_price, live_price)
                     else:
                         parsed_cons = mall_database.parse_strict_int64(raw_cons, min_val=0)
-                        cons_price = max(sell_price, parsed_cons if parsed_cons is not None else hq_cons)
+                        cons_price = max(sell_price, parsed_cons if parsed_cons is not None else max(sell_price, live_price))
 
                     raw_cat = str(raw_item.get("category") or "").strip().upper()
                     hq_cat = str(hq_row["category"] or "TOP").strip().upper()
@@ -512,14 +502,14 @@ def import_hq_products_to_tenant(tenant_slug: str, items: list[dict[str, Any]]) 
                             hq_pid,
                             int(hq_row["num"] or 0),
                             hq_price,
-                            hq_cost,
+                            eff_seller_supply,
                             next_num,
                             str(hq_row["name"] or ""),
                             category,
                             sell_price,
                             live_price,
                             cons_price,
-                            _compute_supply_unit_price(hq_price, hq_cost),
+                            eff_seller_supply,
                             main_img,
                             str(hq_row["specs"] or ""),
                             str(hq_row["detail_content"] or "") if "detail_content" in keys else "",
@@ -656,7 +646,8 @@ def hydrate_tenant_sourced_products(
             hq_live = int(r["live_price"] or 0) if "live_price" in keys and r["live_price"] else hq_price
             if hq_live <= 0:
                 hq_live = hq_price
-            hq_cost = max(0, int(r["cost_price"] or 0)) if "cost_price" in keys and r["cost_price"] else 0
+            raw_seller_sup = max(0, int(r["seller_supply_price"] or 0)) if "seller_supply_price" in keys and r["seller_supply_price"] else 0
+            eff_seller_supply = _compute_supply_unit_price(hq_price, raw_seller_sup)
             hq_map[pid] = {
                 "is_active": is_active,
                 "num": int(r["num"] or 0),
@@ -671,8 +662,8 @@ def hydrate_tenant_sourced_products(
                 "as_info": str(r["as_info"] or "") if "as_info" in keys and r["as_info"] is not None else "",
                 "hq_price": hq_price,
                 "hq_live_price": hq_live,
-                "hq_cost_price": hq_cost,
-                "hq_supply_price": _compute_supply_unit_price(hq_price, hq_cost),
+                "seller_supply_price": eff_seller_supply,
+                "hq_supply_price": eff_seller_supply,
                 "options": opts,
                 "colors": colors,
                 "sizes": sizes,
@@ -705,7 +696,8 @@ def hydrate_tenant_sourced_products(
         p["source_hq_product_num"] = hq_info["num"]
         p["source_hq_price"] = hq_info["hq_price"]
         p["source_hq_live_price"] = hq_info["hq_live_price"]
-        p["source_hq_cost_price"] = hq_info["hq_cost_price"]
+        p["source_hq_cost_price"] = hq_info["seller_supply_price"]
+        p["seller_supply_price"] = hq_info["seller_supply_price"]
         p["hq_supply_price"] = hq_info["hq_supply_price"]
         p["cost_price"] = hq_info["hq_supply_price"]
         p["name"] = hq_info["name"]
@@ -810,8 +802,9 @@ def reserve_hq_stock_for_tenant_order(hq_items: list[dict[str, Any]]) -> dict[st
 
                 h_keys = set(hq_row.keys())
                 hq_price = int(hq_row["price"] or 0)
+                raw_seller_sup = max(0, int(hq_row["seller_supply_price"] or 0)) if "seller_supply_price" in h_keys and hq_row["seller_supply_price"] else 0
                 hq_cost = max(0, int(hq_row["cost_price"] or 0)) if "cost_price" in h_keys and hq_row["cost_price"] else 0
-                supply_unit = _compute_supply_unit_price(hq_price, hq_cost)
+                supply_unit = _compute_supply_unit_price(hq_price, raw_seller_sup)
                 seller_unit = max(0, int(it.get("seller_unit_price") or 0))
 
                 reserved.append({

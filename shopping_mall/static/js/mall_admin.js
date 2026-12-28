@@ -578,8 +578,8 @@ function renderAdminProductsList() {
             ? '<span class="ax-badge ax-badge-warning" style="padding:1px 6px; font-size:0.6875rem;">숨김(비노출)</span>'
             : '<span class="ax-badge ax-badge-success" style="padding:1px 6px; font-size:0.6875rem;">진열 중</span>';
         const costText = isHqSourced
-            ? ` · 본사 입금가 ${Number(p.hq_supply_price || p.source_hq_cost_price || p.source_hq_price || 0).toLocaleString()}원`
-            : (Number(p.cost_price || 0) > 0 ? ` · 원가 ${Number(p.cost_price).toLocaleString()}원` : '');
+            ? ` · 셀러 배급가 ${Number(p.seller_supply_price || p.hq_supply_price || p.source_hq_cost_price || p.source_hq_price || 0).toLocaleString()}원`
+            : `${Number(p.cost_price || 0) > 0 ? ` · 원가 ${Number(p.cost_price).toLocaleString()}원` : ''}${(!isTenantMall && Number(p.seller_supply_price || 0) > 0) ? ` · <strong style="color:var(--ax-text-primary);">셀러 배급가 ${Number(p.seller_supply_price).toLocaleString()}원</strong>` : ''}`;
         const visBtnLabel = p.is_draft ? '진열 켜기' : '숨기기';
         const visBtnNext = p.is_draft ? '1' : '0';
         const visBtnCls = p.is_draft ? 'ax-btn-primary' : 'ax-btn-secondary';
@@ -1064,8 +1064,10 @@ function openAdminProductModal(productId) {
         const supSel = document.getElementById('apSupplierId');
         if (supSel) supSel.value = prod.supplier_id ? String(prod.supplier_id) : '';
         document.getElementById('apCostPrice').value = isLockedSourced
-            ? Number(prod.hq_supply_price || prod.source_hq_cost_price || prod.source_hq_price || 0)
+            ? Number(prod.seller_supply_price || prod.hq_supply_price || prod.source_hq_cost_price || prod.source_hq_price || 0)
             : (prod.cost_price !== undefined && prod.cost_price !== null ? prod.cost_price : 0);
+        const sellerSupEl = document.getElementById('apSellerSupplyPrice');
+        if (sellerSupEl) sellerSupEl.value = Number(prod.seller_supply_price || 0) > 0 ? Number(prod.seller_supply_price) : '';
         document.getElementById('apImageUrl').value = prod.image_url || '';
         syncAdminMainImagePreview(prod.image_url || '');
         document.getElementById('apSpecs').value = prod.specs || '';
@@ -1096,6 +1098,8 @@ function openAdminProductModal(productId) {
         const supSel = document.getElementById('apSupplierId');
         if (supSel) supSel.value = '';
         document.getElementById('apCostPrice').value = '';
+        const sellerSupEl = document.getElementById('apSellerSupplyPrice');
+        if (sellerSupEl) sellerSupEl.value = '';
         document.getElementById('apImageUrl').value = '';
         syncAdminMainImagePreview('');
         document.getElementById('apSpecs').value = '';
@@ -1155,6 +1159,8 @@ async function saveAdminProduct(e, isDraft = false) {
     const consPrice = Math.max(0, Number(document.getElementById('apConsumerPrice')?.value || 0)) || price;
     const livePrice = Math.max(0, Number(document.getElementById('apLivePrice')?.value || 0)) || price;
     const costPrice = Math.max(0, Number(document.getElementById('apCostPrice')?.value || 0));
+    const sellerSupEl = document.getElementById('apSellerSupplyPrice');
+    const sellerSupplyPrice = sellerSupEl ? Math.max(0, Number(sellerSupEl.value || 0)) : undefined;
     const rawSupVal = document.getElementById('apSupplierId')?.value || '';
     const supplierId = rawSupVal ? Number(rawSupVal) : null;
     const payload = {
@@ -1178,6 +1184,7 @@ async function saveAdminProduct(e, isDraft = false) {
         is_draft: Boolean(isDraft)
     };
     if (editId) payload.id = Number(editId);
+    if (sellerSupplyPrice !== undefined) payload.seller_supply_price = sellerSupplyPrice;
 
     const btn = document.getElementById('btnApSaveSubmit');
     const draftBtn = document.getElementById('btnApSaveDraft');
@@ -2010,7 +2017,12 @@ function updateAdminProductMarginPreview() {
     const marginPct = price > 0 ? ((profit / price) * 100).toFixed(1) : '0.0';
     const liveProfit = livePrice - cost;
     const livePct = livePrice > 0 ? ((liveProfit / livePrice) * 100).toFixed(1) : '0.0';
-    previewEl.innerText = `예상 마진 — 일반 판매가 기준: ${profit.toLocaleString()}원 (${marginPct}%) · LIVE 특가 기준: ${liveProfit.toLocaleString()}원 (${livePct}%)`;
+    const sellerSupEl = document.getElementById('apSellerSupplyPrice');
+    const sellerSup = sellerSupEl ? Math.max(0, Number(sellerSupEl.value || 0)) : 0;
+    const sellerNote = (sellerSupEl && sellerSup > 0)
+        ? ` · 셀러 배급 마진: ${(sellerSup - cost).toLocaleString()}원 (${((sellerSup - cost) / sellerSup * 100).toFixed(1)}%)`
+        : '';
+    previewEl.innerText = `예상 마진 — 일반 판매가 기준: ${profit.toLocaleString()}원 (${marginPct}%) · LIVE 특가 기준: ${liveProfit.toLocaleString()}원 (${livePct}%)${sellerNote}`;
 }
 
 function populateSupplierSelects() {
@@ -4214,8 +4226,8 @@ function _ensureHqDraftEntry(hqPid, defaults = {}) {
     if (!hqCatalogDraftMap.has(pid)) {
         hqCatalogDraftMap.set(pid, {
             selected: false,
-            price: Number(defaults.price || 0),
-            live_price: Number(defaults.live_price || defaults.price || 0),
+            price: defaults.price !== undefined && defaults.price !== null ? String(defaults.price) : '',
+            live_price: defaults.live_price !== undefined && defaults.live_price !== null ? String(defaults.live_price) : '',
             category: String(defaults.category || '').trim()
         });
     }
@@ -4225,8 +4237,8 @@ function _ensureHqDraftEntry(hqPid, defaults = {}) {
 function onHqCatalogCheckChange(hqPid, checked) {
     const card = document.querySelector(`.ax-sourcing-cat-card[data-hq-pid="${Number(hqPid)}"]`);
     const entry = _ensureHqDraftEntry(hqPid, {
-        price: card?.querySelector('.js-hq-price')?.value || 0,
-        live_price: card?.querySelector('.js-hq-live-price')?.value || 0,
+        price: card?.querySelector('.js-hq-price')?.value ?? '',
+        live_price: card?.querySelector('.js-hq-live-price')?.value ?? '',
         category: card?.querySelector('.js-hq-category')?.value || ''
     });
     entry.selected = Boolean(checked);
@@ -4237,8 +4249,8 @@ function onHqCatalogInputChange(hqPid) {
     const card = document.querySelector(`.ax-sourcing-cat-card[data-hq-pid="${Number(hqPid)}"]`);
     if (!card) return;
     const entry = _ensureHqDraftEntry(hqPid);
-    entry.price = Math.max(0, Number(card.querySelector('.js-hq-price')?.value || 0));
-    entry.live_price = Math.max(0, Number(card.querySelector('.js-hq-live-price')?.value || 0));
+    entry.price = String(card.querySelector('.js-hq-price')?.value ?? '').trim();
+    entry.live_price = String(card.querySelector('.js-hq-live-price')?.value ?? '').trim();
     entry.category = String(card.querySelector('.js-hq-category')?.value || '').trim();
     updateHqCatalogMargin(hqPid);
 }
@@ -4247,13 +4259,17 @@ function updateHqCatalogMargin(hqPid) {
     const card = document.querySelector(`.ax-sourcing-cat-card[data-hq-pid="${Number(hqPid)}"]`);
     if (!card) return;
     const supply = Number(card.dataset.supplyPrice || 0);
-    const sell = Number(card.querySelector('.js-hq-price')?.value || 0);
-    const live = Number(card.querySelector('.js-hq-live-price')?.value || 0);
+    const sellRaw = String(card.querySelector('.js-hq-price')?.value ?? '').trim();
+    const liveRaw = String(card.querySelector('.js-hq-live-price')?.value ?? '').trim();
     const marginEl = card.querySelector('.js-hq-margin-preview');
     if (!marginEl) return;
-    const mSell = sell - supply;
-    const mLive = live - supply;
-    marginEl.textContent = `마진 ${mSell.toLocaleString()}원 / LIVE ${mLive.toLocaleString()}원`;
+    if (!sellRaw && !liveRaw) {
+        marginEl.textContent = '판매가·라이브가 입력 시 마진 표시';
+        return;
+    }
+    const sellPart = sellRaw !== '' ? `쇼핑몰 ${(Number(sellRaw) - supply).toLocaleString()}원` : '쇼핑몰 -';
+    const livePart = liveRaw !== '' ? `LIVE ${(Number(liveRaw) - supply).toLocaleString()}원` : 'LIVE -';
+    marginEl.textContent = `마진 ${sellPart} / ${livePart}`;
 }
 
 function updateHqCatalogSelectedCount() {
@@ -4287,13 +4303,14 @@ function appendHqCatalogCards(newItems, reset = false) {
         const optSummary = Array.isArray(p.options) && p.options.length
             ? p.options.map(o => `${o.color}/${o.size}: ${Number(o.stock || 0)}개`).join(', ')
             : '옵션 없음';
-        const supply = Number(p.hq_supply_price || p.hq_cost_price || p.hq_price || 0);
-        const baseSell = Number(p.tenant_price || p.hq_price || 0);
-        const baseLive = Number(p.tenant_live_price || p.hq_live_price || baseSell);
+        const supply = Number(p.seller_supply_price || p.hq_supply_price || 0);
         const draft = (!already && hqCatalogDraftMap.has(pid)) ? hqCatalogDraftMap.get(pid) : null;
         const isChecked = Boolean(draft && draft.selected);
-        const sellInit = draft ? Number(draft.price || 0) : baseSell;
-        const liveInit = draft ? Number(draft.live_price || 0) : baseLive;
+        const sellInit = draft && draft.price !== '' ? String(draft.price) : '';
+        const liveInit = draft && draft.live_price !== '' ? String(draft.live_price) : '';
+        const marginInitText = (sellInit || liveInit)
+            ? `마진 ${sellInit !== '' ? `쇼핑몰 ${(Number(sellInit) - supply).toLocaleString()}원` : '쇼핑몰 -'} / ${liveInit !== '' ? `LIVE ${(Number(liveInit) - supply).toLocaleString()}원` : 'LIVE -'}`
+            : '판매가·라이브가 입력 시 마진 표시';
         const selectedCat = draft && draft.category ? draft.category : defaultCat;
         const catOptsHtml = (adminCategories.length ? adminCategories : [{ code: 'TOP', name: '상의/탑' }]).map(c =>
             `<option value="${window.mallEscapeHtml(c.code)}" ${c.code === selectedCat ? 'selected' : ''}>${window.mallEscapeHtml(c.name)}</option>`
@@ -4314,7 +4331,7 @@ function appendHqCatalogCards(newItems, reset = false) {
                         </div>
                         <div class="ax-sourcing-cat-name">${window.mallEscapeHtml(p.name)}</div>
                         <div class="ax-sourcing-cat-ref ax-num">
-                            본사 판매가 ${Number(p.hq_price || 0).toLocaleString()}원 · LIVE ${Number(p.hq_live_price || 0).toLocaleString()}원 · <strong>본사 입금가 ${supply.toLocaleString()}원</strong>
+                            <strong>셀러 배급가 ${supply.toLocaleString()}원</strong>
                         </div>
                         <div class="ax-sourcing-cat-ref ax-num">${window.mallEscapeHtml(optSummary)}</div>
                     </div>
@@ -4322,19 +4339,19 @@ function appendHqCatalogCards(newItems, reset = false) {
                 ${already ? '' : `
                 <div class="ax-sourcing-cat-inputs">
                     <div>
-                        <label class="ax-label">내 쇼핑몰 판매가</label>
-                        <input type="number" class="ax-input ax-input-compact ax-num js-hq-price" min="0" value="${sellInit}" oninput="onHqCatalogInputChange(${pid})">
+                        <label class="ax-label">독립쇼핑몰 판매가 *</label>
+                        <input type="number" class="ax-input ax-input-compact ax-num js-hq-price" min="1" placeholder="판매가 직접 입력" value="${window.mallEscapeHtml(sellInit)}" oninput="onHqCatalogInputChange(${pid})">
                     </div>
                     <div>
-                        <label class="ax-label">내 라이브 특가</label>
-                        <input type="number" class="ax-input ax-input-compact ax-num js-hq-live-price" min="0" value="${liveInit}" oninput="onHqCatalogInputChange(${pid})">
+                        <label class="ax-label">라이브 특가 *</label>
+                        <input type="number" class="ax-input ax-input-compact ax-num js-hq-live-price" min="1" placeholder="라이브가 직접 입력" value="${window.mallEscapeHtml(liveInit)}" oninput="onHqCatalogInputChange(${pid})">
                     </div>
                     <div>
                         <label class="ax-label">분양몰 카테고리</label>
                         <select class="ax-select ax-select-compact js-hq-category" onchange="onHqCatalogInputChange(${pid})">${catOptsHtml}</select>
                     </div>
                     <div>
-                        <div class="ax-sourcing-margin-pill ax-num js-hq-margin-preview">마진 ${(sellInit - supply).toLocaleString()}원 / LIVE ${(liveInit - supply).toLocaleString()}원</div>
+                        <div class="ax-sourcing-margin-pill ax-num js-hq-margin-preview">${marginInitText}</div>
                     </div>
                 </div>`}
             </div>
@@ -4352,14 +4369,27 @@ function renderHqCatalogList() {
 
 async function importSelectedHqProducts() {
     const items = [];
-    hqCatalogDraftMap.forEach((draft, pid) => {
-        if (!draft || !draft.selected) return;
+    for (const [pid, draft] of hqCatalogDraftMap.entries()) {
+        if (!draft || !draft.selected) continue;
         const card = document.querySelector(`.ax-sourcing-cat-card[data-hq-pid="${Number(pid)}"]`);
-        const price = Math.max(0, Number(card ? (card.querySelector('.js-hq-price')?.value || 0) : (draft.price || 0)));
-        const livePrice = Math.max(0, Number(card ? (card.querySelector('.js-hq-live-price')?.value || 0) : (draft.live_price || 0))) || price;
+        const rawPrice = String(card ? (card.querySelector('.js-hq-price')?.value ?? '') : (draft.price ?? '')).trim();
+        const rawLive = String(card ? (card.querySelector('.js-hq-live-price')?.value ?? '') : (draft.live_price ?? '')).trim();
+        const price = Number(rawPrice);
+        const livePrice = Number(rawLive);
+        const prodName = card?.querySelector('.ax-sourcing-cat-name')?.textContent || `상품 #${pid}`;
+        if (!rawPrice || !Number.isFinite(price) || price <= 0) {
+            alert(`"${prodName}" 상품의 독립쇼핑몰 판매가를 입력해 주세요.`);
+            card?.querySelector('.js-hq-price')?.focus();
+            return;
+        }
+        if (!rawLive || !Number.isFinite(livePrice) || livePrice <= 0) {
+            alert(`"${prodName}" 상품의 라이브 특가를 입력해 주세요.`);
+            card?.querySelector('.js-hq-live-price')?.focus();
+            return;
+        }
         const category = String(card ? (card.querySelector('.js-hq-category')?.value || '') : (draft.category || '')).trim();
         items.push({ hq_product_id: Number(pid), price, live_price: livePrice, category, is_visible: true });
-    });
+    }
     if (!items.length) {
         alert('가져올 본사 상품을 1개 이상 선택해 주세요.');
         return;
