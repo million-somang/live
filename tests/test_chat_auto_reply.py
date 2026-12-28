@@ -387,3 +387,83 @@ def test_cs_and_live_studio_render_auto_reply_dom(isolated_auto_reply_env):
     html_studio = rv_studio.get_data(as_text=True)
     for token in ("autoReplyModeControl", "btnOpenAutoReplyRulesModal", "autoReplyQuickModal", "arQuickRulesList"):
         assert token in html_studio
+
+
+def test_legacy_tenant_obs_db_lazy_migrates_chats_and_auto_reply_rules(isolated_auto_reply_env, monkeypatch):
+    import sqlite3
+    import tenant_provisioning
+
+    monkeypatch.setattr(tenant_provisioning, "PROJECT_ROOT", isolated_auto_reply_env)
+    reg = database.create_studio_user(
+        username="legacy_chat_owner",
+        email="legacy_chat_owner@example.com",
+        password="SellerPassword123!",
+        display_name="레거시채팅",
+        phone="010-9999-0000",
+        tenant_slug="legacychat",
+        require_slug=True,
+    )
+    assert reg.get("ok"), reg
+    prov = tenant_provisioning.provision_tenant_for_user(reg["user_id"], base_dir=isolated_auto_reply_env)
+    assert prov.get("ok"), prov
+    tenant = database.get_tenant_by_slug("legacychat")
+    obs_db_path = tenant["obs_db_path"]
+
+    # 구버전 테넌트 obs.db 스키마 재현: auto_reply_rules 제거 + chats 구 컬럼만 남김
+    conn = sqlite3.connect(obs_db_path)
+    conn.execute("DROP TABLE IF EXISTS auto_reply_rules")
+    conn.execute("DROP TABLE IF EXISTS chats")
+    conn.execute("""
+        CREATE TABLE chats (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_time TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            sender TEXT NOT NULL,
+            message TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'CHAT',
+            ai_reply TEXT DEFAULT '',
+            reply_by TEXT DEFAULT 'AI'
+        )
+    """)
+    conn.commit()
+    conn.close()
+    with database._chat_auto_reply_schema_lock:
+        database._chat_auto_reply_schema_ready.discard(os.path.abspath(obs_db_path))
+
+    client = live_commerce_server.app.test_client()
+    csrf = "csrf-legacy-chat"
+    with client.session_transaction() as sess:
+        sess["studio_user_id"] = reg["user_id"]
+        sess["studio_role"] = "BROADCASTER"
+        sess["studio_username"] = "legacy_chat_owner"
+        sess["studio_tenant_slug"] = "legacychat"
+        sess["_csrf_token"] = csrf
+
+    # 1) POST /<slug>/obs/api/chat/send -> 200 OK (500 재발 방지)
+    rv_send = client.post(
+        "/legacychat/obs/api/chat/send",
+        json={"message": "ㅅㄷㄴ", "platform": "YOUTUBE", "mode": "ADMIN"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert rv_send.status_code == 200, rv_send.get_data(as_text=True)
+
+    # 2) GET /<slug>/obs/api/auto-reply/rules -> 200 OK + 기본 프리셋 시딩
+    rv_rules = client.get("/legacychat/obs/api/auto-reply/rules")
+    assert rv_rules.status_code == 200, rv_rules.get_data(as_text=True)
+    rules_data = rv_rules.get_json()
+    assert len(rules_data.get("rules") or []) == 8
+
+    # 3) hydration 및 recent_chats 조회 정상 동작
+    with database.tenant_obs_db_context(obs_db_path, "legacychat"):
+        hyd = database.get_chat_tracker_hydration_data(limit=20)
+        assert any(c.get("message") == "ㅅㄷㄴ" for c in hyd["recent_chats"])
+        recent = database.get_recent_chats(limit=20)
+        sent_chat = next(c for c in recent if c.get("message") == "ㅅㄷㄴ")
+
+    # 4) POST /<slug>/obs/api/chat/reply -> 200 OK
+    rv_reply = client.post(
+        "/legacychat/obs/api/chat/reply",
+        json={"chat_id": f"db_{sent_chat['id']}", "reply_text": "감사합니다!"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert rv_reply.status_code == 200, rv_reply.get_data(as_text=True)

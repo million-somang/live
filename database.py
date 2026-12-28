@@ -126,6 +126,11 @@ def init_db(reset=False, db_path: Optional[str] = None):
                 cursor.execute("DROP TABLE IF EXISTS chats")
                 cursor.execute("DROP TABLE IF EXISTS cs_inquiries")
                 cursor.execute("DROP TABLE IF EXISTS products")
+                target_reset_key = os.path.abspath(str(db_path or _obs_db_path_ctx.get() or DB_PATH))
+                with _assist_tables_lock:
+                    _assist_tables_ready.discard(target_reset_key)
+                with _chat_auto_reply_schema_lock:
+                    _chat_auto_reply_schema_ready.discard(target_reset_key)
 
             # 1. 상품 테이블 (products)
             cursor.execute("""
@@ -1473,6 +1478,7 @@ def save_chat(
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             if dedup_window_sec and dedup_window_sec > 0:
                 cursor.execute("""
@@ -1550,6 +1556,7 @@ def get_recent_chats(limit=500):
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT id, chat_time, platform, sender, message, category, ai_reply,
@@ -1576,6 +1583,7 @@ def get_chat_tracker_hydration_data(limit=500):
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             # 1. 카테고리별 전체 누적 통계
             cursor.execute("SELECT category, COUNT(*) as cnt FROM chats GROUP BY category")
@@ -1681,6 +1689,7 @@ def update_chat_reply(chat_id=None, sender=None, message=None, reply_text="", re
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             updated = False
             # 1. chat_id로 업데이트 시도 (db_123 또는 정수 ID인 경우)
@@ -2194,6 +2203,71 @@ def get_host_timer():
 
 _assist_tables_lock = RLock()
 _assist_tables_ready: set = set()
+_chat_auto_reply_schema_lock = RLock()
+_chat_auto_reply_schema_ready: set = set()
+
+
+def _ensure_chat_auto_reply_schema(conn: sqlite3.Connection) -> None:
+    """기존 테넌트 obs.db 파일에도 chats 신규 컬럼 및 auto_reply_rules 테이블을 멱등·스레드 안전하게 보장합니다."""
+    db_key = _resolve_conn_db_key(conn)
+    if db_key and db_key in _chat_auto_reply_schema_ready:
+        return
+    with _chat_auto_reply_schema_lock:
+        if db_key and db_key in _chat_auto_reply_schema_ready:
+            return
+        cur = conn.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS chats (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_time TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                sender TEXT NOT NULL,
+                message TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'CHAT',
+                ai_reply TEXT DEFAULT '',
+                reply_by TEXT DEFAULT 'AI',
+                suggested_reply TEXT DEFAULT '',
+                matched_rule_id INTEGER DEFAULT NULL,
+                matched_rule_name TEXT DEFAULT '',
+                reply_status TEXT DEFAULT ''
+            )
+        """)
+        for col, col_def in (
+            ("reply_by", "TEXT DEFAULT 'AI'"),
+            ("suggested_reply", "TEXT DEFAULT ''"),
+            ("matched_rule_id", "INTEGER DEFAULT NULL"),
+            ("matched_rule_name", "TEXT DEFAULT ''"),
+            ("reply_status", "TEXT DEFAULT ''"),
+        ):
+            try:
+                cur.execute(f"ALTER TABLE chats ADD COLUMN {col} {col_def}")
+            except sqlite3.OperationalError:
+                pass
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS auto_reply_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'QUESTION',
+                is_enabled INTEGER NOT NULL DEFAULT 1,
+                priority INTEGER NOT NULL DEFAULT 50,
+                match_mode TEXT NOT NULL DEFAULT 'ANY',
+                keywords_json TEXT NOT NULL DEFAULT '[]',
+                exclude_keywords_json TEXT NOT NULL DEFAULT '[]',
+                reply_template TEXT NOT NULL,
+                fallback_reply TEXT NOT NULL DEFAULT '',
+                cooldown_sec INTEGER NOT NULL DEFAULT 15,
+                require_product_context INTEGER NOT NULL DEFAULT 0,
+                is_preset INTEGER NOT NULL DEFAULT 0,
+                hit_count INTEGER NOT NULL DEFAULT 0,
+                last_triggered_at TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_chats_time ON chats (chat_time DESC)")
+        conn.commit()
+        if db_key:
+            _chat_auto_reply_schema_ready.add(db_key)
 
 
 def _resolve_conn_db_key(conn: sqlite3.Connection) -> str:
@@ -3100,6 +3174,7 @@ def restore_broadcast_session(session_id, auto_backup_current=False, mark_restor
 
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             cursor.execute("DELETE FROM orders")
@@ -4421,6 +4496,7 @@ def dismiss_chat_suggestion(chat_id) -> bool:
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             cursor.execute(
                 "UPDATE chats SET suggested_reply = '', reply_status = 'DISMISSED' WHERE id = ?",
@@ -4467,6 +4543,7 @@ def count_auto_reply_rules() -> int:
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) as cnt FROM auto_reply_rules")
             row = cursor.fetchone()
@@ -4479,6 +4556,7 @@ def list_auto_reply_rules(include_disabled: bool = True) -> list:
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             if include_disabled:
                 cursor.execute("SELECT * FROM auto_reply_rules ORDER BY priority DESC, id ASC")
@@ -4493,6 +4571,7 @@ def get_auto_reply_rule(rule_id: int) -> Optional[dict]:
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM auto_reply_rules WHERE id = ?", (int(rule_id),))
             row = cursor.fetchone()
@@ -4529,6 +4608,7 @@ def create_auto_reply_rule(payload: dict) -> dict:
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             cursor.execute("""
                 INSERT INTO auto_reply_rules (
@@ -4557,6 +4637,7 @@ def update_auto_reply_rule(rule_id: int, payload: dict) -> Optional[dict]:
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM auto_reply_rules WHERE id = ?", (int(rule_id),))
             row = cursor.fetchone()
@@ -4623,6 +4704,7 @@ def delete_auto_reply_rule(rule_id: int) -> bool:
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             cursor.execute("DELETE FROM auto_reply_rules WHERE id = ?", (int(rule_id),))
             conn.commit()
@@ -4647,6 +4729,7 @@ def reorder_auto_reply_rules(ordered_ids: list) -> list:
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             base_priority = max(100, len(clean_ids) * 10 + 10)
             for idx, rid in enumerate(clean_ids):
@@ -4669,6 +4752,7 @@ def increment_auto_reply_rule_hit(rule_id: int) -> None:
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             cursor.execute(
                 "UPDATE auto_reply_rules SET hit_count = hit_count + 1, last_triggered_at = ? WHERE id = ?",
@@ -4684,6 +4768,7 @@ def reset_preset_auto_reply_rules(preset_list: list, keep_custom: bool = True) -
     with db_lock:
         conn = get_connection()
         try:
+            _ensure_chat_auto_reply_schema(conn)
             cursor = conn.cursor()
             if keep_custom:
                 cursor.execute("DELETE FROM auto_reply_rules WHERE is_preset = 1")
