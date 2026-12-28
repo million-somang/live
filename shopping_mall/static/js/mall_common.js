@@ -102,12 +102,14 @@
         const raw = String(url == null ? '' : url).replace(/[\x00-\x1f\x7f]/g, '').trim();
         if (!raw) return '';
         if (raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/\\')) {
+            const mallBase = String(global.__MALL_BASE_URL__ || '').replace(/\/+$/, '');
             if (
-                raw.startsWith('/static/')
+                mallBase
+                && raw.startsWith('/static/')
                 && !raw.startsWith('/static/uploads/tenants/')
-                && typeof window.__mallUrl === 'function'
+                && !raw.startsWith(mallBase + '/')
             ) {
-                return window.__mallUrl(raw);
+                return mallBase + raw;
             }
             return raw;
         }

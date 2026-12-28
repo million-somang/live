@@ -162,3 +162,40 @@ def test_resolve_mall_static_url_no_double_prefix_for_tenants():
         assert mall_app._rewrite_detail_html_media_urls('<p><img src="/static/uploads/products/x.png"><img src="/static/uploads/tenants/guest1/products/y.png"></p>') == (
             '<p><img src="/guest1/mall/static/uploads/products/x.png"><img src="/static/uploads/tenants/guest1/products/y.png"></p>'
         )
+
+
+def test_mall_safe_image_url_js_prefixes_tenant_base_url():
+    import json
+    import subprocess
+    js_path = os.path.join(ROOT_DIR, "shopping_mall", "static", "js", "mall_common.js")
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const code = fs.readFileSync({json.dumps(js_path)}, 'utf8');
+function runCase(mallBase) {{
+    const ctx = {{
+        console,
+        document: {{ addEventListener: () => {{}}, getElementById: () => null, querySelector: () => null, querySelectorAll: () => [] }},
+        localStorage: {{ getItem: () => null, setItem: () => {{}}, removeItem: () => {{}} }},
+        sessionStorage: {{ getItem: () => null, setItem: () => {{}}, removeItem: () => {{}} }},
+        location: {{ pathname: mallBase || '/', search: '', origin: 'http://localhost:5000' }},
+        __MALL_BASE_URL__: mallBase,
+        __mallUrl: (p) => (mallBase && !p.startsWith('/static/') ? mallBase + p : p),
+    }};
+    ctx.window = ctx;
+    ctx.globalThis = ctx;
+    vm.runInNewContext(code, ctx);
+    return {{
+        prod: ctx.mallSafeImageUrl('/static/uploads/products/prod_1.png'),
+        prefixed: ctx.mallSafeImageUrl('/guest1/mall/static/uploads/products/prod_1.png'),
+        tenantPath: ctx.mallSafeImageUrl('/static/uploads/tenants/guest1/products/prod_1.png'),
+    }};
+}}
+console.log(JSON.stringify({{ tenant: runCase('/guest1/mall'), root: runCase('') }}));
+"""
+    out = subprocess.check_output(["node", "-e", script], text=True).strip()
+    data = json.loads(out)
+    assert data["tenant"]["prod"] == "/guest1/mall/static/uploads/products/prod_1.png"
+    assert data["tenant"]["prefixed"] == "/guest1/mall/static/uploads/products/prod_1.png"
+    assert data["tenant"]["tenantPath"] == "/static/uploads/tenants/guest1/products/prod_1.png"
+    assert data["root"]["prod"] == "/static/uploads/products/prod_1.png"
