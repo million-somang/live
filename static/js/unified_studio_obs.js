@@ -441,6 +441,7 @@
                 connectExternalAudioStreamToRtmp(screenStream, '화면/VDO.Ninja 오디오');
             }
             changeBgMode('screen');
+            hideAllOverlaysForCleanCameraStart();
             syncChannel.postMessage({ type: 'SCREEN_SHARE_ACTIVE', active: true });
 
             const vTracks = screenStream.getVideoTracks();
@@ -513,6 +514,7 @@
                     btn.innerHTML = '<span>💻 PC 웹캠 끄기</span>';
                 }
                 changeBgMode('screen');
+                hideAllOverlaysForCleanCameraStart();
                 syncChannel.postMessage({ type: 'WEBCAM_TOGGLE', active: true });
                 toast('📷 PC 웹캠이 켜졌습니다.');
             } catch (e) {
@@ -682,6 +684,7 @@
     }
 
     function setMobileCamState(active, silent = false, forceReloadStream = false) {
+        const wasAnyCamActive = !!(isMobileActive || webcamStream || screenStream);
         const btn = document.getElementById('btnMobileCam');
         const img = document.getElementById('monitorStreamImg');
         const video = document.getElementById('monitorVideo');
@@ -689,6 +692,9 @@
 
         isMobileActive = !!active;
         if (isMobileActive) {
+            if (!wasAnyCamActive) {
+                hideAllOverlaysForCleanCameraStart();
+            }
             studioWebRtcAttempts = 0;
             const isVdoConnected = !!(vdoNinjaConfig && vdoNinjaConfig.receiver && vdoNinjaConfig.receiver.connected);
             const hasRealWebRtcVideo = !isVdoConnected && video && video.srcObject && video.readyState >= 2 && video.videoWidth > 0;
@@ -961,6 +967,7 @@
             }
             if (btnSub) btnSub.classList.add('active');
             changeBgMode('screen');
+            hideAllOverlaysForCleanCameraStart();
             syncMainMonitorVideoSource();
             toast(`📷 카메라 ${targetCam} PC 웹캠이 연결되었습니다.`);
         } catch (e) {
@@ -1652,6 +1659,7 @@
 
     // SPEC §5.3 단일 시그니처: applyPinProduct(targetNum, isAuto = false)
     async function applyPinProduct(targetNum, isAuto = false) {
+        if (!isAuto) userTouchedOverlayThisSession = true;
         const sel = document.getElementById('productSelect');
         const num = targetNum || (sel ? sel.value : null);
         if (!num) {
@@ -1798,6 +1806,7 @@
     // 6. 상단 자막 · 디자인 · 위젯 토글 · 로고 · 외부 이미지 (Null-Safe)
     // ------------------------------------------------------------------
     async function sendTickerMessage() {
+        userTouchedOverlayThisSession = true;
         const inp = document.getElementById('tickerInput');
         const msg = inp ? inp.value.trim() : '';
         if (!msg) {
@@ -2092,13 +2101,43 @@
         }
     }
 
+    let cleanOverlaysOffApplied = false;
+    let userTouchedOverlayThisSession = false;
+    global.__markStudioOverlayTouched = () => { userTouchedOverlayThisSession = true; };
+
+    function applyCleanOverlaysOffState() {
+        if (cleanOverlaysOffApplied || userTouchedOverlayThisSession) return;
+        cleanOverlaysOffApplied = true;
+        [
+            'togglePinnedShow', 'togglePinnedQuick', 'togglePinnedBottomQuick', 'toggleProductQuick', 'toggleProduct',
+            'toggleTicker', 'toggleTickerQuick', 'toggleTickerStyle',
+            'toggleTimerShow', 'toggleTimerQuick', 'toggleTimerBottomQuick',
+            'toggleToast', 'toggleToastQuick',
+            'toggleTelemetryShow', 'toggleSceneBadgeShow',
+            'toggleLogoShow', 'toggleLogoQuick', 'toggleCustomImage'
+        ].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.checked = false;
+        });
+        updatePinnedVisStatusUI(false);
+        updateTickerStatusBadgeUI(false);
+        if (typeof updateCustomImageBadge === 'function') updateCustomImageBadge(false);
+        if (typeof updateLogoStatusBadge === 'function') updateLogoStatusBadge(false);
+        saveWidgetSettings(true);
+    }
+
+    function hideAllOverlaysForCleanCameraStart() {
+        applyCleanOverlaysOffState();
+    }
+
     async function syncPinnedToggles(checked, showNotice = false) {
+        userTouchedOverlayThisSession = true;
         ['togglePinnedShow', 'togglePinnedQuick', 'togglePinnedBottomQuick', 'toggleProductQuick', 'toggleProduct'].forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.checked = !!checked;
         });
         updatePinnedVisStatusUI(!!checked);
-        await saveWidgetSettings();
+        await saveWidgetSettings(true);
         if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
         if (showNotice) toast(checked ? '👁️ 방송 화면에 상품 카드를 표시합니다.' : '🙈 방송 화면에서 상품 카드를 숨겼습니다.');
     }
@@ -2108,11 +2147,12 @@
     }
 
     async function syncTimerToggles(checked) {
+        userTouchedOverlayThisSession = true;
         ['toggleTimerShow', 'toggleTimerQuick', 'toggleTimerBottomQuick'].forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.checked = !!checked;
         });
-        await saveWidgetSettings();
+        await saveWidgetSettings(true);
         if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
     }
 
@@ -2133,12 +2173,13 @@
     }
 
     async function syncTickerToggles(checked) {
+        userTouchedOverlayThisSession = true;
         ['toggleTicker', 'toggleTickerQuick', 'toggleTickerStyle'].forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.checked = !!checked;
         });
         updateTickerStatusBadgeUI(!!checked);
-        await saveWidgetSettings();
+        await saveWidgetSettings(true);
         if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
     }
 
@@ -2148,14 +2189,16 @@
     }
 
     function syncToastToggles(checked) {
+        userTouchedOverlayThisSession = true;
         ['toggleToast', 'toggleToastQuick'].forEach((id) => {
             const el = document.getElementById(id);
             if (el) el.checked = !!checked;
         });
-        saveWidgetSettings();
+        saveWidgetSettings(true);
     }
 
-    async function saveWidgetSettings() {
+    async function saveWidgetSettings(isInternalCall = false) {
+        if (!isInternalCall) userTouchedOverlayThisSession = true;
         const toastEl = document.getElementById('toggleToast');
         const toastQuickEl = document.getElementById('toggleToastQuick');
         const tickerEl = document.getElementById('toggleTicker');
@@ -2168,6 +2211,7 @@
         const pinnedQuickEl = document.getElementById('togglePinnedQuick');
         const pinnedBottomQuickEl = document.getElementById('togglePinnedBottomQuick');
         const telemetryEl = document.getElementById('toggleTelemetryShow');
+        const sceneBadgeEl = document.getElementById('toggleSceneBadgeShow');
         const hostMirrorEl = document.getElementById('toggleHostMonitorMirror');
         const hostOverlayEl = document.getElementById('toggleHostMonitorOverlay');
         const posEl = document.getElementById('productPosSelect');
@@ -2225,11 +2269,12 @@
             theme: themeEl ? themeEl.value : 'neon-dark',
             product_scale: prodScaleEl ? parseInt(prodScaleEl.value, 10) : 125,
             ticker_scale: tickScaleEl ? parseInt(tickScaleEl.value, 10) : 120,
-            show_toast: toastEl ? toastEl.checked : true,
-            show_ticker: tickerEl ? tickerEl.checked : true,
-            show_timer: timerEl ? timerEl.checked : true,
-            show_pinned: pinnedEl ? pinnedEl.checked : true,
-            show_telemetry: telemetryEl ? telemetryEl.checked : true,
+            show_toast: toastEl ? toastEl.checked : false,
+            show_ticker: tickerEl ? tickerEl.checked : false,
+            show_timer: timerEl ? timerEl.checked : false,
+            show_pinned: pinnedEl ? pinnedEl.checked : false,
+            show_telemetry: telemetryEl ? telemetryEl.checked : false,
+            show_scene_badge: sceneBadgeEl ? sceneBadgeEl.checked : false,
             show_custom_image: customToggleEl ? customToggleEl.checked : false,
             custom_image_url: customUrlEl ? customUrlEl.value.trim() : (currentCustomImageUrl || ''),
             custom_image_pos: customPosEl ? customPosEl.value : 'top-right',
@@ -2278,51 +2323,18 @@
             if (s.product_scale !== undefined) setOverlayScaleUI('product', s.product_scale);
             if (s.ticker_scale !== undefined) setOverlayScaleUI('ticker', s.ticker_scale);
 
-            if (s.show_toast !== undefined) {
-                ['toggleToast', 'toggleToastQuick'].forEach((id) => {
-                    const el = document.getElementById(id);
-                    if (el) el.checked = s.show_toast;
-                });
-            }
-            if (s.show_ticker !== undefined) {
-                ['toggleTicker', 'toggleTickerQuick', 'toggleTickerStyle'].forEach((id) => {
-                    const el = document.getElementById(id);
-                    if (el) el.checked = s.show_ticker;
-                });
-                updateTickerStatusBadgeUI(!!s.show_ticker);
-            }
             const tickerInputEl = document.getElementById('tickerInput');
             if (tickerInputEl && s.ticker_message) tickerInputEl.value = s.ticker_message;
 
-            if (s.show_timer !== undefined) {
-                ['toggleTimerShow', 'toggleTimerQuick', 'toggleTimerBottomQuick'].forEach((id) => {
-                    const el = document.getElementById(id);
-                    if (el) el.checked = s.show_timer;
-                });
-            }
-            if (s.show_pinned !== undefined) {
-                ['togglePinnedShow', 'togglePinnedQuick', 'togglePinnedBottomQuick', 'toggleProductQuick', 'toggleProduct'].forEach((id) => {
-                    const el = document.getElementById(id);
-                    if (el) el.checked = s.show_pinned;
-                });
-                updatePinnedVisStatusUI(!!s.show_pinned);
-            }
-            const telemetryEl = document.getElementById('toggleTelemetryShow');
-            if (telemetryEl && s.show_telemetry !== undefined) telemetryEl.checked = !!s.show_telemetry;
             const hostMirrorEl = document.getElementById('toggleHostMonitorMirror');
             const hostOverlayEl = document.getElementById('toggleHostMonitorOverlay');
             if (hostMirrorEl && s.host_monitor_mirrored !== undefined) hostMirrorEl.checked = !!s.host_monitor_mirrored;
             if (hostOverlayEl && s.host_monitor_show_overlay !== undefined) hostOverlayEl.checked = (s.host_monitor_show_overlay !== false);
 
-            const customToggleEl = document.getElementById('toggleCustomImage');
             const customPosEl = document.getElementById('customImagePosSelect');
             const customWidthEl = document.getElementById('customImageWidthSlider');
             const customOpacityEl = document.getElementById('customImageOpacitySlider');
             const customUrlEl = document.getElementById('customImageUrlInput');
-            if (customToggleEl && s.show_custom_image !== undefined) {
-                customToggleEl.checked = s.show_custom_image;
-                updateCustomImageBadge(s.show_custom_image);
-            }
             if (customPosEl && s.custom_image_pos) customPosEl.value = s.custom_image_pos;
             if (customWidthEl && s.custom_image_width) {
                 customWidthEl.value = s.custom_image_width;
@@ -2340,8 +2352,6 @@
                 updateCustomImagePreview(s.custom_image_url, '저장된 이미지');
             }
 
-            const logoToggleEl = document.getElementById('toggleLogoShow');
-            const logoQuickEl = document.getElementById('toggleLogoQuick');
             const logoUrlEl = document.getElementById('logoUrlInput');
             const logoTextEl = document.getElementById('logoTextInput');
             const logoPosEl = document.getElementById('logoPosSelect');
@@ -2350,11 +2360,6 @@
             const logoOffsetYEl = document.getElementById('logoOffsetYSlider');
             const logoOpacityEl = document.getElementById('logoOpacitySlider');
 
-            if (s.show_logo !== undefined) {
-                if (logoToggleEl) logoToggleEl.checked = !!s.show_logo;
-                if (logoQuickEl) logoQuickEl.checked = !!s.show_logo;
-                updateLogoStatusBadge(!!s.show_logo);
-            }
             if (logoUrlEl && s.logo_url !== undefined) {
                 logoUrlEl.value = s.logo_url;
                 currentLogoUrl = s.logo_url;
@@ -2410,6 +2415,9 @@
                 if (inputH) inputH.value = currentResH;
             }
             updateMonitorViewportRatio();
+
+            // 화면 최초 오픈 시 DB에 남아 있던 자막/오버레이 표시 플래그를 모두 OFF로 초기화하여 즉시 동기화
+            applyCleanOverlaysOffState();
 
             try {
                 const { ok: ovOk, data: ovData } = await safeFetchJson('/api/overlay/data');

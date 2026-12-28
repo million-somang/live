@@ -666,9 +666,9 @@
                         <div class="obs-quick-toggle">
                             <span class="obs-quick-label">📦 제품 보이기 / 숨기기</span>
                             <div class="obs-quick-controls">
-                                <span id="productQuickStatusBadge" class="obs-quick-badge is-on">표시 중</span>
+                                <span id="productQuickStatusBadge" class="obs-quick-badge is-off">숨김</span>
                                 <label class="switch" title="방송 화면에 상품 카드 보이기 / 숨기기">
-                                    <input type="checkbox" role="switch" aria-label="방송 화면에 상품 카드 표시" id="toggleProductQuick" checked onchange="syncProductToggles(this.checked)">
+                                    <input type="checkbox" role="switch" aria-label="방송 화면에 상품 카드 표시" id="toggleProductQuick" onchange="syncProductToggles(this.checked)">
                                     <span class="slider"></span>
                                 </label>
                             </div>
@@ -676,9 +676,9 @@
                         <div class="obs-quick-toggle">
                             <span class="obs-quick-label">📢 자막 보이기 / 숨기기</span>
                             <div class="obs-quick-controls">
-                                <span id="tickerQuickStatusBadge" class="obs-quick-badge is-on">송출 중</span>
+                                <span id="tickerQuickStatusBadge" class="obs-quick-badge is-off">숨김</span>
                                 <label class="switch" title="상단 안내 자막 표시 켜기/끄기">
-                                    <input type="checkbox" role="switch" aria-label="상단 안내 자막 표시" id="toggleTickerQuick" checked onchange="syncTickerToggles(this.checked)">
+                                    <input type="checkbox" role="switch" aria-label="상단 안내 자막 표시" id="toggleTickerQuick" onchange="syncTickerToggles(this.checked)">
                                     <span class="slider"></span>
                                 </label>
                             </div>
@@ -1521,9 +1521,9 @@
                                 <div class="card-header">
                                     <span class="card-title">📌 방송 소개 상품 선택 및 화면 고정</span>
                                     <div style="display:flex; align-items:center; gap:7px;">
-                                        <span id="pinnedVisStatusBadge" class="summary-pill" style="background:#ecfdf5; color:#047857; border:1px solid #6ee7b7;">🟢 화면 표시 중</span>
+                                        <span id="pinnedVisStatusBadge" class="summary-pill" style="background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1;">⚪ 숨김</span>
                                         <label class="switch" title="방송 화면에 상품 카드 보이기 / 숨기기">
-                                            <input type="checkbox" role="switch" aria-label="소개 상품 카드 화면 표시" id="togglePinnedQuick" checked onchange="syncPinnedToggles(this.checked)">
+                                            <input type="checkbox" role="switch" aria-label="소개 상품 카드 화면 표시" id="togglePinnedQuick" onchange="syncPinnedToggles(this.checked)">
                                             <span class="slider"></span>
                                         </label>
                                     </div>
@@ -1581,7 +1581,7 @@
                                 <div class="card-header">
                                     <span class="card-title">📺 방송 화면 특가 타이머 (시청자용)</span>
                                     <label class="switch" title="특가 타이머 화면 표시 켜기/끄기">
-                                        <input type="checkbox" role="switch" aria-label="특가 타이머 화면 표시" id="toggleTimerQuick" checked onchange="syncTimerToggles(this.checked)">
+                                        <input type="checkbox" role="switch" aria-label="특가 타이머 화면 표시" id="toggleTimerQuick" onchange="syncTimerToggles(this.checked)">
                                         <span class="slider"></span>
                                     </label>
                                 </div>
@@ -1606,9 +1606,9 @@
                                 <div class="card-header">
                                     <span class="card-title">📢 상단 안내 자막 (티커)</span>
                                     <div style="display:flex; align-items:center; gap:6px;">
-                                        <span id="tickerStatusBadge" class="summary-pill" style="background:#ecfdf5; color:#047857; border:1px solid #6ee7b7;">송출 중</span>
+                                        <span id="tickerStatusBadge" class="summary-pill" style="background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1;">숨김</span>
                                         <label class="switch" title="상단 안내 자막 표시 켜기/끄기">
-                                            <input type="checkbox" role="switch" aria-label="상단 안내 자막 표시" id="toggleTicker" checked onchange="syncTickerToggles(this.checked)">
+                                            <input type="checkbox" role="switch" aria-label="상단 안내 자막 표시" id="toggleTicker" onchange="syncTickerToggles(this.checked)">
                                             <span class="slider"></span>
                                         </label>
                                     </div>
@@ -1678,19 +1678,19 @@
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">📌 소개 상품 카드 표시</span>
-                                    <label class="switch"><input type="checkbox" role="switch" aria-label="소개 상품 카드 표시" id="togglePinnedShow" checked onchange="syncPinnedToggles(this.checked)"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="소개 상품 카드 표시" id="togglePinnedShow" onchange="syncPinnedToggles(this.checked)"><span class="slider"></span></label>
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">⚡ 특가 카운트다운 타이머 표시</span>
-                                    <label class="switch"><input type="checkbox" role="switch" aria-label="특가 카운트다운 타이머 표시" id="toggleTimerShow" checked onchange="syncTimerToggles(this.checked)"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="특가 카운트다운 타이머 표시" id="toggleTimerShow" onchange="syncTimerToggles(this.checked)"><span class="slider"></span></label>
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">📢 상단 안내 자막 배너 표시</span>
-                                    <label class="switch"><input type="checkbox" role="switch" aria-label="상단 안내 자막 배너 표시" id="toggleTickerStyle" checked onchange="syncTickerToggles(this.checked)"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="상단 안내 자막 배너 표시" id="toggleTickerStyle" onchange="syncTickerToggles(this.checked)"><span class="slider"></span></label>
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">🛒 실시간 주문 알림 팝업 표시</span>
-                                    <label class="switch"><input type="checkbox" role="switch" aria-label="실시간 주문 알림 팝업 표시" id="toggleToast" checked onchange="syncToastToggles(this.checked)"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="실시간 주문 알림 팝업 표시" id="toggleToast" onchange="syncToastToggles(this.checked)"><span class="slider"></span></label>
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">🏷️ 브랜드 로고 표시</span>
@@ -1702,7 +1702,11 @@
                                 </div>
                                 <div class="toggle-row">
                                     <span style="font-size:0.78rem; font-weight:700;">📊 화면 하단 전송·음량 상태 배지 표시</span>
-                                    <label class="switch"><input type="checkbox" role="switch" aria-label="화면 하단 전송·음량 상태 배지 표시" id="toggleTelemetryShow" checked onchange="saveWidgetSettings()"><span class="slider"></span></label>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="화면 하단 전송·음량 상태 배지 표시" id="toggleTelemetryShow" onchange="saveWidgetSettings()"><span class="slider"></span></label>
+                                </div>
+                                <div class="toggle-row">
+                                    <span style="font-size:0.78rem; font-weight:700;">🎬 장면 프리셋 배지 표시</span>
+                                    <label class="switch"><input type="checkbox" role="switch" aria-label="장면 프리셋 배지 표시" id="toggleSceneBadgeShow" onchange="saveWidgetSettings()"><span class="slider"></span></label>
                                 </div>
 
                                 <!-- 브랜드 로고 상세 설정 -->
@@ -2797,10 +2801,10 @@
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
     <script src="/static/js/unified_studio_broadcast.js?v=20261228b"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261223b"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261228b"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>
-    <script src="/static/js/studio_assist.js?v=20261228b"></script>
+    <script src="/static/js/studio_assist.js?v=20261228c"></script>
 </body>
 </html>

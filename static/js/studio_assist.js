@@ -1010,6 +1010,10 @@
         if (timerLabelInp && timer.label) {
             timerLabelInp.value = timer.label;
         }
+        const sceneBadgeEl = document.getElementById('toggleSceneBadgeShow');
+        if (sceneBadgeEl && settings.show_scene_badge !== undefined) {
+            sceneBadgeEl.checked = !!settings.show_scene_badge;
+        }
     }
 
     function broadcastSceneSyncToOverlay(data) {
@@ -1089,6 +1093,7 @@
                 return null;
             }
             const label = (data.active_scene && data.active_scene.label) || targetId;
+            if (typeof global.__markStudioOverlayTouched === 'function') global.__markStudioOverlayTouched();
             syncSceneButtonsUI(targetId, label);
             syncMirroredStudioControlsFromScene(data);
             broadcastSceneSyncToOverlay(data);

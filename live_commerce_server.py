@@ -4985,11 +4985,12 @@ DEFAULT_OVERLAY_SETTINGS = {
     "host_monitor_mirrored": False,     # 쇼호스트 화면 카메라 좌우 반전 (자막/실제 송출 영향 없음)
     "host_monitor_show_overlay": True,  # 쇼호스트 화면 상단 자막/오버레이 표시 ON/OFF
     "product_position": "top-left",     # top-left (채팅창 가림 방지 상단 기본값), bottom-left, bottom-right
-    "show_timer": True,
-    "show_toast": True,
-    "show_pinned": True,
-    "show_ticker": True,
-    "show_telemetry": True,         # 유튜브 전송 프레임(FPS) 및 실시간 오디오 음량(VU 미터) HUD 표시 ON/OFF
+    "show_timer": False,
+    "show_toast": False,
+    "show_pinned": False,
+    "show_ticker": False,
+    "show_telemetry": False,        # 유튜브 전송 프레임(FPS) 및 실시간 오디오 음량(VU 미터) HUD 표시 ON/OFF
+    "show_scene_badge": False,      # 방송 장면 프리셋 배지 표시 ON/OFF
     "ticker_message": "잠시 후 라이브 커머스 방송이 시작됩니다! 채팅창에 번호와 수량을 입력하여 간편하게 주문해 보세요.",
     "theme": "neon-dark",           # neon-dark, modern-white, vivid-pink
     "font_size": "medium",

@@ -397,6 +397,7 @@ def apply_scene_preset(
         "show_ticker": bool(preset["show_ticker"]),
         "show_pinned": bool(preset["show_pinned"]),
         "show_timer": bool(preset["show_timer"]),
+        "show_scene_badge": True,
         "ticker_message": ticker_msg,
         "scene_preset": sid,
         "scene_label": preset["label"],
