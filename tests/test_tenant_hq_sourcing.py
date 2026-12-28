@@ -615,3 +615,238 @@ def test_legacy_tenant_db_without_sourcing_columns_auto_migrates(sourcing_env):
         assert drop_map["mall_order_items"].issubset(oi_cols2)
     finally:
         chk2.close()
+
+
+def _assert_admin_discount_ui(html: str, expected_input_value: str, expected_applied_pct):
+    import re
+
+    assert "astryx_mall.css?v=20261228s4" in html
+    assert "mall_admin.js?v=20261228s4" in html
+
+    m_inp = re.search(r'<input\b[^>]*\bid=["\']adminDiscountPctInput["\'][^>]*>', html)
+    assert m_inp, "missing #adminDiscountPctInput in admin HTML"
+    assert re.search(
+        rf'\bvalue=["\']{re.escape(str(expected_input_value))}["\']',
+        m_inp.group(0),
+    ), f"expected value={expected_input_value!r} in {m_inp.group(0)}"
+
+    m_badge = re.search(
+        r'(<span\b[^>]*\bid=["\']adminAppliedDiscountBadge["\'][^>]*>)(.*?)</span>',
+        html,
+        re.DOTALL,
+    )
+    assert m_badge, "missing #adminAppliedDiscountBadge in admin HTML"
+    open_tag, inner_text = m_badge.group(1), m_badge.group(2)
+    has_hidden = bool(re.search(r'\bhidden(?:\s*=\s*["\'][^"\']*["\'])?(?=[\s>])', open_tag))
+    if expected_applied_pct is None:
+        assert has_hidden, f"expected #adminAppliedDiscountBadge to have hidden: {open_tag}"
+    else:
+        assert not has_hidden, f"expected #adminAppliedDiscountBadge to be visible: {open_tag}"
+        assert f"적용중 {expected_applied_pct}%" in inner_text, (
+            f"expected '적용중 {expected_applied_pct}%' in badge text, got {inner_text!r}"
+        )
+
+
+def test_p1_2_tenant_self_product_obs_sync_stock_updates_and_sold_out(sourcing_env):
+    s1 = sourcing_env["tenants"]["seller1"]
+    s1_client = live_commerce_server.app.test_client()
+    _login_tenant_studio(s1_client, "seller1", s1["user"])
+    s1_csrf = _make_mall_csrf_for_tenant(s1_client, "seller1")
+
+    # 1) 테넌트 자체 등록 상품 생성 (source_hq_product_id == 0)
+    rv_add = s1_client.post(
+        "/seller1/mall/api/admin/products/add",
+        json={
+            "name": "셀러 자체 데님 자켓",
+            "category": "OUTER",
+            "price": 59000,
+            "live_price": 49000,
+            "consumer_price": 79000,
+            "specs": "초기 스펙",
+            "options": [{"color": "인디고", "size": "M", "stock": 12}],
+        },
+        headers={"X-CSRF-Token": s1_csrf},
+    )
+    assert rv_add.status_code == 200, rv_add.get_data(as_text=True)
+    added = rv_add.get_json()["product"]
+    assert int(added.get("source_hq_product_id") or 0) == 0
+    prod_num = int(added["num"])
+    obs_pid = int(added.get("obs_product_id") or 0)
+    assert obs_pid > 0
+
+    sync_headers = {"X-Mall-Sync-Secret": s1["tenant"]["sync_secret"]}
+
+    # 2) OBS -> 쇼핑몰 동기화로 옵션 재고 5 -> 3 -> 0(품절) 순차 갱신 검증
+    cases = [
+        ([{"color": "인디고", "size": "M", "stock": 5}], 5, False),
+        (
+            [
+                {"color": "인디고", "size": "M", "stock": 3},
+                {"color": "블랙", "size": "L", "stock": 0},
+            ],
+            3,
+            False,
+        ),
+        (
+            [
+                {"color": "인디고", "size": "M", "stock": 0},
+                {"color": "블랙", "size": "L", "stock": 0},
+            ],
+            0,
+            True,
+        ),
+    ]
+    for opts, exp_stock, exp_sold_out in cases:
+        rv_sync = s1_client.post(
+            "/seller1/mall/api/sync/from-obs",
+            json={
+                "action": "upsert_product",
+                "product": {
+                    "obs_product_id": obs_pid,
+                    "num": prod_num,
+                    "name": "셀러 자체 데님 자켓",
+                    "category": "OUTER",
+                    "price": 59000,
+                    "live_price": 49000,
+                    "consumer_price": 79000,
+                    "specs": "재고 갱신 스펙",
+                    "options": opts,
+                },
+            },
+            headers=sync_headers,
+        )
+        assert rv_sync.status_code == 200, rv_sync.get_data(as_text=True)
+        body = rv_sync.get_json()
+        assert body["status"] == "ok"
+        synced_prod = body["product"]
+        assert synced_prod["total_stock"] == exp_stock
+        assert synced_prod["is_sold_out"] is exp_sold_out
+
+        cat_prods = s1_client.get("/seller1/mall/api/catalog").get_json()["products"]
+        cat_match = next(p for p in cat_prods if p["num"] == prod_num)
+        assert cat_match["total_stock"] == exp_stock
+        assert cat_match["is_sold_out"] is exp_sold_out
+
+
+def test_p1_2_hq_sourced_locked_product_obs_sync_protection(sourcing_env):
+    hq_p1 = sourcing_env["hq_prod_1"]
+    s1 = sourcing_env["tenants"]["seller1"]
+    t1_db = s1["tenant"]["mall_db_path"]
+
+    s1_client = live_commerce_server.app.test_client()
+    _login_tenant_studio(s1_client, "seller1", s1["user"])
+    s1_csrf = _make_mall_csrf_for_tenant(s1_client, "seller1")
+
+    rv_imp = s1_client.post(
+        "/seller1/mall/api/admin/hq-catalog/import",
+        json={
+            "items": [
+                {
+                    "hq_product_id": hq_p1["id"],
+                    "price": 65000,
+                    "live_price": 55000,
+                    "category": "TOP",
+                    "is_visible": True,
+                }
+            ]
+        },
+        headers={"X-CSRF-Token": s1_csrf},
+    )
+    assert rv_imp.status_code == 200, rv_imp.get_data(as_text=True)
+    imported = rv_imp.get_json()["imported"][0]
+    assert int(imported["source_hq_product_id"]) == int(hq_p1["id"])
+    prod_num = int(imported["num"])
+    orig_name = imported["name"]
+    orig_image = imported["image_url"]
+    orig_specs = imported["specs"]
+    orig_options = imported["options"]
+    assert orig_name == "본사 캐시미어 니트"
+    assert imported["total_stock"] == 7
+
+    # 테넌트 컨텍스트에서 upsert_product_from_obs 직접 호출: NameError 없이 본사 필드/재고 보호 & 셀러 필드 갱신
+    with mall_database.tenant_mall_db_context(t1_db, tenant_slug="seller1"):
+        saved = mall_database.upsert_product_from_obs({
+            "db_id": 9101,
+            "num": prod_num,
+            "name": "OBS 변조 상품명",
+            "category": "OUTER",
+            "price": 77000,
+            "live_price": 66000,
+            "consumer_price": 88000,
+            "image_url": "https://evil.example.com/hacked.png",
+            "specs": "변조된 스펙",
+            "options": [{"color": "레드", "size": "XL", "stock": 999}],
+        })
+        assert saved is not None
+        assert saved["name"] == orig_name
+        assert saved["image_url"] == orig_image
+        assert saved["specs"] == orig_specs
+        assert saved["options"] == orig_options
+        assert saved["total_stock"] == 7
+        assert saved["price"] == 77000
+        assert saved["live_price"] == 66000
+        assert saved["consumer_price"] == 88000
+        assert saved["category"] == "OUTER"
+        assert int(saved["obs_product_id"]) == 9101
+
+
+def test_p1_5_admin_bulk_discount_persistence_and_badge_hq_and_tenant(sourcing_env):
+    import re
+
+    s1 = sourcing_env["tenants"]["seller1"]
+    s2 = sourcing_env["tenants"]["seller2"]
+
+    hq_client = mall_app.test_client()
+    hq_csrf = _login_hq_admin(hq_client)
+    hq_init_html = hq_client.get("/admin").get_data(as_text=True)
+    m_hq = re.search(r'<meta\s+name="csrf-token"\s+content="([^"]+)"', hq_init_html)
+    if m_hq:
+        hq_csrf = m_hq.group(1)
+
+    s1_client = live_commerce_server.app.test_client()
+    _login_tenant_studio(s1_client, "seller1", s1["user"])
+    s1_csrf = _make_mall_csrf_for_tenant(s1_client, "seller1")
+
+    s2_client = live_commerce_server.app.test_client()
+    _login_tenant_studio(s2_client, "seller2", s2["user"])
+    _make_mall_csrf_for_tenant(s2_client, "seller2")
+
+    # 1) 미적용 초기 상태: 본사 & 테넌트 모두 value="30", 배지 hidden
+    _assert_admin_discount_ui(hq_init_html, "30", None)
+    s1_init_html = s1_client.get("/seller1/mall/admin").get_data(as_text=True)
+    _assert_admin_discount_ui(s1_init_html, "30", None)
+
+    # 2) 테넌트 상품 0건 상태에서도 20% 일괄 할인 적용 시 DB에 last_bulk_discount_pct=20 영구 저장
+    rv_s1_disc = s1_client.post(
+        "/seller1/mall/api/admin/apply-discount",
+        json={"discount_pct": 20},
+        headers={"X-CSRF-Token": s1_csrf},
+    )
+    assert rv_s1_disc.status_code == 200, rv_s1_disc.get_data(as_text=True)
+    s1_disc_json = rv_s1_disc.get_json()
+    assert s1_disc_json["discount_pct"] == 20
+    assert s1_disc_json["updated"] == 0
+
+    with mall_database.tenant_mall_db_context(s1["tenant"]["mall_db_path"], tenant_slug="seller1"):
+        assert mall_database.get_last_bulk_discount_pct() == 20
+
+    s1_after_html = s1_client.get("/seller1/mall/admin").get_data(as_text=True)
+    _assert_admin_discount_ui(s1_after_html, "20", 20)
+
+    # 타 테넌트(seller2)와 본사는 아직 미적용 상태(30, hidden) 격리 유지
+    s2_html = s2_client.get("/seller2/mall/admin").get_data(as_text=True)
+    _assert_admin_discount_ui(s2_html, "30", None)
+    _assert_admin_discount_ui(hq_client.get("/admin").get_data(as_text=True), "30", None)
+
+    # 3) 본사 20% 일괄 할인 적용 -> DB 저장 및 GET /admin 재조회 시 유지
+    rv_hq_disc = hq_client.post(
+        "/api/admin/apply-discount",
+        json={"discount_pct": 20},
+        headers={"X-CSRF-Token": hq_csrf},
+    )
+    assert rv_hq_disc.status_code == 200, rv_hq_disc.get_data(as_text=True)
+    assert rv_hq_disc.get_json()["discount_pct"] == 20
+    assert mall_database.get_last_bulk_discount_pct() == 20
+
+    hq_after_html = hq_client.get("/admin").get_data(as_text=True)
+    _assert_admin_discount_ui(hq_after_html, "20", 20)

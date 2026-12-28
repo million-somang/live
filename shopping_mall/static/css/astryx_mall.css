@@ -8542,3 +8542,21 @@ body.ax-promo-page {
         grid-template-columns: 1fr;
     }
 }
+
+.ax-discount-applied-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    line-height: 1.3;
+    white-space: nowrap;
+    background: var(--ax-accent-soft);
+    color: var(--ax-accent-primary);
+    border: 1px solid var(--ax-accent-border);
+}
+
+.ax-discount-applied-pill[hidden] {
+    display: none;
+}

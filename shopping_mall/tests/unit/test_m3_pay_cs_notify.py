@@ -1050,6 +1050,87 @@ def test_fix2_admin_apply_discount_uses_obs_db_path(isolated_mall_db, tmp_path, 
     assert int(row[0]) == 70000
 
 
+def test_p1_2_upsert_product_from_obs_low_and_zero_stock_unit(isolated_mall_db):
+    import mall_database
+
+    _seed_product(num=320, name="단위 OBS 재고 상품", price=40000, stock=10)
+    for stock_val, exp_sold_out in ((5, False), (3, False), (0, True)):
+        saved = mall_database.upsert_product_from_obs(
+            {
+                "obs_product_id": 3320,
+                "num": 320,
+                "name": "단위 OBS 재고 상품",
+                "category": "OUTER",
+                "price": 40000,
+                "live_price": 35000,
+                "consumer_price": 55000,
+                "specs": "재고 동기화 검증",
+                "options": [{"color": "블랙", "size": "FREE", "stock": stock_val}],
+            }
+        )
+        assert saved is not None
+        assert saved["total_stock"] == stock_val
+        assert saved["is_sold_out"] is exp_sold_out
+
+
+def test_p1_5_admin_bulk_discount_persistence_and_badge_unit(isolated_mall_db):
+    import app as mall_app
+    import mall_database
+
+    admin_c = mall_app.app.test_client()
+    csrf = _login_client(admin_c, ADMIN_EMAIL, ADMIN_PASS)
+
+    # 1) Unapplied state: value="30", #adminAppliedDiscountBadge hidden, v=20261228s4 assets
+    init_html = admin_c.get("/admin").get_data(as_text=True)
+    assert "astryx_mall.css?v=20261228s4" in init_html
+    assert "mall_admin.js?v=20261228s4" in init_html
+    m_inp0 = re.search(r'<input\b[^>]*\bid=["\']adminDiscountPctInput["\'][^>]*>', init_html)
+    assert m_inp0 and re.search(r'\bvalue=["\']30["\']', m_inp0.group(0))
+    m_badge0 = re.search(
+        r'(<span\b[^>]*\bid=["\']adminAppliedDiscountBadge["\'][^>]*>)(.*?)</span>',
+        init_html,
+        re.DOTALL,
+    )
+    assert m_badge0 and re.search(r'\bhidden(?:\s*=\s*["\'][^"\']*["\'])?(?=[\s>])', m_badge0.group(1))
+    assert mall_database.get_last_bulk_discount_pct() is None
+
+    # 2) Empty catalog (0 products) still persists last_bulk_discount_pct = 20
+    res_empty = admin_c.post("/api/admin/apply-discount", headers={"X-CSRF-Token": csrf}, json={"discount_pct": 20})
+    assert res_empty.status_code == 200
+    body_empty = res_empty.get_json()
+    assert body_empty["discount_pct"] == 20
+    assert body_empty["updated"] == 0
+    assert mall_database.get_last_bulk_discount_pct() == 20
+
+    after_html = admin_c.get("/admin").get_data(as_text=True)
+    m_inp20 = re.search(r'<input\b[^>]*\bid=["\']adminDiscountPctInput["\'][^>]*>', after_html)
+    assert m_inp20 and re.search(r'\bvalue=["\']20["\']', m_inp20.group(0))
+    m_badge20 = re.search(
+        r'(<span\b[^>]*\bid=["\']adminAppliedDiscountBadge["\'][^>]*>)(.*?)</span>',
+        after_html,
+        re.DOTALL,
+    )
+    assert m_badge20
+    assert not re.search(r'\bhidden(?:\s*=\s*["\'][^"\']*["\'])?(?=[\s>])', m_badge20.group(1))
+    assert "적용중 20%" in m_badge20.group(2)
+
+    # 3) Applying 15% with a seeded product updates price & persists 15%
+    _seed_product(num=321, price=70000, stock=5)
+    res_seeded = admin_c.post("/api/admin/apply-discount", headers={"X-CSRF-Token": csrf}, json={"discount_pct": 15})
+    assert res_seeded.status_code == 200
+    assert res_seeded.get_json()["updated"] >= 1
+    assert mall_database.get_last_bulk_discount_pct() == 15
+    html15 = admin_c.get("/admin").get_data(as_text=True)
+    m_inp15 = re.search(r'<input\b[^>]*\bid=["\']adminDiscountPctInput["\'][^>]*>', html15)
+    assert m_inp15 and re.search(r'\bvalue=["\']15["\']', m_inp15.group(0))
+    m_badge15 = re.search(
+        r'(<span\b[^>]*\bid=["\']adminAppliedDiscountBadge["\'][^>]*>)(.*?)</span>',
+        html15,
+        re.DOTALL,
+    )
+    assert m_badge15 and "적용중 15%" in m_badge15.group(2)
+
+
 # ==============================================================================
 # Playwright Desktop (1440x900) & Mobile (390x844) E2E Verification
 # ==============================================================================

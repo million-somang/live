@@ -1678,6 +1678,13 @@ async function applyAdminDiscountNow() {
         });
         const res = { ok, status };
         if (data.status === 'ok') {
+            const inp = document.getElementById('adminDiscountPctInput');
+            if (inp) inp.value = String(data.discount_pct);
+            const badge = document.getElementById('adminAppliedDiscountBadge');
+            if (badge) {
+                badge.textContent = `적용중 ${data.discount_pct}%`;
+                badge.hidden = false;
+            }
             showMallToast(`${data.discount_pct}% 할인율이 ${data.updated}개 상품에 적용되었습니다.`);
             setTimeout(() => location.reload(), 600);
         } else {

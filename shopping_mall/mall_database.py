@@ -1377,8 +1377,10 @@ def upsert_product_from_obs(prod_data):
             conn = get_connection()
             try:
                 cur = conn.cursor()
+                is_locked_hq_sourced = False
                 cur.execute("""
-                    SELECT id, category, detail_content, detail_images, shipping_info, exchange_return_info, non_returnable_info, as_info
+                    SELECT id, category, source_hq_product_id, detail_content, detail_images,
+                           shipping_info, exchange_return_info, non_returnable_info, as_info
                     FROM mall_products WHERE num = ?
                 """, (num,))
                 existing = cur.fetchone()
@@ -1386,41 +1388,58 @@ def upsert_product_from_obs(prod_data):
                 prev_total = 0
                 if existing:
                     mall_pid = existing["id"]
+                    ext_keys = set(existing.keys())
+                    existing_src_hq_pid = (
+                        max(0, int(existing["source_hq_product_id"] or 0))
+                        if "source_hq_product_id" in ext_keys and existing["source_hq_product_id"] is not None
+                        else 0
+                    )
+                    is_locked_hq_sourced = bool(get_mall_tenant_slug_context() and existing_src_hq_pid > 0)
                     if (not is_locked_hq_sourced) and "options" in prod_data and isinstance(prod_data["options"], list):
                         prev_stocks, prev_total = _snapshot_product_option_stocks(cur, int(mall_pid))
-                    ext_keys = set(existing.keys())
                     existing_cat = str(existing["category"] or "").strip().upper() if "category" in ext_keys else ""
                     category = incoming_cat or existing_cat or _infer_category(name, specs)
-                    resolved_text = {
-                        col: (
-                            str(prod_data[col] or "").strip()
-                            if col in prod_data
-                            else str(existing[col] or "" if col in ext_keys else "")
+                    if is_locked_hq_sourced:
+                        cur.execute("""
+                            UPDATE mall_products
+                            SET obs_product_id = ?, category = ?, price = ?, live_price = ?, consumer_price = ?,
+                                updated_at = ?
+                            WHERE id = ?
+                        """, (
+                            obs_id, category, price, live_price, consumer_price,
+                            now_str, mall_pid
+                        ))
+                    else:
+                        resolved_text = {
+                            col: (
+                                str(prod_data[col] or "").strip()
+                                if col in prod_data
+                                else str(existing[col] or "" if col in ext_keys else "")
+                            )
+                            for col in MALL_DETAIL_TEXT_FIELDS
+                        }
+                        resolved_detail_imgs = (
+                            _serialize_detail_images(prod_data["detail_images"])
+                            if "detail_images" in prod_data
+                            else (existing["detail_images"] if "detail_images" in ext_keys and existing["detail_images"] else "[]")
                         )
-                        for col in MALL_DETAIL_TEXT_FIELDS
-                    }
-                    resolved_detail_imgs = (
-                        _serialize_detail_images(prod_data["detail_images"])
-                        if "detail_images" in prod_data
-                        else (existing["detail_images"] if "detail_images" in ext_keys and existing["detail_images"] else "[]")
-                    )
-                    resolved_text["detail_content"] = mall_security.sanitize_detail_html(resolved_text.get("detail_content") or "")
-                    cur.execute("""
-                        UPDATE mall_products
-                        SET obs_product_id = ?, name = ?, category = ?, price = ?, live_price = ?, consumer_price = ?,
-                            image_url = ?, specs = ?,
-                            detail_content = ?, detail_images = ?,
-                            shipping_info = ?, exchange_return_info = ?, non_returnable_info = ?, as_info = ?,
-                            updated_at = ?
-                        WHERE id = ?
-                    """, (
-                        obs_id, name, category, price, live_price, consumer_price,
-                        image_url, specs,
-                        resolved_text["detail_content"], resolved_detail_imgs,
-                        resolved_text["shipping_info"], resolved_text["exchange_return_info"],
-                        resolved_text["non_returnable_info"], resolved_text["as_info"],
-                        now_str, mall_pid
-                    ))
+                        resolved_text["detail_content"] = mall_security.sanitize_detail_html(resolved_text.get("detail_content") or "")
+                        cur.execute("""
+                            UPDATE mall_products
+                            SET obs_product_id = ?, name = ?, category = ?, price = ?, live_price = ?, consumer_price = ?,
+                                image_url = ?, specs = ?,
+                                detail_content = ?, detail_images = ?,
+                                shipping_info = ?, exchange_return_info = ?, non_returnable_info = ?, as_info = ?,
+                                updated_at = ?
+                            WHERE id = ?
+                        """, (
+                            obs_id, name, category, price, live_price, consumer_price,
+                            image_url, specs,
+                            resolved_text["detail_content"], resolved_detail_imgs,
+                            resolved_text["shipping_info"], resolved_text["exchange_return_info"],
+                            resolved_text["non_returnable_info"], resolved_text["as_info"],
+                            now_str, mall_pid
+                        ))
                 else:
                     category = incoming_cat or _infer_category(name, specs)
                     cur.execute("""
@@ -1441,7 +1460,7 @@ def upsert_product_from_obs(prod_data):
                     ))
                     mall_pid = cur.lastrowid
 
-                if parsed["has_options"]:
+                if parsed["has_options"] and not is_locked_hq_sourced:
                     cur.execute("DELETE FROM mall_product_options WHERE product_id = ?", (mall_pid,))
                     for opt in (parsed["options"] or []):
                         cur.execute("""
@@ -3214,6 +3233,17 @@ def get_lite_live_state():
     }
 
 
+def get_last_bulk_discount_pct() -> Optional[int]:
+    """mall_live_state에서 마지막으로 일괄 적용된 할인율(%)을 조회합니다 (미적용 또는 무효값 시 None)."""
+    raw = get_live_state_key("last_bulk_discount_pct", default=None)
+    if raw is None or isinstance(raw, bool):
+        return None
+    val = parse_strict_int64(raw, min_val=0, max_val=95)
+    if val is None:
+        return None
+    return int(val)
+
+
 def apply_mall_discount_rate(discount_pct=30):
     """모든 쇼핑몰 상품의 판매가를 소비자가(consumer_price) 기준 지정 할인율(%)로 일괄 재계산합니다."""
     pct = max(0, min(95, int(discount_pct)))
@@ -3238,6 +3268,10 @@ def apply_mall_discount_rate(discount_pct=30):
                     WHERE id = ?
                 """, (cons_p, new_price, now_str, r["id"]))
                 updated += 1
+            cur.execute("""
+                INSERT OR REPLACE INTO mall_live_state (key, value, updated_at)
+                VALUES ('last_bulk_discount_pct', ?, ?)
+            """, (json.dumps(pct), now_str))
             conn.commit()
         finally:
             conn.close()

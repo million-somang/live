@@ -25,8 +25,13 @@
             </button>
             <div style="display:inline-flex; align-items:center; gap:6px; background:var(--ax-surface-secondary); border:1px solid var(--ax-border-strong); border-radius:10px; padding:4px 6px 4px 10px;">
                 <label for="adminDiscountPctInput" style="font-size:0.8rem; font-weight:700; color:var(--ax-text-secondary);">할인율(%)</label>
-                <input type="number" id="adminDiscountPctInput" value="30" min="0" max="95" class="ax-input ax-input-compact ax-num" style="width:60px; text-align:center; background:#fff; font-weight:700;">
+                <input type="number" id="adminDiscountPctInput" value="{{ current_discount_pct if current_discount_pct is defined and current_discount_pct is not none else 30 }}" min="0" max="95" class="ax-input ax-input-compact ax-num" style="width:60px; text-align:center; background:#fff; font-weight:700;">
                 <button type="button" onclick="applyAdminDiscountNow()" class="ax-btn ax-btn-charcoal ax-btn-sm">일괄 적용</button>
+                {% if applied_discount_pct is not none %}
+                <span id="adminAppliedDiscountBadge" class="ax-discount-applied-pill ax-num">적용중 {{ applied_discount_pct }}%</span>
+                {% else %}
+                <span id="adminAppliedDiscountBadge" class="ax-discount-applied-pill ax-num" hidden></span>
+                {% endif %}
             </div>
             <button type="button" onclick="syncProductsFromObsNow()" class="ax-btn ax-btn-secondary">
                 <svg class="ax-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
@@ -1883,5 +1888,5 @@
      data-is-tenant-mall="{{ (is_tenant_mall | default(false)) | tojson | forceescape }}"
      data-hq-bank="{{ (hq_bank_info or {}) | tojson | forceescape }}"
      data-current-user-id="{{ (current_mall_user.id if current_mall_user else 0) | tojson | forceescape }}"></div>
-<script src="{{ mall_base_url }}/static/js/mall_admin.js?v=20261228s3"></script>
+<script src="{{ mall_base_url }}/static/js/mall_admin.js?v=20261228s4"></script>
 {% endblock %}

@@ -1436,6 +1436,8 @@ def mall_admin_view():
     member_count = mall_member_service.count_admin_users()
     is_tenant_mall = bool(getattr(g, "tenant_slug", None))
     hq_bank_info = mall_sourcing.get_hq_bank_info() if is_tenant_mall else {}
+    applied_discount_pct = mall_database.get_last_bulk_discount_pct()
+    current_discount_pct = applied_discount_pct if applied_discount_pct is not None else 30
     return render_template(
         "admin.html",
         products=products,
@@ -1449,6 +1451,8 @@ def mall_admin_view():
         member_count=member_count,
         is_tenant_mall=is_tenant_mall,
         hq_bank_info=hq_bank_info,
+        applied_discount_pct=applied_discount_pct,
+        current_discount_pct=current_discount_pct,
         active_nav="admin"
     )
 
