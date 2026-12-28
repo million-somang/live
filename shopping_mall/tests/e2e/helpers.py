@@ -513,15 +513,18 @@ def mock_daum_postcode(
     stub_js = (
         "(() => {\n"
         f"  window.__E2E_DAUM_MOCK__ = {payload_json};\n"
-        "  window.daum = window.daum || {};\n"
-        "  window.daum.Postcode = function(opts) {\n"
+        "  const PostcodeMock = function(opts) {\n"
         "    this._opts = opts || {};\n"
         "  };\n"
-        "  window.daum.Postcode.prototype.open = function() {\n"
+        "  PostcodeMock.prototype.open = function() {\n"
         "    if (this._opts && typeof this._opts.oncomplete === 'function') {\n"
         "      this._opts.oncomplete(Object.assign({}, window.__E2E_DAUM_MOCK__));\n"
         "    }\n"
         "  };\n"
+        "  window.kakao = window.kakao || {};\n"
+        "  window.kakao.Postcode = PostcodeMock;\n"
+        "  window.daum = window.daum || {};\n"
+        "  window.daum.Postcode = PostcodeMock;\n"
         "})();"
     )
 
@@ -535,6 +538,7 @@ def mock_daum_postcode(
         )
 
     page.route("**/*daumcdn.net/**", _fulfill_daum)
+    page.route("**/*kakaocdn.net/**", _fulfill_daum)
     try:
         page.evaluate(stub_js)
     except Exception:

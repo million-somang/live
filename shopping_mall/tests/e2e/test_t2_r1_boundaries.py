@@ -399,6 +399,7 @@ def test_f3_daum_cdn_blocked_offline_fallback_register_checkout_instant_buy(
     )["product"]
 
     desktop_page.route("**/*daumcdn.net/**", lambda route: route.abort())
+    desktop_page.route("**/*kakaocdn.net/**", lambda route: route.abort())
     diag = attach_page_diagnostics(desktop_page)
 
     # 1) /auth/register offline fallback + manual registration succeeds

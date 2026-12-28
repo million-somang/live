@@ -552,7 +552,7 @@
         data-shipping-fee="{{ (store_info.shipping_fee if store_info.shipping_fee is defined and store_info.shipping_fee is not none else 4000) | int | tojson | forceescape }}"
         data-free-shipping-threshold="{{ (store_info.free_shipping_threshold if store_info.free_shipping_threshold is defined and store_info.free_shipping_threshold is not none else 0) | int | tojson | forceescape }}"></div>
 
-    <script src="{{ mall_base_url }}/static/js/mall_common.js?v=20261228m1"></script>
+    <script src="{{ mall_base_url }}/static/js/mall_common.js?v=20261228m2"></script>
     {% block extra_scripts %}{% endblock %}
 </body>
 

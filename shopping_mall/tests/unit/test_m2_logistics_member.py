@@ -1085,6 +1085,14 @@ def test_e2e_m2_desktop_and_mobile_flows(live_mall_server):
                     body=_stub_daum_postcode_script(),
                 ),
             )
+            ctx.route(
+                "**://t1.kakaocdn.net/**",
+                lambda route: route.fulfill(
+                    status=200,
+                    content_type="application/javascript",
+                    body=_stub_daum_postcode_script(),
+                ),
+            )
             page = ctx.new_page()
             console_errors = _attach_console_collector(page)
 
@@ -1231,6 +1239,10 @@ def test_e2e_m2_desktop_and_mobile_flows(live_mall_server):
             mob_ctx = browser.new_context(viewport={"width": 390, "height": 844})
             mob_ctx.route(
                 "**://t1.daumcdn.net/**",
+                lambda route: route.fulfill(status=200, content_type="application/javascript", body="/* offline */"),
+            )
+            mob_ctx.route(
+                "**://t1.kakaocdn.net/**",
                 lambda route: route.fulfill(status=200, content_type="application/javascript", body="/* offline */"),
             )
             mob = mob_ctx.new_page()

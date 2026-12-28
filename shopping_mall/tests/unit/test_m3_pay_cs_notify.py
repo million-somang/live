@@ -1188,6 +1188,7 @@ def test_m3_e2e_fix1_f10_f11_f12_desktop_and_mobile(live_mall_server):
             page = ctx.new_page()
             errors = _attach_console_collector(page)
             page.route("**/t1.daumcdn.net/**", lambda route: route.abort())
+            page.route("**/t1.kakaocdn.net/**", lambda route: route.abort())
 
             # Login as member
             page.goto(f"{base_url}/auth/login?next=/product/601", wait_until="domcontentloaded")

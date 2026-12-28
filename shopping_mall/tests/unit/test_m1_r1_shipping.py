@@ -685,6 +685,20 @@ def test_state_lite_payload_ratio(isolated_mall_db):
     assert lite_bytes < full_bytes * 0.35, f"state-lite too large: {lite_bytes} vs {full_bytes}"
 
 
+def test_postcode_cdn_uses_kakaocdn_and_supports_kakao_namespace():
+    mall_common_js = (MALL_DIR / "static" / "js" / "mall_common.js").read_text(encoding="utf-8")
+    base_html = (MALL_DIR / "templates" / "base.html").read_text(encoding="utf-8")
+
+    assert "t1.daumcdn.net" not in mall_common_js
+    assert "https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js" in mall_common_js
+    assert "_getPostcodeConstructor" in mall_common_js
+    assert "window.kakao" in mall_common_js
+    assert "window.daum" in mall_common_js
+
+    assert "t1.daumcdn.net" not in base_html
+    assert "mall_common.js?v=20261228m2" in base_html
+
+
 # ==============================================================================
 # 2. Live Subprocess Server + Playwright Desktop & Mobile E2E Tests
 # ==============================================================================
@@ -823,8 +837,9 @@ def test_e2e_m1_all_features_desktop_and_mobile(live_mall_server):
         try:
             # 1. Desktop (1440x900): Admin store settings + F1 + F2 + F3 + F4/F5
             ctx = browser.new_context(viewport={"width": 1440, "height": 900})
-            # Stub external Daum CDN with empty JS by default to test offline/unavailable SDK fallback deterministically without network hangs
+            # Stub external Daum/Kakao CDN with empty JS by default to test offline/unavailable SDK fallback deterministically without network hangs
             ctx.route("**://t1.daumcdn.net/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body="/* offline stub */"))
+            ctx.route("**://t1.kakaocdn.net/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body="/* offline stub */"))
             page = ctx.new_page()
             console_errors = _attach_console_error_collector(page)
 
@@ -942,7 +957,7 @@ def test_e2e_m1_all_features_desktop_and_mobile(live_mall_server):
             assert '무료배송 적용 (0원)' in page.locator('#coShippingGuide').inner_text()
 
             # Click postcode button when external script is aborted -> toast fallback & editable input
-            page.evaluate("() => { delete window.daum; }")
+            page.evaluate("() => { delete window.daum; delete window.kakao; }")
             page.click('#btnCoPostcode')
             page.wait_for_selector('#mallToastContainer .ax-toast')
             assert '직접 입력' in page.locator('#mallToastContainer .ax-toast').last.inner_text()
@@ -995,6 +1010,7 @@ def test_e2e_m1_all_features_desktop_and_mobile(live_mall_server):
             # 2. Mobile (390x844): Verify responsive layout, zero overflow, zero internal vertical scroll
             m_ctx = browser.new_context(viewport={"width": 390, "height": 844})
             m_ctx.route("**://t1.daumcdn.net/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body="/* offline stub */"))
+            m_ctx.route("**://t1.kakaocdn.net/**", lambda route: route.fulfill(status=200, content_type="application/javascript", body="/* offline stub */"))
             m_page = m_ctx.new_page()
             m_errors = _attach_console_error_collector(m_page)
 

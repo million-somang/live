@@ -291,8 +291,18 @@ window.renderMallShippingGuideBox = function (el, subtotal) {
 };
 
 let __daumPostcodeLoadPromise = null;
-function _ensureDaumPostcodeSdk() {
+function _getPostcodeConstructor() {
+    if (window.kakao && typeof window.kakao.Postcode === 'function') {
+        return window.kakao.Postcode;
+    }
     if (window.daum && typeof window.daum.Postcode === 'function') {
+        return window.daum.Postcode;
+    }
+    return null;
+}
+
+function _ensureDaumPostcodeSdk() {
+    if (_getPostcodeConstructor()) {
         return Promise.resolve(true);
     }
     if (__daumPostcodeLoadPromise) return __daumPostcodeLoadPromise;
@@ -305,10 +315,10 @@ function _ensureDaumPostcodeSdk() {
         };
         const existing = document.querySelector('script[data-mall-daum-postcode="1"]');
         if (existing) {
-            const checkTimer = setTimeout(() => done(Boolean(window.daum && typeof window.daum.Postcode === 'function')), 2500);
+            const checkTimer = setTimeout(() => done(Boolean(_getPostcodeConstructor())), 2500);
             existing.addEventListener('load', () => {
                 clearTimeout(checkTimer);
-                done(Boolean(window.daum && typeof window.daum.Postcode === 'function'));
+                done(Boolean(_getPostcodeConstructor()));
             }, { once: true });
             existing.addEventListener('error', () => {
                 clearTimeout(checkTimer);
@@ -317,15 +327,15 @@ function _ensureDaumPostcodeSdk() {
             return;
         }
         const script = document.createElement('script');
-        script.src = 'https://t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
+        script.src = 'https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
         script.async = true;
         script.setAttribute('data-mall-daum-postcode', '1');
         const timer = setTimeout(() => {
-            done(Boolean(window.daum && typeof window.daum.Postcode === 'function'));
+            done(Boolean(_getPostcodeConstructor()));
         }, 2500);
         script.onload = () => {
             clearTimeout(timer);
-            done(Boolean(window.daum && typeof window.daum.Postcode === 'function'));
+            done(Boolean(_getPostcodeConstructor()));
         };
         script.onerror = () => {
             clearTimeout(timer);
@@ -348,14 +358,15 @@ window.openMallPostcodeSearch = async function (opts) {
     const addrEl = addrId ? document.getElementById(addrId) : null;
     const detailEl = detailId ? document.getElementById(detailId) : null;
     const sdkReady = await _ensureDaumPostcodeSdk();
-    if (!sdkReady || !(window.daum && typeof window.daum.Postcode === 'function')) {
+    const PostcodeCtor = _getPostcodeConstructor();
+    if (!sdkReady || !PostcodeCtor) {
         showMallToast('우편번호 검색 서비스를 불러올 수 없습니다. 우편번호와 주소를 직접 입력해 주세요.');
         if (zipEl) zipEl.focus();
         else if (addrEl) addrEl.focus();
         return false;
     }
     try {
-        new window.daum.Postcode({
+        new PostcodeCtor({
             oncomplete: function (data) {
                 const zonecode = String((data && data.zonecode) || '').trim();
                 let addr = '';
