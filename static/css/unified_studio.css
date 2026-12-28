@@ -1479,13 +1479,57 @@ body {
     display: flex;
 }
 
-.composer-top-row,
-.composer-main-row,
-.composer-chips-row {
+.composer-top-row {
     display: flex;
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
+}
+
+.composer-main-row,
+.composer-chips-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 5px;
+    min-width: 0;
+}
+
+.composer-phrases-scroll {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.composer-phrases-scroll::-webkit-scrollbar {
+    display: none;
+}
+
+.composer-phrases-scroll > * {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.composer-chips-row .composer-chip,
+.composer-chips-row .btn-guide-mini {
+    padding: 2px 7px;
+    font-size: 0.68rem;
+    line-height: 1.25;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.composer-chips-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    white-space: nowrap;
 }
 
 .composer-main-row {

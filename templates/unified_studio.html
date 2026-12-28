@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <link rel="stylesheet" href="/static/css/light_theme.css">
-    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261228b">
+    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261228c">
     <script src="/static/js/studio_common.js"></script>
     <script src="/static/js/local_agent_bridge.js?v=20261223b"></script>
 </head>
@@ -366,9 +366,9 @@
                                 </div>
 
                                 <div class="composer-chips-row">
-                                    <span style="font-size:0.7rem; font-weight:800; color:#64748b;">⚡ 빠른 문구:</span>
-                                    <div id="quickChatPhrasesContainer" style="display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap;"></div>
-                                    <div style="display:inline-flex; align-items:center; gap:4px; margin-left:auto;">
+                                    <span style="font-size:0.7rem; font-weight:800; color:#64748b; white-space:nowrap; flex-shrink:0;">⚡ 빠른 문구:</span>
+                                    <div id="quickChatPhrasesContainer" class="composer-phrases-scroll"></div>
+                                    <div class="composer-chips-actions">
                                         <button type="button" class="btn-guide-mini" onclick="openQuickPhraseEditor('add')">➕ 추가</button>
                                         <button type="button" class="btn-guide-mini" id="btnToggleQuickPhraseEdit" onclick="toggleQuickPhraseEditMode()">✏️ 편집</button>
                                     </div>
