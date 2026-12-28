@@ -30,7 +30,7 @@
     <div class="ax-product-detail-grid">
         <div class="ax-detail-image-frame">
             {% if product.image_url %}
-            <img src="{{ product.image_url }}" alt="{{ product.name }}">
+            <img src="{{ product.image_url | mall_media_url }}" alt="{{ product.name }}">
             {% else %}
             <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.4"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
             {% endif %}
@@ -158,11 +158,11 @@
     {% if product.detail_images and product.detail_images|length > 0 %}
     <div class="ax-detail-image-stack">
         {% for img_url in product.detail_images %}
-        <img src="{{ img_url }}"
+        <img src="{{ img_url | mall_media_url }}"
              alt="{{ product.name }} 상세 이미지 {{ loop.index }}"
              class="ax-detail-image-item"
              loading="lazy"
-             data-img-src="{{ img_url }}"
+             data-img-src="{{ img_url | mall_media_url }}"
              data-img-index="{{ loop.index }}"
              onclick="openPdImageLightbox(this.dataset.imgSrc, this.dataset.imgIndex)">
         {% endfor %}
@@ -447,7 +447,7 @@
             <div class="ax-product-thumb-wrap">
                 <a href="{{ mall_base_url }}/product/{{ rp.num }}" class="ax-product-thumb">
                     {% if rp.image_url %}
-                    <img src="{{ rp.image_url }}" alt="{{ rp.name }}" loading="lazy">
+                    <img src="{{ rp.image_url | mall_media_url }}" alt="{{ rp.name }}" loading="lazy">
                     {% else %}
                     <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
                     {% endif %}

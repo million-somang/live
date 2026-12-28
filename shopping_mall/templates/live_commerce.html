@@ -100,7 +100,7 @@
                 class="ax-video-fallback{% if live_state.is_live and live_state.youtube_embed_url %} ax-is-hidden{% endif %}">
                 <img id="liveFallbackProductImg"
                     class="ax-fallback-thumb{% if not (selected_product and selected_product.image_url) %} ax-is-hidden{% endif %}"
-                    src="{% if selected_product and selected_product.image_url %}{{ selected_product.image_url }}{% endif %}"
+                    src="{% if selected_product and selected_product.image_url %}{{ selected_product.image_url | mall_media_url }}{% endif %}"
                     alt="현재 소개 상품">
                 <div id="liveFallbackEmoji"
                     class="ax-fallback-icon{% if selected_product and selected_product.image_url %} ax-is-hidden{% endif %}">
@@ -141,7 +141,7 @@
                     id="lineupItem_{{ p.num }}" data-product-num="{{ p.num }}"
                     onclick="manualPreviewProductOnLivePage(Number(this.dataset.productNum))">
                     {% if p.image_url %}
-                    <img src="{{ p.image_url }}" alt="{{ p.name }}"
+                    <img src="{{ p.image_url | mall_media_url }}" alt="{{ p.name }}"
                         style="width:44px; height:44px; border-radius:8px; object-fit:cover; background:var(--ax-surface-tertiary); border:1px solid var(--ax-border-subtle); flex-shrink:0;">
                     {% else %}
                     <div
@@ -185,7 +185,7 @@
                         현재 방송 선택 #{{ selected_product.num }}번
                     </div>
                     {% if selected_product.image_url %}
-                    <img id="detailMainImg" src="{{ selected_product.image_url }}" alt="{{ selected_product.name }}">
+                    <img id="detailMainImg" src="{{ selected_product.image_url | mall_media_url }}" alt="{{ selected_product.name }}">
                     {% else %}
                     <div id="detailMainImgPlaceholder" style="color:var(--ax-text-muted);">
                         <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -320,7 +320,7 @@
                 <div id="detailImagesStack" class="ax-detail-image-stack{% if not selected_product.detail_images or selected_product.detail_images|length == 0 %} ax-is-hidden{% endif %}" style="margin-bottom:22px;">
                     {% if selected_product.detail_images %}
                     {% for img_url in selected_product.detail_images %}
-                    <img src="{{ img_url }}"
+                    <img src="{{ img_url | mall_media_url }}"
                          alt="{{ selected_product.name }} 상세 이미지 {{ loop.index }}"
                          class="ax-detail-image-item"
                          loading="lazy">

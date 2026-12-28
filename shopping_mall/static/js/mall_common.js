@@ -101,7 +101,16 @@
     function mallSafeImageUrl(url) {
         const raw = String(url == null ? '' : url).replace(/[\x00-\x1f\x7f]/g, '').trim();
         if (!raw) return '';
-        if (raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/\\')) return raw;
+        if (raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/\\')) {
+            if (
+                raw.startsWith('/static/')
+                && !raw.startsWith('/static/uploads/tenants/')
+                && typeof window.__mallUrl === 'function'
+            ) {
+                return window.__mallUrl(raw);
+            }
+            return raw;
+        }
         if (/^https?:\/\//i.test(raw)) return raw;
         return '';
     }

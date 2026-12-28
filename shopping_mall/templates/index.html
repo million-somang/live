@@ -13,10 +13,10 @@
             {% if b.image_url and not b.title and not b.subtitle %}
                 {% if b.link_url %}
                 <a href="{{ b.link_url }}" class="ax-hero-full-link">
-                    <img src="{{ b.image_url }}" alt="{{ b.eyebrow or '이벤트 프로모션 배너' }}" class="ax-hero-full-img">
+                    <img src="{{ b.image_url | mall_media_url }}" alt="{{ b.eyebrow or '이벤트 프로모션 배너' }}" class="ax-hero-full-img">
                 </a>
                 {% else %}
-                <img src="{{ b.image_url }}" alt="{{ b.eyebrow or '이벤트 프로모션 배너' }}" class="ax-hero-full-img">
+                <img src="{{ b.image_url | mall_media_url }}" alt="{{ b.eyebrow or '이벤트 프로모션 배너' }}" class="ax-hero-full-img">
                 {% endif %}
             {% else %}
             <div class="ax-hero-inner {% if b.image_url %}has-image{% endif %}">
@@ -41,10 +41,10 @@
                 <div class="ax-hero-media">
                     {% if b.link_url %}
                     <a href="{{ b.link_url }}" style="display:block; width:100%;">
-                        <img src="{{ b.image_url }}" alt="{{ b.title or '이벤트 배너 이미지' }}">
+                        <img src="{{ b.image_url | mall_media_url }}" alt="{{ b.title or '이벤트 배너 이미지' }}">
                     </a>
                     {% else %}
-                    <img src="{{ b.image_url }}" alt="{{ b.title or '이벤트 배너 이미지' }}">
+                    <img src="{{ b.image_url | mall_media_url }}" alt="{{ b.title or '이벤트 배너 이미지' }}">
                     {% endif %}
                 </div>
                 {% endif %}
@@ -174,7 +174,7 @@
         <div class="ax-product-thumb-wrap">
             <a href="{{ mall_base_url }}/product/{{ p.num }}" class="ax-product-thumb">
                 {% if p.image_url %}
-                <img src="{{ p.image_url }}" alt="{{ p.name }}" loading="lazy">
+                <img src="{{ p.image_url | mall_media_url }}" alt="{{ p.name }}" loading="lazy">
                 {% else %}
                 <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
                 {% endif %}

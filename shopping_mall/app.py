@@ -128,11 +128,25 @@ def _resolve_mall_static_url(raw_path: str) -> str:
     raw = str(raw_path or "").strip()
     if not raw:
         return ""
+    if raw.startswith("/static/uploads/tenants/"):
+        return raw
     if has_request_context():
         mall_base = str(getattr(g, "mall_base_url", "") or "").rstrip("/")
         if mall_base and raw.startswith("/static/") and not raw.startswith(mall_base + "/"):
             return f"{mall_base}{raw}"
     return raw
+
+
+_DETAIL_IMG_SRC_RE = re.compile(r'(<img\b[^>]*?\bsrc=["\'])(/static/uploads/(?!tenants/)[^"\']+)(["\'])', re.IGNORECASE)
+
+
+def _rewrite_detail_html_media_urls(html_text: str) -> str:
+    if not html_text or not has_request_context():
+        return html_text or ""
+    mall_base = str(getattr(g, "mall_base_url", "") or "").rstrip("/")
+    if not mall_base:
+        return html_text
+    return _DETAIL_IMG_SRC_RE.sub(lambda m: f"{m.group(1)}{mall_base}{m.group(2)}{m.group(3)}", html_text)
 
 
 def build_mall_absolute_url(path_or_url: str) -> str:
@@ -365,9 +379,15 @@ def create_live_order_token() -> str:
 app.config["MALL_GET_CURRENT_USER"] = get_current_mall_user
 
 
+@app.template_filter("mall_media_url")
+def _jinja_mall_media_url(val):
+    return _resolve_mall_static_url(val)
+
+
 @app.template_filter("safe_detail_html")
 def _jinja_safe_detail_html(val):
-    return Markup(mall_security.sanitize_detail_html(val))
+    cleaned = mall_security.sanitize_detail_html(val)
+    return Markup(_rewrite_detail_html_media_urls(cleaned))
 
 
 @app.template_filter("plain_text")
@@ -620,14 +640,23 @@ def _copy_or_download_product_image(image_url, image_b64=None):
     if os.path.exists(dest_path) and os.path.getsize(dest_path) > 0:
         return f"/static/uploads/products/{filename}"
 
-    # 1) 동일 서버 내 상위 폴더(c:\live\static\uploads\products)가 존재하는 경우 우선 복사 (클라우드 모드/동일 호스트 겸용)
-    parent_upload_candidate = os.path.abspath(os.path.join(BASE_DIR, "..", "static", "uploads", "products", filename))
-    if os.path.exists(parent_upload_candidate):
-        try:
-            shutil.copy2(parent_upload_candidate, dest_path)
-            return f"/static/uploads/products/{filename}"
-        except OSError as exc:
-            print(f"[ShoppingMall] 상품 이미지 복사 경고({filename}): {exc}")
+    # 1) 동일 서버 내 상위 폴더(OBS uploads)가 존재하는 경우 우선 복사 (테넌트 경로 포함)
+    candidates = []
+    if has_request_context() and getattr(g, "tenant_slug", None):
+        slug = str(g.tenant_slug).strip().lower()
+        candidates.append(os.path.abspath(os.path.join(BASE_DIR, "..", "static", "uploads", "tenants", slug, "products", filename)))
+    candidates.append(os.path.abspath(os.path.join(BASE_DIR, "..", "static", "uploads", "products", filename)))
+    for parent_upload_candidate in candidates:
+        if os.path.abspath(parent_upload_candidate) == os.path.abspath(dest_path):
+            if os.path.exists(dest_path):
+                return f"/static/uploads/products/{filename}"
+            continue
+        if os.path.exists(parent_upload_candidate):
+            try:
+                shutil.copy2(parent_upload_candidate, dest_path)
+                return f"/static/uploads/products/{filename}"
+            except OSError as exc:
+                print(f"[ShoppingMall] 상품 이미지 복사 경고({filename}): {exc}")
 
     if not _is_obs_pull_enabled():
         return f"/static/uploads/products/{filename}"
@@ -805,7 +834,9 @@ def _sanitize_product_dict(product: Optional[dict], strip_keys: tuple[str, ...])
             dict(opt) if isinstance(opt, dict) else opt
             for opt in sanitized["options"]
         ]
-    sanitized["detail_content_html"] = mall_security.sanitize_detail_html(sanitized.get("detail_content") or "")
+    sanitized["detail_content_html"] = _rewrite_detail_html_media_urls(
+        mall_security.sanitize_detail_html(sanitized.get("detail_content") or "")
+    )
     return sanitized
 
 

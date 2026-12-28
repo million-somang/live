@@ -120,7 +120,7 @@
         <div class="ax-admin-prod-row">
             <div class="ax-admin-prod-main">
                 {% if p.image_url %}
-                <img src="{{ p.image_url }}" alt="{{ p.name }}" style="width:54px; height:54px; border-radius:10px; object-fit:cover; border:1px solid var(--ax-border-subtle); flex-shrink:0;">
+                <img src="{{ p.image_url | mall_media_url }}" alt="{{ p.name }}" style="width:54px; height:54px; border-radius:10px; object-fit:cover; border:1px solid var(--ax-border-subtle); flex-shrink:0;">
                 {% else %}
                 <div style="width:54px; height:54px; border-radius:10px; background:var(--ax-surface-tertiary); border:1px solid var(--ax-border-subtle); display:flex; align-items:center; justify-content:center; color:var(--ax-text-muted); flex-shrink:0;">
                     <svg class="ax-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/></svg>
