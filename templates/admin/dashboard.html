@@ -283,7 +283,8 @@
             <a id="adminTopMobileHostBtn" href="/host/mobile" target="_blank" class="top-btn">📲 모바일 호스트</a>
             <a href="/portal" class="top-btn">🏢 비즈니스 관제 포털</a>
             <a href="/" class="top-btn">🌐 홍보 홈페이지</a>
-            <a href="{{ mall_public_url }}" target="_blank" rel="noopener" class="top-btn">🛍️ 독립 쇼핑몰 ↗</a>
+            <a href="/admin/mall-sso?next=/" target="_blank" rel="noopener" class="top-btn">🛍️ 본사 쇼핑몰 ↗</a>
+            <a href="/admin/mall-sso?next=/admin" target="_blank" rel="noopener" class="top-btn studio">⚙️ 본사 쇼핑몰 관리자 ↗</a>
             <a href="/admin/logout" class="top-btn logout">🚪 관리자 로그아웃</a>
         </div>
     </header>
@@ -352,11 +353,11 @@
                         <div>
                             <h2>🛒 본사 쇼핑몰 주문 관리 이관 안내</h2>
                             <p style="font-size:0.84rem; color:var(--text-muted); margin-top:4px;">
-                                플랫폼 통합 관리자(<code>/admin</code>)와 본사 쇼핑몰 관리자(6001포트)의 권한·데이터가 분리되었습니다. 본사 쇼핑몰 주문·결제·배송 관리는 본사 쇼핑몰 관리자 페이지에서 직접 로그인하여 처리하세요.
+                                본사 쇼핑몰 주문·결제·배송 및 분양몰 발주·정산은 본사 쇼핑몰 관리자 페이지에서 처리합니다. 클릭 시 현재 관리자 계정으로 자동 로그인되어 바로 이동합니다.
                             </p>
                         </div>
                         <div style="display:flex; gap:8px; align-items:center;">
-                            <a href="{{ mall_public_url }}/admin" target="_blank" rel="noopener" class="btn-act primary">🛍️ 본사 쇼핑몰 관리자 이동 ↗</a>
+                            <a href="/admin/mall-sso?next=/admin" target="_blank" rel="noopener" class="btn-act primary">🛍️ 본사 쇼핑몰 관리자 이동 ↗</a>
                         </div>
                     </div>
 

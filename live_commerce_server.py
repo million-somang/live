@@ -768,6 +768,14 @@ def _studio_security_gateway():
     if path == "/admin" or path.startswith("/admin/"):
         import admin.routes as admin_routes_mod
         admin_user = admin_routes_mod._get_current_admin_user()
+        if not admin_user and path == "/admin/mall-sso" and request.method == "GET":
+            u_sso = get_current_studio_user()
+            if (
+                u_sso
+                and str(u_sso.get("role") or "").upper() == "ADMIN"
+                and str(u_sso.get("status") or "").upper() == "APPROVED"
+            ):
+                admin_user = u_sso
         if not admin_user:
             if path.startswith("/admin/api/") or request.method != "GET":
                 return jsonify({"status": "error", "code": "ADMIN_AUTH_REQUIRED", "message": "관리자 로그인이 필요합니다."}), 401

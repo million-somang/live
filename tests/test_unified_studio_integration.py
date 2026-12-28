@@ -596,7 +596,9 @@ def test_portal_astryx_bento_contract_admin_and_tenant(isolated_env, monkeypatch
 
     assert 'class="ax-portal-body"' in admin_html
     assert admin_html.count("ax-portal-kpi-card is-") == 4
-    assert len(re.findall(r'class="service-card"', admin_html)) == 6
+    assert len(re.findall(r'class="service-card"', admin_html)) == 8
+    assert 'href="/admin/mall-sso?next=/" target="_blank"' in admin_html
+    assert 'href="/admin/mall-sso?next=/admin" target="_blank"' in admin_html
     assert 'id="portalCardMobileHost"' in admin_html
     assert 'target="_blank"' in re.search(r'<a[^>]*id="portalCardMobileHost"[^>]*>', admin_html).group(0)
     assert _extract_csrf_meta(admin_html)

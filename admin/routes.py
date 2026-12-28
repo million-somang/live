@@ -215,13 +215,74 @@ def admin_logout():
     return resp
 
 
+def _get_current_sso_eligible_admin_user():
+    """platform_admin_sid 또는 승인된 ADMIN의 studio_sid 세션을 검증합니다."""
+    admin_u = _get_current_admin_user()
+    if admin_u:
+        return admin_u
+    s_uid = session.get("studio_user_id")
+    if s_uid:
+        u = database.get_studio_user_by_id(s_uid)
+        if u and str(u.get("role") or "").upper() == "ADMIN" and str(u.get("status") or "").upper() == "APPROVED":
+            return u
+    return None
+
+
+def _sanitize_hq_mall_next(raw_next: str) -> str:
+    s = str(raw_next or "").strip()
+    if not s:
+        return "/admin"
+    if not s.startswith("/") or s.startswith("//") or "\\" in s or "://" in s:
+        return "/admin"
+    return s
+
+
 @admin_bp.route("/mall-sso", methods=["GET"])
 def admin_mall_sso():
-    """Phase 1: 플랫폼 관리자 ↔ 본사 쇼핑몰 관리자 SSO 브릿지 폐지 (직접 로그인 일원화)."""
-    return (
-        "본사 쇼핑몰 관리자 SSO 연결은 폐지되었습니다. 본사 쇼핑몰 관리자 페이지(/admin)에서 직접 로그인해 주세요.",
-        410,
+    """본사 통합 관리자(/admin) · 포털(/portal) · 스튜디오(/live-studio) → 본사 쇼핑몰 관리자(6001) 1회용 서명 SSO 발급."""
+    import urllib.parse
+    admin_user = _get_current_sso_eligible_admin_user()
+    if not admin_user:
+        return redirect("/admin/login")
+
+    safe_next = _sanitize_hq_mall_next(request.args.get("next") or "/admin")
+    sso_secret = str(current_app.secret_key or os.getenv("STUDIO_SECRET_KEY") or "").strip()
+    if not sso_secret:
+        return jsonify({"status": "error", "message": "SSO 서명 키가 설정되지 않았습니다."}), 500
+
+    serializer = URLSafeTimedSerializer(secret_key=sso_secret, salt="hq_mall_admin_sso_v1")
+    token = serializer.dumps({
+        "jti": secrets.token_urlsafe(16),
+        "studio_user_id": int(admin_user["id"]),
+        "username": str(admin_user.get("username") or "admin"),
+        "role": "ADMIN",
+        "next": safe_next,
+    })
+
+    mall_base = ""
+    try:
+        import live_commerce_server as lcs
+        mall_base = str(lcs.resolve_mall_public_url() or "").strip().rstrip("/")
+    except Exception:
+        mall_base = str(os.getenv("MALL_PUBLIC_URL") or "").strip().rstrip("/")
+    if not mall_base:
+        mall_base = "http://127.0.0.1:6001"
+
+    try:
+        database.log_security_audit(
+            "HQ_MALL_SSO_ISSUED",
+            actor_id=str(admin_user.get("username") or ""),
+            ip_address=str(request.remote_addr or ""),
+            detail=f"next={safe_next}",
+        )
+    except Exception:
+        pass
+
+    target_url = (
+        f"{mall_base}/auth/sso?token={urllib.parse.quote(token, safe='')}"
+        f"&next={urllib.parse.quote(safe_next, safe='/?=&')}"
     )
+    return redirect(target_url, code=302)
 
 
 @admin_bp.route("/api/users/status", methods=["POST"])

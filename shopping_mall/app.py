@@ -292,6 +292,9 @@ def _consume_sso_jti(jti: str, ttl_sec: int = 120) -> bool:
 
 
 def _get_studio_secret_key() -> str:
+    cfg_val = str(app.config.get("STUDIO_SSO_SECRET") or "").strip()
+    if len(cfg_val) >= 16:
+        return cfg_val
     env_val = (os.getenv("STUDIO_SECRET_KEY") or "").strip()
     if len(env_val) >= 24:
         return env_val
@@ -1238,10 +1241,52 @@ def mall_auth_register():
 
 @app.route("/auth/sso", methods=["GET"])
 def mall_auth_sso():
-    """Phase 1: 교차 SSO 폐지 — 본사 쇼핑몰 관리자 직접 로그인으로 일원화."""
-    next_url = (request.args.get("next") or "/admin").strip()
-    if not mall_security.is_safe_redirect_url(next_url):
+    """본사 플랫폼 관리자(/admin/mall-sso) 1회용 서명 토큰 검증 후 본사 쇼핑몰 관리자 자동 로그인."""
+    next_url = str(request.args.get("next") or "/admin").strip()
+    if not mall_security.is_safe_redirect_url(next_url) or not next_url.startswith("/") or next_url.startswith("//"):
         next_url = "/admin"
+
+    # 분양몰(/<slug>/mall/auth/sso)에서는 본사 SSO 토큰을 절대 수락하지 않음
+    if getattr(g, "tenant_slug", None):
+        return redirect(url_for("mall_auth_login", next=next_url))
+
+    raw_token = str(request.args.get("token") or "").strip()
+    sso_secret = _get_studio_secret_key()
+    if raw_token and sso_secret:
+        try:
+            serializer = URLSafeTimedSerializer(secret_key=sso_secret, salt="hq_mall_admin_sso_v1")
+            payload = serializer.loads(raw_token, max_age=60)
+        except (BadSignature, SignatureExpired, Exception):
+            payload = None
+
+        if (
+            isinstance(payload, dict)
+            and str(payload.get("role") or "").upper() == "ADMIN"
+            and _consume_sso_jti(str(payload.get("jti") or ""), ttl_sec=120)
+        ):
+            admin_user = mall_database.get_primary_mall_admin_user()
+            if admin_user:
+                mall_security.rotate_session(session)
+                session["mall_user_id"] = admin_user["id"]
+                session["mall_role"] = "ADMIN"
+                session["mall_auth_source"] = "hq_admin_sso"
+                _bind_mall_session_scope()
+                mall_security.get_csrf_token(session)
+
+                target_next = str(payload.get("next") or next_url).strip()
+                if not mall_security.is_safe_redirect_url(target_next) or not target_next.startswith("/") or target_next.startswith("//"):
+                    target_next = "/admin"
+                try:
+                    mall_ops.log_current_admin_action(
+                        action="HQ_ADMIN_SSO_LOGIN",
+                        target_type="auth",
+                        target_id=str(payload.get("username") or "admin"),
+                        detail_dict={"next": target_next},
+                    )
+                except Exception:
+                    pass
+                return redirect(target_next, code=302)
+
     return redirect(url_for("mall_auth_login", next=next_url))
 
 

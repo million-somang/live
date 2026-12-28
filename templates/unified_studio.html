@@ -116,6 +116,10 @@
                             <span>🛡️ 관리자 페이지{% if pending_studio_users_count %} ({{ pending_studio_users_count }}명 대기){% endif %}</span>
                             <span>↗</span>
                         </a>
+                        <a href="/admin/mall-sso?next=/admin" target="_blank" rel="noopener" class="header-more-item" style="color:#4f46e5;">
+                            <span>🛍️ 본사 쇼핑몰 관리자</span>
+                            <span>↗</span>
+                        </a>
                         {% endif %}
                         <a href="/auth/logout" class="header-more-item" style="color:#dc2626;">
                             <span>🚪 로그아웃{% if current_studio_user %} ({{ current_studio_user.username }}){% endif %}</span>

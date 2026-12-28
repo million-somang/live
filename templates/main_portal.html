@@ -1379,6 +1379,26 @@
                     <div class="service-desc">독립 분양 쇼핑몰의 상품 등록, 옵션·재고, 주문/배송, 결제 및 라이브관 설정을 통합 관리합니다.</div>
                     <div class="service-arrow">몰 관리자 열기 ↗</div>
                 </a>
+                {% elif current_studio_user and current_studio_user.role == 'ADMIN' %}
+                <!-- 7. 본사 메인 쇼핑몰 -->
+                <a href="/admin/mall-sso?next=/" target="_blank" rel="noopener" class="service-card">
+                    <div class="service-card-top">
+                        <div class="service-icon ax-icon-indigo" aria-hidden="true">🛍️</div>
+                    </div>
+                    <div class="service-title">본사 메인 쇼핑몰</div>
+                    <div class="service-desc">본사 메인 쇼핑몰 스토어 홈을 관리자 로그인 상태로 바로 엽니다.</div>
+                    <div class="service-arrow">본사 쇼핑몰 열기 ↗</div>
+                </a>
+
+                <!-- 8. 본사 쇼핑몰 관리자 (SSO 자동 로그인) -->
+                <a href="/admin/mall-sso?next=/admin" target="_blank" rel="noopener" class="service-card">
+                    <div class="service-card-top">
+                        <div class="service-icon" aria-hidden="true">⚙️</div>
+                    </div>
+                    <div class="service-title">본사 쇼핑몰 관리자</div>
+                    <div class="service-desc">추가 로그인 없이 본사 쇼핑몰의 상품, 주문, 분양몰 발주·정산을 통합 관리합니다.</div>
+                    <div class="service-arrow">본사 몰 관리자 열기 ↗</div>
+                </a>
                 {% endif %}
             </div>
         </section>
