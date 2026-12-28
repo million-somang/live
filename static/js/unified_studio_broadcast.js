@@ -668,9 +668,207 @@
         return 0;
     }
 
+    const OUTBOUND_SNS_LIST = ['YOUTUBE', 'TIKTOK', 'INSTAGRAM'];
+    const OUTBOUND_LABEL_MAP = { YOUTUBE: '유튜브', TIKTOK: '틱톡', INSTAGRAM: '인스타', LIVE: '공식 안내' };
+    const OUTBOUND_ICON_MAP = { YOUTUBE: '▶️', TIKTOK: '🎵', INSTAGRAM: '📸', LIVE: '📡' };
+    let selectedChatTargets = new Set(OUTBOUND_SNS_LIST);
+    let latestOutboundChannels = {
+        YOUTUBE: { state: 'NOT_CONNECTED', connected: false, label: '미연결' },
+        TIKTOK: { state: 'NOT_CONNECTED', connected: false, label: '미연결' },
+        INSTAGRAM: { state: 'NOT_CONNECTED', connected: false, label: '미연결' },
+    };
+
+    function loadSavedChatTargets() {
+        try {
+            const raw = localStorage.getItem(tKey('live_chat_target_platforms'));
+            if (!raw) return;
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+                const valid = parsed.map((x) => String(x || '').trim().toUpperCase()).filter((x) => OUTBOUND_SNS_LIST.includes(x));
+                if (valid.length > 0) {
+                    selectedChatTargets = new Set(valid);
+                }
+            }
+        } catch (e) {}
+    }
+
+    function saveChatTargets() {
+        try {
+            localStorage.setItem(tKey('live_chat_target_platforms'), JSON.stringify(Array.from(selectedChatTargets)));
+        } catch (e) {}
+    }
+
+    function syncChatTargetChipsUI() {
+        const allSelected = OUTBOUND_SNS_LIST.every((p) => selectedChatTargets.has(p));
+        const btnAll = document.getElementById('btnChatTargetAll');
+        const btnYt = document.getElementById('btnChatTargetYoutube');
+        const btnTt = document.getElementById('btnChatTargetTiktok');
+        const btnIg = document.getElementById('btnChatTargetInstagram');
+        if (btnAll) btnAll.classList.toggle('is-selected', allSelected);
+        if (btnYt) btnYt.classList.toggle('is-selected', selectedChatTargets.has('YOUTUBE'));
+        if (btnTt) btnTt.classList.toggle('is-selected', selectedChatTargets.has('TIKTOK'));
+        if (btnIg) btnIg.classList.toggle('is-selected', selectedChatTargets.has('INSTAGRAM'));
+
+        const platSelect = document.getElementById('liveChatPlatformSelect');
+        if (platSelect && platSelect.value !== 'LIVE') {
+            if (allSelected) {
+                platSelect.value = 'ALL';
+            } else if (selectedChatTargets.size === 1) {
+                platSelect.value = Array.from(selectedChatTargets)[0];
+            } else {
+                platSelect.value = 'ALL';
+            }
+        }
+        updateChatTargetConnectHintVisibility();
+    }
+
+    function updateChatTargetConnectHintVisibility() {
+        const hintBtn = document.getElementById('btnChatTargetConnectHint');
+        if (!hintBtn) return;
+        const missing = Array.from(selectedChatTargets).filter((p) => {
+            const st = latestOutboundChannels && latestOutboundChannels[p];
+            return !st || !st.connected;
+        });
+        if (missing.length > 0) {
+            const names = missing.map((p) => OUTBOUND_LABEL_MAP[p] || p).join('·');
+            hintBtn.style.display = 'inline-flex';
+            hintBtn.innerText = `🔌 ${names} 연결`;
+        } else {
+            hintBtn.style.display = 'none';
+        }
+    }
+
+    function updateChatOutboundChannelDots(outboundChannels) {
+        if (!outboundChannels || typeof outboundChannels !== 'object') return;
+        latestOutboundChannels = outboundChannels;
+        const dotMap = {
+            YOUTUBE: 'dotChatTargetYoutube',
+            TIKTOK: 'dotChatTargetTiktok',
+            INSTAGRAM: 'dotChatTargetInstagram',
+        };
+        OUTBOUND_SNS_LIST.forEach((p) => {
+            const info = outboundChannels[p] || {};
+            const dot = document.getElementById(dotMap[p]);
+            if (!dot) return;
+            const st = String(info.state || 'NOT_CONNECTED').toUpperCase();
+            dot.classList.remove('is-ready', 'is-login', 'is-off');
+            if (st === 'READY') {
+                dot.classList.add('is-ready');
+                dot.title = `${OUTBOUND_LABEL_MAP[p]} 연결됨`;
+            } else if (st === 'LOGIN_REQUIRED') {
+                dot.classList.add('is-login');
+                dot.title = `${OUTBOUND_LABEL_MAP[p]} 로그인 필요`;
+            } else {
+                dot.classList.add('is-off');
+                dot.title = `${OUTBOUND_LABEL_MAP[p]} 브라우저 미연결`;
+            }
+        });
+        updateChatTargetConnectHintVisibility();
+    }
+
+    function toggleChatTargetPlatform(target) {
+        const key = String(target || '').trim().toUpperCase();
+        if (key === 'ALL') {
+            selectedChatTargets = new Set(OUTBOUND_SNS_LIST);
+        } else if (OUTBOUND_SNS_LIST.includes(key)) {
+            if (selectedChatTargets.has(key)) {
+                if (selectedChatTargets.size <= 1) {
+                    toast('최소 1개 이상의 발송 SNS를 선택해 주세요.');
+                    return;
+                }
+                selectedChatTargets.delete(key);
+            } else {
+                selectedChatTargets.add(key);
+            }
+        }
+        saveChatTargets();
+        syncChatTargetChipsUI();
+    }
+
+    function onLiveChatPlatformSelectChange(val) {
+        const upper = String(val || '').trim().toUpperCase();
+        if (upper === 'ALL') {
+            selectedChatTargets = new Set(OUTBOUND_SNS_LIST);
+        } else if (OUTBOUND_SNS_LIST.includes(upper)) {
+            selectedChatTargets = new Set([upper]);
+        }
+        saveChatTargets();
+        syncChatTargetChipsUI();
+    }
+
+    async function connectUnconnectedChatTargets() {
+        const missing = Array.from(selectedChatTargets).filter((p) => {
+            const st = latestOutboundChannels && latestOutboundChannels[p];
+            return !st || !st.connected;
+        });
+        const targets = missing.length > 0 ? missing : Array.from(OUTBOUND_SNS_LIST);
+        const hintBtn = document.getElementById('btnChatTargetConnectHint');
+        if (hintBtn) hintBtn.disabled = true;
+        try {
+            const { ok, data } = await safeFetchJson('/api/chat/outbound/connect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ platforms: targets }),
+            });
+            if (ok && data.status === 'ok') {
+                if (data.outbound_channels) updateChatOutboundChannelDots(data.outbound_channels);
+                toast(`🔌 ${targets.map((p) => OUTBOUND_LABEL_MAP[p] || p).join('·')} 내장 브라우저를 열었습니다. 로그인 후 채팅방이 열리면 즉시 발송됩니다.`);
+            } else {
+                toast(data.message || '내장 브라우저 연결에 실패했습니다.');
+            }
+        } catch (err) {
+            toast('브라우저 연결 오류: ' + err.message);
+        } finally {
+            if (hintBtn) hintBtn.disabled = false;
+        }
+    }
+
+    function renderOutboundStatusBadgesHtml(outboundStatus) {
+        if (!outboundStatus || typeof outboundStatus !== 'object') return '';
+        const entries = Object.entries(outboundStatus).filter(([k, v]) => k && v && typeof v === 'object');
+        if (entries.length === 0) return '';
+        return entries.map(([pKey, info]) => {
+            const plat = String(pKey).toUpperCase();
+            const icon = OUTBOUND_ICON_MAP[plat] || '📡';
+            const name = OUTBOUND_LABEL_MAP[plat] || plat;
+            const st = String(info.status || '').toUpperCase();
+            let cls = 'chat-outbound-pill';
+            let badgeText = info.detail || st;
+            if (st === 'SENT') {
+                cls += ' is-sent';
+                const latStr = (typeof info.latency_ms === 'number' && !isNaN(info.latency_ms)) ? ` ${Math.round(info.latency_ms)}ms` : '';
+                badgeText = `✓ 완료${latStr}`;
+            } else if (st === 'QUEUED') {
+                cls += ' is-queued';
+                badgeText = '⏳ 발송중';
+            } else if (st === 'LOGIN_REQUIRED') {
+                cls += ' is-unconnected';
+                badgeText = '🟡 로그인 필요';
+            } else if (st === 'NOT_CONNECTED') {
+                cls += ' is-unconnected';
+                badgeText = '⚪ 미연결';
+            } else if (st === 'FAILED') {
+                cls += ' is-failed';
+                badgeText = '⚠️ 실패';
+            }
+            const titleAttr = escapeHtml(info.detail || badgeText);
+            return `<span class="${cls}" title="${titleAttr}">${icon} ${escapeHtml(name)} ${escapeHtml(badgeText)}</span>`;
+        }).join('');
+    }
+
+    function scheduleFastOutboundStatusRefresh() {
+        setTimeout(() => { fetchDashboardData(true); }, 350);
+    }
+
     function formatPlatformLabel(chat) {
         const rawName = String(chat.platform_name || chat.platform || '').trim();
         const upper = String(chat.platform || rawName).toUpperCase();
+        const targets = Array.isArray(chat.target_platforms) ? chat.target_platforms.map((x) => String(x || '').toUpperCase()).filter((x) => OUTBOUND_SNS_LIST.includes(x)) : [];
+        if (upper === 'ALL' || targets.length > 1) {
+            if (targets.length === 3) return '🌐 전체(3사)';
+            if (targets.length > 1) return `🌐 ${targets.map((p) => OUTBOUND_LABEL_MAP[p] || p).join('·')}`;
+            return '🌐 전체(3사)';
+        }
         if (upper.includes('YOU')) return '유튜브';
         if (upper.includes('INSTA')) return '인스타';
         if (upper.includes('TIK')) return '틱톡';
@@ -684,7 +882,8 @@
         const catLower = (chat.category || 'CHAT').toLowerCase();
         let badgeClass = 'badge-other';
         const pUpper = (chat.platform || '').toUpperCase();
-        if (pUpper.includes('YOU')) badgeClass = 'badge-youtube';
+        if (pUpper === 'ALL') badgeClass = 'badge-all';
+        else if (pUpper.includes('YOU')) badgeClass = 'badge-youtube';
         else if (pUpper.includes('INSTA')) badgeClass = 'badge-instagram';
         else if (pUpper.includes('TIK')) badgeClass = 'badge-tiktok';
         else if (pUpper.includes('FACE')) badgeClass = 'badge-facebook';
@@ -806,11 +1005,17 @@
 
         const safeUserAttr = escapeHtml(chat.user || '시청자');
         const safeMsgAttr = escapeHtml(String(chat.message || '').replace(/\r?\n/g, ' '));
+        const originPlatUp = String(chat.platform || '').toUpperCase();
+        const originTargetText = OUTBOUND_SNS_LIST.includes(originPlatUp)
+            ? ` · ${OUTBOUND_ICON_MAP[originPlatUp]} ${OUTBOUND_LABEL_MAP[originPlatUp]}로 발송`
+            : '';
+        const outboundBadgesInner = renderOutboundStatusBadgesHtml(chat.outbound_status);
+        const outboundBadgesBlock = `<div class="chat-outbound-badges" id="outboundBadges_${safeChatAttrId}"${outboundBadgesInner ? '' : ' style="display:none;"'}>${outboundBadgesInner}</div>`;
         const inlineReplyBlock = `
             <div id="replyBox_${safeChatAttrId}" class="inline-reply-box" style="display: none;">
                 <div style="display:flex; justify-content:space-between; align-items:center;">
                     <span style="font-size:0.75rem; color:#2563eb; font-weight:800;">
-                        💬 @${escapeHtml(chat.user)}님에게 바로 답변 (방송 화면 자막 연동)
+                        💬 @${escapeHtml(chat.user)}님에게 바로 답변${originTargetText}
                     </span>
                     <span style="font-size:0.72rem; color:#64748b; cursor:pointer;" data-chat-id="${safeChatAttrId}" onclick="toggleInlineReply(this.dataset.chatId, event)">✕ 닫기</span>
                 </div>
@@ -852,6 +1057,7 @@
                 </div>
             </div>
             <div class="chat-row-message">${renderChatHtml(chat.message)}</div>
+            ${outboundBadgesBlock}
             ${replyBlock}
             ${suggestionBlock}
             ${orderActionBlock}
@@ -894,6 +1100,24 @@
                 if (c.order_status && c.order_status !== prev.order_status) {
                     prev.order_status = c.order_status;
                     changedExisting = true;
+                }
+                if (Array.isArray(c.target_platforms) && c.target_platforms.length > 0) {
+                    prev.target_platforms = c.target_platforms;
+                }
+                if (c.outbound_status && typeof c.outbound_status === 'object') {
+                    const prevJson = JSON.stringify(prev.outbound_status || {});
+                    const nextJson = JSON.stringify(c.outbound_status);
+                    if (prevJson !== nextJson) {
+                        prev.outbound_status = c.outbound_status;
+                        const badgeContainer = document.getElementById(`outboundBadges_${cid}`);
+                        if (badgeContainer) {
+                            const html = renderOutboundStatusBadgesHtml(c.outbound_status);
+                            badgeContainer.innerHTML = html;
+                            badgeContainer.style.display = html ? 'flex' : 'none';
+                        } else {
+                            changedExisting = true;
+                        }
+                    }
                 }
             } else {
                 existingMap.set(cid, c);
@@ -1154,6 +1378,7 @@
             if (data.youtube_chat_popout_url) latestYoutubePopoutUrl = data.youtube_chat_popout_url;
             if (data.tiktok_chat_popout_url) latestTiktokPopoutUrl = data.tiktok_chat_popout_url;
             if (data.instagram_chat_popout_url) latestInstagramPopoutUrl = data.instagram_chat_popout_url;
+            if (data.outbound_channels) updateChatOutboundChannelDots(data.outbound_channels);
             if (Array.isArray(data.quick_chat_phrases)) {
                 syncQuickChatPhrases(data.quick_chat_phrases);
             }
@@ -1457,7 +1682,12 @@
         }
 
         const mode = roleSelect ? roleSelect.value : 'ADMIN';
-        const platform = platSelect ? platSelect.value : 'YOUTUBE';
+        const selectVal = platSelect ? platSelect.value : 'ALL';
+        const isInternalOnly = (selectVal === 'LIVE');
+        const targetPlatforms = isInternalOnly ? [] : Array.from(selectedChatTargets);
+        const platform = isInternalOnly
+            ? 'LIVE'
+            : (targetPlatforms.length === 1 ? targetPlatforms[0] : 'ALL');
         const sender = senderInput ? senderInput.value.trim() : '';
         const broadcastObs = obsCheck ? obsCheck.checked : false;
         const sendHostCue = hostCueCheck ? hostCueCheck.checked : false;
@@ -1476,6 +1706,7 @@
                 body: JSON.stringify({
                     mode: mode,
                     platform: platform,
+                    target_platforms: targetPlatforms,
                     sender: sender,
                     message: message,
                     broadcast_obs: broadcastObs,
@@ -1488,6 +1719,23 @@
                 return;
             }
             msgInput.focus();
+
+            if (data.outbound_channels) {
+                updateChatOutboundChannelDots(data.outbound_channels);
+            }
+            const unconn = Array.isArray(data.unconnected_platforms) ? data.unconnected_platforms : [];
+            const queuedCount = (Array.isArray(data.target_platforms) ? data.target_platforms.length : 0) - unconn.length;
+            if (unconn.length > 0 && mode !== 'VIEWER') {
+                const unconnNames = unconn.map((p) => OUTBOUND_LABEL_MAP[p] || p).join('·');
+                if (queuedCount > 0) {
+                    toast(`✅ ${queuedCount}개 SNS 발송 중 · ${unconnNames}는 미연결로 건너뛰었습니다. (상단 연결 버튼 클릭)`);
+                } else {
+                    toast(`ℹ️ 내부 채팅 기록 완료 · ${unconnNames} 내장 브라우저가 미연결 상태입니다.`);
+                }
+            }
+            if (queuedCount > 0) {
+                scheduleFastOutboundStatusRefresh();
+            }
 
             if (currentFilter !== 'ALL' && data.chat && data.chat.category !== currentFilter) {
                 setChatFilter('ALL');
@@ -1827,11 +2075,16 @@
         }
 
         try {
+            const origChat = allChatsCache.find((c) => getCanonicalChatId(c) === String(chatId));
+            const originPlatform = origChat && OUTBOUND_SNS_LIST.includes(String(origChat.platform || '').toUpperCase())
+                ? String(origChat.platform).toUpperCase()
+                : undefined;
             const { ok, data } = await safeFetchJson('/api/chat/reply', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     chat_id: chatId,
+                    platform: originPlatform,
                     user: userName,
                     message: message,
                     reply_text: replyText,
@@ -1851,8 +2104,16 @@
                     if (getCanonicalChatId(c) === String(chatId)) {
                         c.reply = replyText;
                         c.reply_by = 'ADMIN';
+                        if (data.outbound_status) c.outbound_status = data.outbound_status;
                         break;
                     }
+                }
+                if (data.outbound_channels) updateChatOutboundChannelDots(data.outbound_channels);
+                const badgeContainer = document.getElementById(`outboundBadges_${chatId}`);
+                if (badgeContainer && data.outbound_status) {
+                    const bHtml = renderOutboundStatusBadgesHtml(data.outbound_status);
+                    badgeContainer.innerHTML = bHtml;
+                    badgeContainer.style.display = bHtml ? 'flex' : 'none';
                 }
                 if (data.obs_reply) {
                     const obsBox = document.getElementById('obsBannerBox');
@@ -1861,7 +2122,13 @@
                 }
                 const box = document.getElementById(`replyBox_${chatId}`);
                 if (box) box.style.display = 'none';
-                toast('💬 관리자 답변이 전송되었습니다.');
+                const unconn = Array.isArray(data.unconnected_platforms) ? data.unconnected_platforms : [];
+                if (unconn.length > 0) {
+                    toast(`💬 내부 답변 기록됨 · ${unconn.map((p) => OUTBOUND_LABEL_MAP[p] || p).join('·')} 미연결`);
+                } else {
+                    toast('💬 관리자 답변이 전송되었습니다.');
+                    scheduleFastOutboundStatusRefresh();
+                }
                 fetchDashboardData();
             } else {
                 input.value = replyText;
@@ -2521,6 +2788,9 @@
         verifyChatIntegrityNow,
         toggleChatViewPopover,
         toggleComposerOptions,
+        toggleChatTargetPlatform,
+        onLiveChatPlatformSelectChange,
+        connectUnconnectedChatTargets,
         onLiveChatRoleChange,
         handleLiveChatInputKey,
         setQuickLiveChat,
@@ -2856,12 +3126,17 @@
     }
 
     async function approveSuggestedReply(chatId, replyText, user, msg, ruleId) {
+        const origChat = allChatsCache.find((c) => getCanonicalChatId(c) === String(chatId));
+        const originPlatform = origChat && OUTBOUND_SNS_LIST.includes(String(origChat.platform || '').toUpperCase())
+            ? String(origChat.platform).toUpperCase()
+            : undefined;
         const { ok, data } = await safeFetchJson('/api/auto-reply/suggestion/action', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 action: 'approve',
                 chat_id: chatId,
+                platform: originPlatform,
                 reply_text: replyText,
                 user,
                 message: msg,
@@ -2870,8 +3145,15 @@
         });
         if (ok && data.status === 'ok') {
             if (Array.isArray(data.recent_chats)) mergeChatsIntoCache(data.recent_chats);
+            if (data.outbound_channels) updateChatOutboundChannelDots(data.outbound_channels);
             renderChatStream(true);
-            if (typeof toast === 'function') toast('⚡ 추천 답변이 전송되었습니다.');
+            const unconn = Array.isArray(data.unconnected_platforms) ? data.unconnected_platforms : [];
+            if (unconn.length > 0) {
+                if (typeof toast === 'function') toast(`⚡ 추천 답변 기록됨 · ${unconn.map((p) => OUTBOUND_LABEL_MAP[p] || p).join('·')} 미연결`);
+            } else {
+                if (typeof toast === 'function') toast('⚡ 추천 답변이 전송되었습니다.');
+                scheduleFastOutboundStatusRefresh();
+            }
         }
     }
 
@@ -2921,6 +3203,8 @@
 
     document.addEventListener('DOMContentLoaded', () => {
         syncSoundToggleBtnUI();
+        loadSavedChatTargets();
+        syncChatTargetChipsUI();
         try {
             const savedTab = localStorage.getItem(tKey('bc_main_active_tab'));
             if (savedTab) switchBroadcastMainTab(savedTab);

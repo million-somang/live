@@ -1126,7 +1126,140 @@ body {
 .badge-instagram { background: #e11d48; }
 .badge-tiktok { background: #0284c7; }
 .badge-facebook { background: #2563eb; }
+.badge-all { background: #4f46e5; }
 .badge-other { background: #4f46e5; }
+
+/* 발송 SNS 멀티 토글 칩 바 (1줄 컴팩트) */
+.composer-target-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 2px 0 3px;
+    scrollbar-width: none;
+}
+.composer-target-row::-webkit-scrollbar {
+    display: none;
+}
+.composer-target-label {
+    font-size: 0.7rem;
+    font-weight: 800;
+    color: #475569;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.sns-target-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #475569;
+    font-size: 0.72rem;
+    font-weight: 700;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: all 0.12s ease;
+}
+.sns-target-chip:hover {
+    background: #f1f5f9;
+    border-color: #94a3b8;
+}
+.sns-target-chip.is-selected.is-all {
+    background: #4f46e5;
+    border-color: #4f46e5;
+    color: #ffffff;
+}
+.sns-target-chip.is-selected.is-yt {
+    background: #fef2f2;
+    border-color: #dc2626;
+    color: #b91c1c;
+}
+.sns-target-chip.is-selected.is-tt {
+    background: #f1f5f9;
+    border-color: #0f172a;
+    color: #0f172a;
+}
+.sns-target-chip.is-selected.is-ig {
+    background: #fdf2f8;
+    border-color: #db2777;
+    color: #be185d;
+}
+.sns-conn-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    display: inline-block;
+    flex-shrink: 0;
+}
+.sns-conn-dot.is-ready { background: #10b981; }
+.sns-conn-dot.is-login { background: #f59e0b; }
+.sns-conn-dot.is-off { background: #cbd5e1; }
+.sns-target-connect-btn {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid #f59e0b;
+    background: #fffbeb;
+    color: #b45309;
+    font-size: 0.69rem;
+    font-weight: 800;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.sns-target-connect-btn:hover {
+    background: #fef3c7;
+}
+
+/* 채팅 카드 플랫폼별 Outbound 전송 상태 필 */
+.chat-outbound-badges {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    margin-top: 5px;
+}
+.chat-outbound-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 0.66rem;
+    font-weight: 800;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #475569;
+    white-space: nowrap;
+}
+.chat-outbound-pill.is-sent {
+    background: #ecfdf5;
+    border-color: #6ee7b7;
+    color: #047857;
+}
+.chat-outbound-pill.is-queued {
+    background: #eef2ff;
+    border-color: #a5b4fc;
+    color: #3730a3;
+}
+.chat-outbound-pill.is-unconnected {
+    background: #fffbeb;
+    border-color: #fcd34d;
+    color: #b45309;
+}
+.chat-outbound-pill.is-failed {
+    background: #fef2f2;
+    border-color: #fca5a5;
+    color: #b91c1c;
+}
 
 .chat-username {
     font-size: var(--chat-title-size);

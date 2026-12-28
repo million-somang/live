@@ -109,6 +109,7 @@ def get_tenant_runtime_state(tenant_slug: Optional[str] = None) -> Dict[str, Any
                 "broadcast_reset_seq": int(time.time()),
                 "pending_orders": [],
                 "recent_chat_fingerprints": {},
+                "recent_outbound_fingerprints": {},
                 "cached_cam_token": {"tok": "", "ts": 0.0, "epoch": 1},
                 "cached_ov_token": {"tok": "", "ts": 0.0, "epoch": 1},
                 "remote_bridged_local_host_info": _new_remote_bridged_local_host_info(),

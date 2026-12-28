@@ -215,6 +215,8 @@ def init_db(reset=False, db_path: Optional[str] = None):
                 ("chats", "matched_rule_id", "INTEGER DEFAULT NULL"),
                 ("chats", "matched_rule_name", "TEXT DEFAULT ''"),
                 ("chats", "reply_status", "TEXT DEFAULT ''"),
+                ("chats", "target_platforms_json", "TEXT DEFAULT '[]'"),
+                ("chats", "outbound_status_json", "TEXT DEFAULT '{}'"),
             ]
             for tbl, col, col_def in migrations:
                 try:
@@ -236,7 +238,9 @@ def init_db(reset=False, db_path: Optional[str] = None):
                     suggested_reply TEXT DEFAULT '',
                     matched_rule_id INTEGER DEFAULT NULL,
                     matched_rule_name TEXT DEFAULT '',
-                    reply_status TEXT DEFAULT ''
+                    reply_status TEXT DEFAULT '',
+                    target_platforms_json TEXT DEFAULT '[]',
+                    outbound_status_json TEXT DEFAULT '{}'
                 )
             """)
 
@@ -1444,6 +1448,46 @@ def get_analytics_summary():
 # 💬 실시간 채팅 및 CS 문의 관리 API
 # ==========================================
 
+def _parse_target_platforms_json(raw_val) -> list:
+    if isinstance(raw_val, list):
+        return [str(x).strip().upper() for x in raw_val if str(x).strip()]
+    if isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val)
+            if isinstance(parsed, list):
+                return [str(x).strip().upper() for x in parsed if str(x).strip()]
+        except Exception:
+            pass
+    return []
+
+
+def _parse_outbound_status_json(raw_val) -> dict:
+    if isinstance(raw_val, dict):
+        return dict(raw_val)
+    if isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+    return {}
+
+
+def _parse_db_chat_id_value(chat_id) -> Optional[int]:
+    if chat_id is None:
+        return None
+    raw_id_str = str(chat_id).strip()
+    if not raw_id_str:
+        return None
+    try:
+        if raw_id_str.startswith("db_"):
+            return int(raw_id_str[3:])
+        return int(raw_id_str.split("_")[0])
+    except Exception:
+        return None
+
+
 def save_chat(
     platform,
     sender,
@@ -1457,6 +1501,8 @@ def save_chat(
     matched_rule_id=None,
     matched_rule_name="",
     reply_status="",
+    target_platforms=None,
+    outbound_status=None,
 ):
     """
     수신된 3사 라이브 채팅 원본 및 문맥 자동 답변 결과를 chats 테이블에 저장합니다.
@@ -1472,6 +1518,8 @@ def save_chat(
     eff_rule_name = str(matched_rule_name or "")
     eff_reply_status = str(reply_status or "")
     eff_rule_id = int(matched_rule_id) if matched_rule_id is not None and str(matched_rule_id).strip() != "" else None
+    eff_target_list = _parse_target_platforms_json(target_platforms) if target_platforms is not None else []
+    eff_outbound_map = _parse_outbound_status_json(outbound_status) if outbound_status is not None else {}
     now_dt = datetime.now()
     now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -1487,7 +1535,9 @@ def save_chat(
                            COALESCE(suggested_reply, '') as suggested_reply,
                            matched_rule_id,
                            COALESCE(matched_rule_name, '') as matched_rule_name,
-                           COALESCE(reply_status, '') as reply_status
+                           COALESCE(reply_status, '') as reply_status,
+                           COALESCE(target_platforms_json, '[]') as target_platforms_json,
+                           COALESCE(outbound_status_json, '{}') as outbound_status_json
                     FROM chats
                     WHERE platform = ? AND sender = ? AND message = ?
                     ORDER BY id DESC
@@ -1508,6 +1558,12 @@ def save_chat(
                             next_rule_id = eff_rule_id if eff_rule_id is not None else prev_row["matched_rule_id"]
                             next_rule_name = eff_rule_name if eff_rule_name else str(prev_row["matched_rule_name"] or "")
                             next_status = prev_status if prev_status in ("ADMIN_SENT", "DISMISSED") else (eff_reply_status or prev_status)
+                            prev_targets = _parse_target_platforms_json(prev_row["target_platforms_json"])
+                            prev_outbound = _parse_outbound_status_json(prev_row["outbound_status_json"])
+                            next_targets = eff_target_list if eff_target_list else prev_targets
+                            next_outbound = dict(prev_outbound)
+                            if eff_outbound_map:
+                                next_outbound.update(eff_outbound_map)
                             should_update = (
                                 next_category != str(prev_row["category"] or "CHAT")
                                 or next_reply != prev_reply
@@ -1515,17 +1571,23 @@ def save_chat(
                                 or next_rule_id != prev_row["matched_rule_id"]
                                 or next_rule_name != str(prev_row["matched_rule_name"] or "")
                                 or next_status != prev_status
+                                or next_targets != prev_targets
+                                or next_outbound != prev_outbound
                             )
                             if should_update:
                                 cursor.execute(
                                     """UPDATE chats
                                        SET category = ?, ai_reply = ?, reply_by = ?,
                                            suggested_reply = ?, matched_rule_id = ?,
-                                           matched_rule_name = ?, reply_status = ?
+                                           matched_rule_name = ?, reply_status = ?,
+                                           target_platforms_json = ?, outbound_status_json = ?
                                        WHERE id = ?""",
                                     (next_category, next_reply, next_reply_by,
                                      next_suggested, next_rule_id, next_rule_name,
-                                     next_status, existing_id)
+                                     next_status,
+                                     json.dumps(next_targets, ensure_ascii=False),
+                                     json.dumps(next_outbound, ensure_ascii=False),
+                                     existing_id)
                                 )
                                 conn.commit()
                             return (existing_id, True) if return_duplicate_flag else existing_id
@@ -1536,13 +1598,16 @@ def save_chat(
                 INSERT INTO chats (
                     chat_time, platform, sender, message, category,
                     ai_reply, reply_by, suggested_reply,
-                    matched_rule_id, matched_rule_name, reply_status
+                    matched_rule_id, matched_rule_name, reply_status,
+                    target_platforms_json, outbound_status_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 now_str, plat_up, norm_sender, norm_msg, category,
                 eff_reply, eff_reply_by, eff_suggested,
-                eff_rule_id, eff_rule_name, eff_reply_status
+                eff_rule_id, eff_rule_name, eff_reply_status,
+                json.dumps(eff_target_list, ensure_ascii=False),
+                json.dumps(eff_outbound_map, ensure_ascii=False),
             ))
             conn.commit()
             new_id = int(cursor.lastrowid or 0)
@@ -1564,13 +1629,20 @@ def get_recent_chats(limit=500):
                        COALESCE(suggested_reply, '') as suggested_reply,
                        matched_rule_id,
                        COALESCE(matched_rule_name, '') as matched_rule_name,
-                       COALESCE(reply_status, '') as reply_status
+                       COALESCE(reply_status, '') as reply_status,
+                       COALESCE(target_platforms_json, '[]') as target_platforms_json,
+                       COALESCE(outbound_status_json, '{}') as outbound_status_json
                 FROM chats
                 ORDER BY id DESC
                 LIMIT ?
             """, (limit,))
-            rows = cursor.fetchall()
-            return [dict(r) for r in rows]
+            rows = []
+            for r in cursor.fetchall():
+                item = dict(r)
+                item["target_platforms"] = _parse_target_platforms_json(item.get("target_platforms_json"))
+                item["outbound_status"] = _parse_outbound_status_json(item.get("outbound_status_json"))
+                rows.append(item)
+            return rows
         finally:
             conn.close()
 
@@ -1639,12 +1711,19 @@ def get_chat_tracker_hydration_data(limit=500):
                        COALESCE(suggested_reply, '') as suggested_reply,
                        matched_rule_id,
                        COALESCE(matched_rule_name, '') as matched_rule_name,
-                       COALESCE(reply_status, '') as reply_status
+                       COALESCE(reply_status, '') as reply_status,
+                       COALESCE(target_platforms_json, '[]') as target_platforms_json,
+                       COALESCE(outbound_status_json, '{}') as outbound_status_json
                 FROM chats
                 ORDER BY id DESC
                 LIMIT ?
             """, (limit,))
-            chat_rows = [dict(r) for r in cursor.fetchall()]
+            chat_rows = []
+            for r in cursor.fetchall():
+                item = dict(r)
+                item["target_platforms"] = _parse_target_platforms_json(item.get("target_platforms_json"))
+                item["outbound_status"] = _parse_outbound_status_json(item.get("outbound_status_json"))
+                chat_rows.append(item)
 
             return {
                 "stats": stats,
@@ -2229,7 +2308,9 @@ def _ensure_chat_auto_reply_schema(conn: sqlite3.Connection) -> None:
                 suggested_reply TEXT DEFAULT '',
                 matched_rule_id INTEGER DEFAULT NULL,
                 matched_rule_name TEXT DEFAULT '',
-                reply_status TEXT DEFAULT ''
+                reply_status TEXT DEFAULT '',
+                target_platforms_json TEXT DEFAULT '[]',
+                outbound_status_json TEXT DEFAULT '{}'
             )
         """)
         for col, col_def in (
@@ -2238,6 +2319,8 @@ def _ensure_chat_auto_reply_schema(conn: sqlite3.Connection) -> None:
             ("matched_rule_id", "INTEGER DEFAULT NULL"),
             ("matched_rule_name", "TEXT DEFAULT ''"),
             ("reply_status", "TEXT DEFAULT ''"),
+            ("target_platforms_json", "TEXT DEFAULT '[]'"),
+            ("outbound_status_json", "TEXT DEFAULT '{}'"),
         ):
             try:
                 cur.execute(f"ALTER TABLE chats ADD COLUMN {col} {col_def}")
@@ -4481,6 +4564,57 @@ def create_studio_user_by_admin(username: str, email: str, password: str, displa
 # ==========================================
 # ⚡ 문맥 기반 자동 답변 규칙 CRUD (테넌트 obs.db 격리)
 # ==========================================
+def update_chat_outbound_status(
+    chat_id,
+    platform_key: Optional[str] = None,
+    status_obj: Optional[dict] = None,
+    target_platforms: Optional[list] = None,
+    full_outbound_status: Optional[dict] = None,
+) -> bool:
+    """채팅 행의 발송 대상 SNS 및 플랫폼별 Outbound 전송 상태를 원자적으로 병합 갱신합니다."""
+    c_id = _parse_db_chat_id_value(chat_id)
+    if c_id is None:
+        return False
+    with db_lock:
+        conn = get_connection()
+        try:
+            _ensure_chat_auto_reply_schema(conn)
+            cur = conn.cursor()
+            cur.execute(
+                """SELECT COALESCE(target_platforms_json, '[]') as target_platforms_json,
+                          COALESCE(outbound_status_json, '{}') as outbound_status_json
+                   FROM chats WHERE id = ?""",
+                (c_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return False
+            cur_targets = _parse_target_platforms_json(row["target_platforms_json"])
+            cur_outbound = _parse_outbound_status_json(row["outbound_status_json"])
+            next_targets = _parse_target_platforms_json(target_platforms) if target_platforms is not None else cur_targets
+            next_outbound = dict(cur_outbound)
+            if isinstance(full_outbound_status, dict):
+                for k, v in full_outbound_status.items():
+                    if k and isinstance(v, dict):
+                        next_outbound[str(k).strip().upper()] = dict(v)
+            if platform_key and isinstance(status_obj, dict):
+                next_outbound[str(platform_key).strip().upper()] = dict(status_obj)
+            cur.execute(
+                """UPDATE chats
+                   SET target_platforms_json = ?, outbound_status_json = ?
+                   WHERE id = ?""",
+                (
+                    json.dumps(next_targets, ensure_ascii=False),
+                    json.dumps(next_outbound, ensure_ascii=False),
+                    c_id,
+                ),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
 def dismiss_chat_suggestion(chat_id) -> bool:
     """추천 초안을 무시 처리합니다."""
     if chat_id is None:

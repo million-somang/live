@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <link rel="stylesheet" href="/static/css/light_theme.css">
-    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261222c">
+    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261228a">
     <script src="/static/js/studio_common.js"></script>
     <script src="/static/js/local_agent_bridge.js?v=20261223b"></script>
 </head>
@@ -301,11 +301,12 @@
                                                 <option value="HOST">🎤 쇼호스트 채팅</option>
                                                 <option value="VIEWER">💬 일반·주문연동 채팅</option>
                                             </select>
-                                            <select id="liveChatPlatformSelect" class="composer-select" title="표시 플랫폼 선택">
-                                                <option value="YOUTUBE" selected>▶️ 유튜브</option>
-                                                <option value="INSTAGRAM">📸 인스타</option>
+                                            <select id="liveChatPlatformSelect" class="composer-select" title="표시 플랫폼 선택" onchange="onLiveChatPlatformSelectChange(this.value)">
+                                                <option value="ALL" selected>🌐 전체 (유튜브·틱톡·인스타)</option>
+                                                <option value="YOUTUBE">▶️ 유튜브</option>
                                                 <option value="TIKTOK">🎵 틱톡</option>
-                                                <option value="LIVE">📡 공식 안내</option>
+                                                <option value="INSTAGRAM">📸 인스타</option>
+                                                <option value="LIVE">📡 공식 안내 (내부 전용)</option>
                                             </select>
                                             <input type="text" id="liveChatSenderInput" class="composer-sender-input" value="방송관리자" placeholder="작성자 닉네임" title="채팅창에 표시될 작성자 이름">
                                         </div>
@@ -326,6 +327,25 @@
                                         <button type="button" class="btn-header" onclick="openTiktokLiveChatPopout()" style="font-size:0.71rem;">🎵 틱톡 채팅창 ↗</button>
                                         <button type="button" class="btn-header" onclick="openInstagramLiveChatPopout()" style="font-size:0.71rem;">📸 인스타 채팅창 ↗</button>
                                     </div>
+                                </div>
+
+                                <div class="composer-target-row" id="liveChatTargetBar" role="group" aria-label="채팅 발송 SNS 선택">
+                                    <span class="composer-target-label">발송 SNS:</span>
+                                    <button type="button" id="btnChatTargetAll" class="sns-target-chip is-all is-selected" data-target="ALL" onclick="toggleChatTargetPlatform('ALL')" title="유튜브·틱톡·인스타그램 전체 동시 발송">
+                                        🌐 전체
+                                    </button>
+                                    <button type="button" id="btnChatTargetYoutube" class="sns-target-chip is-yt is-selected" data-target="YOUTUBE" onclick="toggleChatTargetPlatform('YOUTUBE')" title="유튜브 라이브 채팅 발송 토글">
+                                        <span class="sns-conn-dot is-off" id="dotChatTargetYoutube"></span>▶️ 유튜브
+                                    </button>
+                                    <button type="button" id="btnChatTargetTiktok" class="sns-target-chip is-tt is-selected" data-target="TIKTOK" onclick="toggleChatTargetPlatform('TIKTOK')" title="틱톡 라이브 채팅 발송 토글">
+                                        <span class="sns-conn-dot is-off" id="dotChatTargetTiktok"></span>🎵 틱톡
+                                    </button>
+                                    <button type="button" id="btnChatTargetInstagram" class="sns-target-chip is-ig is-selected" data-target="INSTAGRAM" onclick="toggleChatTargetPlatform('INSTAGRAM')" title="인스타그램 라이브 채팅 발송 토글">
+                                        <span class="sns-conn-dot is-off" id="dotChatTargetInstagram"></span>📸 인스타
+                                    </button>
+                                    <button type="button" id="btnChatTargetConnectHint" class="sns-target-connect-btn" style="display:none;" onclick="connectUnconnectedChatTargets()" title="미연결 SNS 내장 브라우저를 열어 로그인 및 채팅방 연결">
+                                        🔌 미연결 SNS 열기
+                                    </button>
                                 </div>
 
                                 <div class="composer-main-row">
@@ -2769,7 +2789,7 @@
 
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
-    <script src="/static/js/unified_studio_broadcast.js"></script>
+    <script src="/static/js/unified_studio_broadcast.js?v=20261228a"></script>
     <script src="/static/js/unified_studio_obs.js?v=20261223b"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>

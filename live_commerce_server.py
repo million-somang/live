@@ -1569,6 +1569,8 @@ class PlatformTracker:
                 p_stats = hydrated.get("platform_stats", {})
                 for p_name, p_info in p_stats.items():
                     p = p_name.upper()
+                    if p == "ALL":
+                        continue
                     if p not in self.platforms:
                         self.platforms[p] = {
                             "display_name": f"{p.capitalize()} Live",
@@ -1606,8 +1608,8 @@ class PlatformTracker:
                         "time": short_time,
                         "chat_time": c_time,
                         "platform": p,
-                        "platform_name": entry["display_name"],
-                        "color": entry["color"],
+                        "platform_name": "전체 SNS (3사)" if p == "ALL" else entry["display_name"],
+                        "color": "#4f46e5" if p == "ALL" else entry["color"],
                         "user": row.get("sender", "시청자"),
                         "sender": row.get("sender", "시청자"),
                         "message": row.get("message", ""),
@@ -1619,6 +1621,8 @@ class PlatformTracker:
                         "matched_rule_id": row.get("matched_rule_id"),
                         "matched_rule_name": row.get("matched_rule_name", "") or "",
                         "reply_status": row.get("reply_status", "") or "",
+                        "target_platforms": list(row.get("target_platforms") or []),
+                        "outbound_status": dict(row.get("outbound_status") or {}),
                         "order_id": None,
                         "order_status": None
                     })
@@ -1661,6 +1665,8 @@ class PlatformTracker:
         matched_rule_id=None,
         matched_rule_name="",
         reply_status="",
+        target_platforms=None,
+        outbound_status=None,
     ):
         with self.lock:
             p = str(platform_raw).strip().upper()
@@ -1670,6 +1676,8 @@ class PlatformTracker:
             eff_suggested = str(suggested_reply or "")
             eff_rule_name = str(matched_rule_name or "")
             eff_reply_status = str(reply_status or "")
+            eff_targets = list(target_platforms) if isinstance(target_platforms, list) else []
+            eff_outbound = dict(outbound_status) if isinstance(outbound_status, dict) else {}
 
             # 이미 동일한 DB chat_id로 등록된 채팅이 최근 목록에 존재하면 중복 추가 및 통계 중복 가산을 방지하고 기존 레코드를 갱신하여 반환
             if chat_id is not None:
@@ -1688,6 +1696,12 @@ class PlatformTracker:
                             existing_chat["matched_rule_name"] = eff_rule_name
                         if eff_reply_status and existing_chat.get("reply_status") not in ("ADMIN_SENT", "DISMISSED"):
                             existing_chat["reply_status"] = eff_reply_status
+                        if eff_targets:
+                            existing_chat["target_platforms"] = eff_targets
+                        if eff_outbound:
+                            cur_out = dict(existing_chat.get("outbound_status") or {})
+                            cur_out.update(eff_outbound)
+                            existing_chat["outbound_status"] = cur_out
                         if category and existing_chat.get("category") == "CHAT" and category != "CHAT":
                             existing_chat["category"] = category
                         if order_id is not None:
@@ -1719,25 +1733,31 @@ class PlatformTracker:
             else:
                 self.stats["chat"] += 1
 
-            # 기타 새 플랫폼 유입 시 동적 등록 (치지직, 아프리카TV, 페이스북 등)
-            if p not in self.platforms:
-                self.platforms[p] = {
-                    "display_name": f"{p.capitalize()} Live",
-                    "color": "#6366f1",
-                    "last_seen": None,
-                    "chat_count": 0,
-                    "order_count": 0,
-                    "last_user": "-",
-                    "last_message": "-"
-                }
+            if p == "ALL":
+                display_name = "전체 SNS (3사)"
+                color = "#4f46e5"
+            else:
+                # 기타 새 플랫폼 유입 시 동적 등록 (치지직, 아프리카TV, 페이스북 등)
+                if p not in self.platforms:
+                    self.platforms[p] = {
+                        "display_name": f"{p.capitalize()} Live",
+                        "color": "#6366f1",
+                        "last_seen": None,
+                        "chat_count": 0,
+                        "order_count": 0,
+                        "last_user": "-",
+                        "last_message": "-"
+                    }
 
-            entry = self.platforms[p]
-            entry["last_seen"] = now
-            entry["chat_count"] += 1
-            if category == "ORDER":
-                entry["order_count"] += 1
-            entry["last_user"] = user
-            entry["last_message"] = message
+                entry = self.platforms[p]
+                entry["last_seen"] = now
+                entry["chat_count"] += 1
+                if category == "ORDER":
+                    entry["order_count"] += 1
+                entry["last_user"] = user
+                entry["last_message"] = message
+                display_name = entry["display_name"]
+                color = entry["color"]
 
             unique_id = f"db_{chat_id}" if chat_id is not None else f"{int(now.timestamp()*1000)}_{self.chat_seq}"
             now_full_str = now.strftime("%Y-%m-%d %H:%M:%S")
@@ -1748,8 +1768,8 @@ class PlatformTracker:
                 "time": now.strftime("%H:%M:%S"),
                 "chat_time": now_full_str,
                 "platform": p,
-                "platform_name": entry["display_name"],
-                "color": entry["color"],
+                "platform_name": display_name,
+                "color": color,
                 "user": user,
                 "sender": user,
                 "message": message,
@@ -1761,6 +1781,8 @@ class PlatformTracker:
                 "matched_rule_id": matched_rule_id,
                 "matched_rule_name": eff_rule_name,
                 "reply_status": eff_reply_status,
+                "target_platforms": eff_targets,
+                "outbound_status": eff_outbound,
                 "order_id": order_id,
                 "order_status": order_status
             }
@@ -1780,6 +1802,39 @@ class PlatformTracker:
                     chat["reply_by"] = reply_by
                     chat["reply_status"] = reply_status
                     chat["suggested_reply"] = ""
+                    return chat
+            return None
+
+    def update_chat_outbound_status(
+        self,
+        chat_id,
+        platform_key=None,
+        status_obj=None,
+        target_platforms=None,
+        full_outbound_status=None,
+    ):
+        """특정 채팅 ID의 발송 대상 SNS 및 플랫폼별 Outbound 전송 상태를 실시간 반영"""
+        norm_id = str(chat_id or "").strip()
+        if not norm_id:
+            return None
+        db_num = norm_id[3:] if norm_id.startswith("db_") else norm_id
+        with self.lock:
+            for chat in self.recent_chats:
+                if (
+                    str(chat.get("id")) == norm_id
+                    or str(chat.get("db_id")) == db_num
+                    or f"db_{chat.get('db_id')}" == norm_id
+                ):
+                    if isinstance(target_platforms, list) and target_platforms:
+                        chat["target_platforms"] = [str(x).strip().upper() for x in target_platforms if str(x).strip()]
+                    cur_out = dict(chat.get("outbound_status") or {})
+                    if isinstance(full_outbound_status, dict):
+                        for k, v in full_outbound_status.items():
+                            if k and isinstance(v, dict):
+                                cur_out[str(k).strip().upper()] = dict(v)
+                    if platform_key and isinstance(status_obj, dict):
+                        cur_out[str(platform_key).strip().upper()] = dict(status_obj)
+                    chat["outbound_status"] = cur_out
                     return chat
             return None
 
@@ -1851,6 +1906,8 @@ class PlatformTracker:
             now = datetime.now()
             result = {}
             for p, data in self.platforms.items():
+                if str(p).upper() == "ALL":
+                    continue
                 last_seen = data["last_seen"]
                 seconds_ago = None
                 time_str = "수신 대기 중"
@@ -1896,6 +1953,7 @@ class PlatformTracker:
         try:
             conn = database.get_connection()
             try:
+                database._ensure_chat_auto_reply_schema(conn)
                 cur = conn.cursor()
                 cur.execute("""
                     SELECT
@@ -1912,7 +1970,9 @@ class PlatformTracker:
                 db_c = int(s_row["c_cnt"] or 0) if s_row else 0
 
                 cur.execute("""
-                    SELECT id, chat_time, platform, sender, message, category, ai_reply, reply_by
+                    SELECT id, chat_time, platform, sender, message, category, ai_reply, reply_by,
+                           COALESCE(target_platforms_json, '[]') as target_platforms_json,
+                           COALESCE(outbound_status_json, '{}') as outbound_status_json
                     FROM chats
                     ORDER BY id DESC
                     LIMIT ?
@@ -1938,12 +1998,22 @@ class PlatformTracker:
                     db_id = int(row["id"])
                     if db_id > self.chat_seq:
                         self.chat_seq = db_id
+                    row_targets = database._parse_target_platforms_json(row.get("target_platforms_json"))
+                    row_outbound = database._parse_outbound_status_json(row.get("outbound_status_json"))
                     prev = existing_by_db_id.get(db_id)
                     if prev is not None:
                         if row.get("ai_reply") and not prev.get("reply"):
                             prev["reply"] = row["ai_reply"]
                             prev["ai_reply"] = row["ai_reply"]
                             prev["reply_by"] = row.get("reply_by") or "AI"
+                        if row_targets and not prev.get("target_platforms"):
+                            prev["target_platforms"] = row_targets
+                        if row_outbound:
+                            merged_out = dict(prev.get("outbound_status") or {})
+                            for k, v in row_outbound.items():
+                                if k not in merged_out or merged_out[k].get("status") == "QUEUED":
+                                    merged_out[k] = v
+                            prev["outbound_status"] = merged_out
                         synced_list.append(prev)
                     else:
                         missing_healed_now += 1
@@ -1957,8 +2027,8 @@ class PlatformTracker:
                             "time": short_time,
                             "chat_time": c_time,
                             "platform": p,
-                            "platform_name": entry["display_name"],
-                            "color": entry["color"],
+                            "platform_name": "전체 SNS (3사)" if p == "ALL" else entry["display_name"],
+                            "color": "#4f46e5" if p == "ALL" else entry["color"],
                             "user": row.get("sender", "시청자"),
                             "sender": row.get("sender", "시청자"),
                             "message": row.get("message", ""),
@@ -1966,6 +2036,8 @@ class PlatformTracker:
                             "reply": row.get("ai_reply", ""),
                             "ai_reply": row.get("ai_reply", ""),
                             "reply_by": row.get("reply_by", "AI") if row.get("ai_reply") else "",
+                            "target_platforms": row_targets,
+                            "outbound_status": row_outbound,
                             "order_id": None,
                             "order_status": None
                         }
@@ -2737,6 +2809,144 @@ _dedup_lock = Lock()
 _recent_chat_fingerprints = _TenantScopedProxy(
     lambda: tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["recent_chat_fingerprints"]
 )  # key -> timestamp
+_recent_outbound_fingerprints = _TenantScopedProxy(
+    lambda: tenant_runtime.get_tenant_runtime_state(_current_runtime_slug())["recent_outbound_fingerprints"]
+)  # f"{PLAT}:{norm_msg}" -> timestamp
+_OUTBOUND_SNS_PLATFORMS = ("YOUTUBE", "TIKTOK", "INSTAGRAM")
+
+
+def _normalize_outbound_platform_list(raw_targets=None, fallback_platform=None) -> list:
+    """발송 대상 SNS 목록을 정규화합니다 (ALL -> 3사 전체, LIVE/공식 -> [])."""
+    candidates = []
+    if isinstance(raw_targets, list):
+        candidates = raw_targets
+    elif isinstance(raw_targets, str) and raw_targets.strip():
+        candidates = [x.strip() for x in raw_targets.split(",") if x.strip()]
+    elif fallback_platform is not None and str(fallback_platform).strip():
+        candidates = [str(fallback_platform).strip()]
+
+    out = []
+    seen = set()
+    for item in candidates:
+        p = str(item or "").strip().upper()
+        if p == "ALL":
+            for sp in _OUTBOUND_SNS_PLATFORMS:
+                if sp not in seen:
+                    seen.add(sp)
+                    out.append(sp)
+        elif p in _OUTBOUND_SNS_PLATFORMS and p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def register_outbound_chat_fingerprint(platform: str, message: str) -> None:
+    """자체 CDP 발송 직전 에코 방지 지문을 등록합니다 (테넌트 격리)."""
+    p = str(platform or "").strip().upper()
+    norm_msg = re.sub(r"\s+", " ", str(message or "")).strip().lower()
+    if p not in _OUTBOUND_SNS_PLATFORMS or not norm_msg:
+        return
+    now_ts = time.time()
+    key = f"{p}:{norm_msg}"
+    with _dedup_lock:
+        expired = [k for k, v in list(_recent_outbound_fingerprints.items()) if not isinstance(v, (int, float)) or (now_ts - float(v)) > 20.0]
+        for k in expired:
+            _recent_outbound_fingerprints.pop(k, None)
+        _recent_outbound_fingerprints[key] = now_ts
+
+
+def is_recent_outbound_echo(platform: str, message: str, ttl_sec: float = 15.0) -> bool:
+    """최근 ttl_sec초 내 자체 CDP가 동일 플랫폼으로 발송한 메시지 에코인지 확인합니다."""
+    p = str(platform or "").strip().upper()
+    norm_msg = re.sub(r"\s+", " ", str(message or "")).strip().lower()
+    if p not in _OUTBOUND_SNS_PLATFORMS or not norm_msg:
+        return False
+    now_ts = time.time()
+    key = f"{p}:{norm_msg}"
+    with _dedup_lock:
+        ts = _recent_outbound_fingerprints.get(key)
+        if isinstance(ts, (int, float)) and (now_ts - float(ts)) <= float(ttl_sec):
+            return True
+    return False
+
+
+def _resolve_chat_origin_platform(chat_id, explicit_platform=None) -> str:
+    """시청자 채팅 ID 또는 명시 플랫폼에서 원본 SNS(YOUTUBE/TIKTOK/INSTAGRAM)를 해석합니다."""
+    if explicit_platform is not None and str(explicit_platform).strip():
+        cand = str(explicit_platform).strip().upper()
+        if cand in _OUTBOUND_SNS_PLATFORMS:
+            return cand
+    if chat_id is not None and str(chat_id).strip():
+        norm_id = str(chat_id).strip()
+        db_num = norm_id[3:] if norm_id.startswith("db_") else norm_id
+        for c in platform_tracker.get_recent_chats(500):
+            if str(c.get("id")) == norm_id or str(c.get("db_id")) == db_num:
+                cp = str(c.get("platform") or "").strip().upper()
+                if cp in _OUTBOUND_SNS_PLATFORMS:
+                    return cp
+                break
+        c_db_id = database._parse_db_chat_id_value(chat_id)
+        if c_db_id is not None:
+            try:
+                conn = database.get_connection()
+                try:
+                    cur = conn.cursor()
+                    cur.execute("SELECT platform FROM chats WHERE id = ?", (c_db_id,))
+                    row = cur.fetchone()
+                    if row:
+                        rp = str(row["platform"] or "").strip().upper()
+                        if rp in _OUTBOUND_SNS_PLATFORMS:
+                            return rp
+                finally:
+                    conn.close()
+            except Exception:
+                pass
+    return ""
+
+
+def _safe_get_outbound_channel_status() -> dict:
+    try:
+        if "simulcast_automation_bridge" in globals() and simulcast_automation_bridge is not None:
+            return simulcast_automation_bridge.get_outbound_channel_status()
+    except Exception:
+        pass
+    return {
+        p: {
+            "platform": p,
+            "connected": False,
+            "browser_running": False,
+            "logged_in": False,
+            "state": "NOT_CONNECTED",
+            "current_url": "",
+        }
+        for p in _OUTBOUND_SNS_PLATFORMS
+    }
+
+
+def _safe_dispatch_outbound_chat(target_platforms, message: str, chat_id=None, source: str = "SEND") -> dict:
+    targets = _normalize_outbound_platform_list(target_platforms)
+    if not targets or not str(message or "").strip():
+        return {"target_platforms": [], "outbound_status": {}, "queued": [], "unconnected": []}
+    try:
+        if "simulcast_automation_bridge" in globals() and simulcast_automation_bridge is not None:
+            return simulcast_automation_bridge.dispatch_outbound_chat(
+                targets, str(message).strip(), chat_id=chat_id, source=source
+            )
+    except Exception as exc:
+        _logger.warning("Outbound chat dispatch error (%s): %s", source, exc)
+    fallback_status = {
+        p: {"status": "NOT_CONNECTED", "detail": "자체 브라우저 미연결", "source": source}
+        for p in targets
+    }
+    if chat_id is not None:
+        database.update_chat_outbound_status(chat_id, target_platforms=targets, full_outbound_status=fallback_status)
+        platform_tracker.update_chat_outbound_status(chat_id, target_platforms=targets, full_outbound_status=fallback_status)
+    return {
+        "target_platforms": targets,
+        "outbound_status": fallback_status,
+        "queued": [],
+        "unconnected": list(targets),
+    }
 
 
 def process_chat_payload(data):
@@ -2788,6 +2998,8 @@ def process_chat_payload(data):
     is_simulator = (in_source == "simulator") or bool(inner.get("is_test"))
     norm_user = re.sub(r'\s+', ' ', user).strip().lower()
     norm_msg = re.sub(r'\s+', ' ', message).strip()
+    if not is_simulator and is_recent_outbound_echo(platform, norm_msg, ttl_sec=15.0):
+        return {"status": "outbound_echo_ignored"}
     content_key = f"content:{platform}:{norm_user}:{norm_msg}"
     id_key = f"id:{platform}:{ext_id}" if ext_id else ""
 
@@ -2920,9 +3132,14 @@ def process_chat_payload(data):
             reply_status=reply_status,
         )
 
-        # 3. 자동 답변 로그 및 선택적 방송 화면 티커 연동 (기본 sync_obs_ticker=False)
+        # 3. 자동 답변 로그, 자체 CDP 원본 SNS 자동 발송 및 선택적 방송 화면 티커 연동 (기본 sync_obs_ticker=False)
+        outbound_result = {"target_platforms": [], "outbound_status": {}, "queued": [], "unconnected": []}
         if reply_status == "AUTO_SENT" and reply:
             print(f"⚡ [자동 답변 · {matched_rule_name}] {reply}", flush=True)
+            if not is_simulator and platform in _OUTBOUND_SNS_PLATFORMS:
+                outbound_result = _safe_dispatch_outbound_chat(
+                    [platform], reply, chat_id=db_chat_id, source="AUTO_REPLY"
+                )
             if sync_obs_ticker:
                 set_custom_live_ticker_message(reply)
         elif reply_status == "SUGGESTED" and suggested_reply:
@@ -2940,6 +3157,8 @@ def process_chat_payload(data):
             "matched_rule_id": matched_rule_id,
             "matched_rule_name": matched_rule_name,
             "auto_reply_mode": auto_reply_mode,
+            "target_platforms": outbound_result.get("target_platforms", []),
+            "outbound_status": outbound_result.get("outbound_status", {}),
             "order_id": order_id,
             "order_status": order_status
         }
@@ -3593,12 +3812,23 @@ def api_auto_reply_suggestion_action():
         except Exception:
             pass
 
+    orig_plat = _resolve_chat_origin_platform(chat_id, explicit_platform=data.get("platform"))
+    dispatch_res = (
+        _safe_dispatch_outbound_chat([orig_plat], reply_text, chat_id=chat_id, source="SUGGESTION")
+        if orig_plat
+        else {"target_platforms": [], "outbound_status": {}, "queued": [], "unconnected": []}
+    )
+
     return jsonify({
         "status": "ok",
         "action": action,
         "chat_id": chat_id,
         "reply": reply_text,
         "reply_status": "ADMIN_SENT",
+        "target_platforms": dispatch_res["target_platforms"],
+        "outbound_status": dispatch_res["outbound_status"],
+        "unconnected_platforms": dispatch_res["unconnected"],
+        "outbound_channels": _safe_get_outbound_channel_status(),
         "recent_chats": platform_tracker.get_recent_chats(100),
     }), 200
 
@@ -3799,6 +4029,7 @@ def api_dashboard_summary():
         "instagram_media_id": ig_media_id,
         "quick_chat_phrases": get_quick_chat_phrases(),
         "recent_chats": platform_tracker.get_recent_chats(limit),
+        "outbound_channels": _safe_get_outbound_channel_status(),
         "obs_reply": obs_content,
         "total_stock": inventory_manager.get_total_stock(),
         "inventory_items": inventory_manager.get_all(),
@@ -3965,6 +4196,14 @@ def api_chat_reply():
     # 2. DB chats 및 cs_inquiries 영속 업데이트
     database.update_chat_reply(chat_id=chat_id, sender=sender, message=message, reply_text=reply_text, reply_by="ADMIN")
 
+    # 3. 시청자 원본 SNS로 자체 CDP Outbound 자동 발송
+    orig_plat = _resolve_chat_origin_platform(chat_id, explicit_platform=data.get("platform"))
+    dispatch_res = (
+        _safe_dispatch_outbound_chat([orig_plat], reply_text, chat_id=chat_id, source="REPLY")
+        if orig_plat
+        else {"target_platforms": [], "outbound_status": {}, "queued": [], "unconnected": []}
+    )
+
     obs_text = get_custom_live_ticker_message()
 
     return jsonify({
@@ -3973,7 +4212,35 @@ def api_chat_reply():
         "reply": reply_text,
         "reply_by": "ADMIN",
         "obs_reply": obs_text,
+        "target_platforms": dispatch_res["target_platforms"],
+        "outbound_status": dispatch_res["outbound_status"],
+        "unconnected_platforms": dispatch_res["unconnected"],
+        "outbound_channels": _safe_get_outbound_channel_status(),
         "recent_chats": platform_tracker.get_recent_chats(100)
+    }), 200
+
+
+@app.route('/api/chat/outbound/connect', methods=['POST'])
+def api_chat_outbound_connect():
+    """미연결 SNS(유튜브/틱톡/인스타)의 자체 내장 브라우저를 1클릭으로 기동 및 세션 점검합니다."""
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    raw_plats = data.get("platforms") if "platforms" in data else data.get("platform")
+    targets = _normalize_outbound_platform_list(raw_plats)
+    if not targets:
+        return jsonify({"status": "error", "message": "연결할 SNS 플랫폼(YOUTUBE/TIKTOK/INSTAGRAM)을 지정해 주세요."}), 400
+    started = []
+    for p in targets:
+        p_low = p.lower()
+        simulcast_automation_bridge.ensure_platform_worker(p_low, visible_window=True)
+        simulcast_automation_bridge.enqueue_platform_cmd(p_low, "PREFLIGHT")
+        started.append(p)
+    return jsonify({
+        "status": "ok",
+        "started": started,
+        "outbound_channels": _safe_get_outbound_channel_status(),
+        "message": f"{', '.join(started)} 내장 브라우저를 실행했습니다. 로그인 후 채팅방이 열리면 자동 전송됩니다.",
     }), 200
 
 
@@ -3998,6 +4265,17 @@ def api_chat_send():
         return err
     raw_sender = str(data.get("sender") or data.get("user") or "").strip()
     platform_raw = str(data.get("platform") or "YOUTUBE").strip().upper()
+    has_explicit_targets = ("target_platforms" in data and data.get("target_platforms") is not None)
+    target_platforms = _normalize_outbound_platform_list(
+        data.get("target_platforms") if has_explicit_targets else None,
+        fallback_platform=platform_raw,
+    )
+    if len(target_platforms) > 1:
+        display_platform = "ALL"
+    elif len(target_platforms) == 1:
+        display_platform = target_platforms[0]
+    else:
+        display_platform = platform_raw if platform_raw == "LIVE" else "LIVE"
     message = str(data.get("message") or "").strip()
     mode = str(data.get("mode") or "ADMIN").strip().upper()  # ADMIN | HOST | VIEWER
     broadcast_obs = bool(data.get("broadcast_obs", False))
@@ -4018,11 +4296,13 @@ def api_chat_send():
         sender = raw_sender if raw_sender else "시청자"
 
     created_chat = None
+    dispatch_res = {"target_platforms": [], "outbound_status": {}, "queued": [], "unconnected": []}
 
     # 관제탑 실시간 채팅 입력창 연속 Enter / IME 중복 이벤트로 인한 2초 이내 동일 발송 중복 가드
     now_ts = time.time()
     _norm_msg = re.sub(r'\s+', ' ', message).strip()
-    send_dedup_key = f"send_api:{platform_raw}:{mode}:{sender.strip().lower()}:{_norm_msg}"
+    dedup_target_key = ",".join(target_platforms) if target_platforms else display_platform
+    send_dedup_key = f"send_api:{dedup_target_key}:{mode}:{sender.strip().lower()}:{_norm_msg}"
     with _dedup_lock:
         prev_send_ts = _recent_chat_fingerprints.get(send_dedup_key)
         if isinstance(prev_send_ts, (int, float)) and (now_ts - float(prev_send_ts)) < 2.0:
@@ -4031,6 +4311,10 @@ def api_chat_send():
                 "status": "ok",
                 "duplicate_ignored": True,
                 "chat": recent[0] if recent else None,
+                "target_platforms": target_platforms,
+                "outbound_status": {},
+                "unconnected_platforms": [],
+                "outbound_channels": _safe_get_outbound_channel_status(),
                 "obs_reply": get_custom_live_ticker_message(),
                 "recent_chats": recent,
                 "stats": platform_tracker.get_stats()
@@ -4038,32 +4322,45 @@ def api_chat_send():
         _recent_chat_fingerprints[send_dedup_key] = now_ts
 
     if mode == "VIEWER":
-        # 일반 시청자/주문 연동 모드: 기존 AI 주문·문의 분류 파이프라인 실행
+        viewer_plat = target_platforms[0] if target_platforms else (platform_raw if platform_raw in _OUTBOUND_SNS_PLATFORMS else "YOUTUBE")
+        # 일반 시청자/주문 연동 모드: 기존 문맥 주문·문의 분류 파이프라인 실행
         process_chat_payload({
             "id": f"ct_viewer_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}",
             "source": "simulator",
             "is_test": True,
-            "type": platform_raw.lower(),
+            "type": viewer_plat.lower(),
             "chatname": sender,
             "chatmessage": message,
             "bot": False
         })
     else:
-        # 관리자/쇼호스트 공식 실시간 채팅 모드: AI 봇 자동응답 없이 실시간 채팅 스트림에 즉시 반영
+        # 관리자/쇼호스트 공식 실시간 채팅 모드: 통합 1개 카드 저장 + 선택 SNS 병렬 Outbound 발송
         db_chat_id, was_dup = database.save_chat(
-            platform_raw, sender, message, "CHAT", "",
-            return_duplicate_flag=True, dedup_window_sec=2.0
+            display_platform, sender, message, "CHAT", "",
+            return_duplicate_flag=True, dedup_window_sec=2.0,
+            target_platforms=target_platforms,
         )
         created_chat = platform_tracker.record_chat(
-            platform_raw=platform_raw,
+            platform_raw=display_platform,
             user=sender,
             message=message,
             category="CHAT",
             reply="",
             order_id=None,
             order_status=None,
-            chat_id=db_chat_id
+            chat_id=db_chat_id,
+            target_platforms=target_platforms,
         )
+        if target_platforms:
+            dispatch_res = _safe_dispatch_outbound_chat(
+                target_platforms, message, chat_id=db_chat_id, source="SEND"
+            )
+            if created_chat is not None:
+                created_chat = platform_tracker.update_chat_outbound_status(
+                    db_chat_id,
+                    target_platforms=target_platforms,
+                    full_outbound_status=dispatch_res["outbound_status"],
+                ) or created_chat
 
     if broadcast_obs and mode != "VIEWER":
         # 사용자가 명시적으로 LIVE 안내창 문구 반영을 선택한 경우에도 '💬 [방송관리자]' 말머리 없이 입력한 문구만 그대로 표시
@@ -4111,6 +4408,10 @@ def api_chat_send():
         "status": "ok",
         "mode": mode,
         "chat": created_chat,
+        "target_platforms": dispatch_res["target_platforms"],
+        "outbound_status": dispatch_res["outbound_status"],
+        "unconnected_platforms": dispatch_res["unconnected"],
+        "outbound_channels": _safe_get_outbound_channel_status(),
         "obs_reply": obs_text,
         "chat_integrity": integrity,
         "stats": platform_tracker.get_stats(),
@@ -14568,6 +14869,14 @@ class SimulcastAutomationBridge:
             "instagram": deque(),
             "tiktok": deque()
         }
+        # 이벤트 기반 0ms 즉시 깨우기 (time.sleep(0.15) 폴링 지연 제거)
+        self._cmd_events = {
+            "youtube": threading.Event(),
+            "instagram": threading.Event(),
+            "tiktok": threading.Event()
+        }
+        # 플랫폼별 핫 셀렉터 캐시 (최근 성공한 iframe/입력창/전송버튼 재사용)
+        self._chat_selector_cache = {}
         self._worker_threads = {
             "youtube": None,
             "instagram": None,
@@ -14682,11 +14991,274 @@ class SimulcastAutomationBridge:
             self._worker_threads[platform] = new_th
             new_th.start()
 
-    def enqueue_platform_cmd(self, platform, action, payload=None):
+    def enqueue_platform_cmd(self, platform, action, payload=None, priority=False):
         platform = platform.lower().strip()
         self.ensure_platform_worker(platform, visible_window=True)
+        item = {"action": action, "payload": payload or {}}
         with self.lock:
-            self._cmd_queues[platform].append({"action": action, "payload": payload or {}})
+            if priority:
+                self._cmd_queues[platform].appendleft(item)
+            else:
+                self._cmd_queues[platform].append(item)
+        ev = self._cmd_events.get(platform)
+        if ev is not None:
+            ev.set()
+
+    def get_outbound_channel_status(self) -> dict:
+        """3사 자체 브라우저 기반 Outbound 채팅 발송 준비 상태를 반환합니다."""
+        out = {}
+        with self.lock:
+            for p_low in ("youtube", "tiktok", "instagram"):
+                p_up = p_low.upper()
+                info = self.platforms.get(p_low, {})
+                running = bool(info.get("browser_running"))
+                logged_in = bool(info.get("logged_in"))
+                if running and logged_in:
+                    state = "READY"
+                    label = "연결됨"
+                elif running and not logged_in:
+                    state = "LOGIN_REQUIRED"
+                    label = "로그인 필요"
+                else:
+                    state = "NOT_CONNECTED"
+                    label = "미연결"
+                out[p_up] = {
+                    "platform": p_up,
+                    "connected": (state == "READY"),
+                    "browser_running": running,
+                    "logged_in": logged_in,
+                    "state": state,
+                    "label": label,
+                    "current_url": str(info.get("current_url") or ""),
+                }
+        return out
+
+    def dispatch_outbound_chat(self, target_platforms, message: str, chat_id=None, source: str = "SEND") -> dict:
+        """
+        연결된 대상 SNS 워커 큐에 SEND_CHAT 명령을 우선순위(priority=True)로 병렬 적재하고
+        0ms 이벤트 시그널로 즉시 깨웁니다. 미연결 플랫폼은 건너뛰고 상태를 기록합니다.
+        """
+        targets = _normalize_outbound_platform_list(target_platforms)
+        clean_msg = str(message or "").strip()
+        if not targets or not clean_msg:
+            return {"target_platforms": [], "outbound_status": {}, "queued": [], "unconnected": []}
+
+        queued_perf_ts = time.perf_counter()
+        outbound_status = {}
+        queued = []
+        unconnected = []
+
+        # 모든 대상 플랫폼 상태 확인 및 병렬 fan-out (<1ms)
+        with self.lock:
+            ready_list = []
+            for p_up in targets:
+                p_low = p_up.lower()
+                info = self.platforms.get(p_low, {})
+                running = bool(info.get("browser_running"))
+                logged_in = bool(info.get("logged_in"))
+                if running and logged_in:
+                    ready_list.append((p_up, p_low))
+                    outbound_status[p_up] = {"status": "QUEUED", "detail": "발송 중", "source": source}
+                    queued.append(p_up)
+                elif running and not logged_in:
+                    outbound_status[p_up] = {"status": "LOGIN_REQUIRED", "detail": "SNS 로그인 필요", "source": source}
+                    unconnected.append(p_up)
+                else:
+                    outbound_status[p_up] = {"status": "NOT_CONNECTED", "detail": "자체 브라우저 미연결", "source": source}
+                    unconnected.append(p_up)
+
+        for p_up, p_low in ready_list:
+            register_outbound_chat_fingerprint(p_up, clean_msg)
+            self.enqueue_platform_cmd(
+                p_low,
+                "SEND_CHAT",
+                {
+                    "message": clean_msg,
+                    "chat_id": chat_id,
+                    "source": source,
+                    "queued_perf_ts": queued_perf_ts,
+                },
+                priority=True,
+            )
+
+        if chat_id is not None and outbound_status:
+            database.update_chat_outbound_status(
+                chat_id, target_platforms=targets, full_outbound_status=outbound_status
+            )
+            platform_tracker.update_chat_outbound_status(
+                chat_id, target_platforms=targets, full_outbound_status=outbound_status
+            )
+
+        return {
+            "target_platforms": targets,
+            "outbound_status": outbound_status,
+            "queued": queued,
+            "unconnected": unconnected,
+        }
+
+    def _get_default_chat_selectors(self, platform: str) -> dict:
+        defaults = {
+            "youtube": {
+                "chat_iframe_selectors": ["iframe#chatframe", "iframe[src*='live_chat']", "iframe.ytcp-live-chat"],
+                "chat_input_selectors": [
+                    "yt-live-chat-text-input-field-renderer #input[contenteditable='true']",
+                    "#input[contenteditable='true'][aria-label]",
+                    "div#input[contenteditable='true']",
+                ],
+                "chat_send_btn_selectors": [
+                    "#send-button button",
+                    "yt-button-renderer#send-button button",
+                    "button[aria-label*='전송']",
+                    "button[aria-label*='Send' i]",
+                ],
+            },
+            "tiktok": {
+                "chat_iframe_selectors": [],
+                "chat_input_selectors": [
+                    "div[contenteditable='true'][data-e2e*='comment']",
+                    "div[contenteditable='true'][placeholder]",
+                    "textarea[placeholder*='댓글']",
+                    "textarea[placeholder*='comment' i]",
+                    "input[placeholder*='댓글']",
+                    "div[contenteditable='true']",
+                ],
+                "chat_send_btn_selectors": [
+                    "button[data-e2e*='send']",
+                    "div[data-e2e*='send']",
+                    "button:has-text('보내기')",
+                    "button:has-text('전송')",
+                    "button:has-text('Send')",
+                ],
+            },
+            "instagram": {
+                "chat_iframe_selectors": [],
+                "chat_input_selectors": [
+                    "textarea[placeholder*='댓글']",
+                    "textarea[placeholder*='comment' i]",
+                    "input[placeholder*='댓글']",
+                    "div[contenteditable='true'][role='textbox']",
+                    "form textarea",
+                ],
+                "chat_send_btn_selectors": [
+                    "button:has-text('게시')",
+                    "button:has-text('Post')",
+                    "div[role='button']:has-text('게시')",
+                    "div[role='button']:has-text('Post')",
+                    "button[type='submit']",
+                ],
+            },
+        }
+        return defaults.get(platform, {"chat_iframe_selectors": [], "chat_input_selectors": [], "chat_send_btn_selectors": []})
+
+    def _insert_chat_text_instant(self, page, cdp, target_loc, is_main_frame: bool, message: str) -> None:
+        """지연시간 최소화(문자당 타이핑 delay 0ms)로 input/textarea 또는 contenteditable에 텍스트를 즉시 삽입합니다."""
+        try:
+            tag_name = str(target_loc.evaluate("el => (el.tagName || '').toLowerCase()", timeout=150) or "")
+        except Exception:
+            tag_name = ""
+
+        if tag_name in ("textarea", "input"):
+            target_loc.fill(message, timeout=300)
+            return
+
+        target_loc.click(timeout=300)
+        if is_main_frame and cdp is not None:
+            try:
+                cdp.send("Input.insertText", {"text": message})
+                return
+            except Exception:
+                pass
+        try:
+            page.keyboard.insert_text(message)
+            return
+        except Exception:
+            pass
+        try:
+            target_loc.fill(message, timeout=300)
+        except Exception:
+            page.keyboard.type(message, delay=0)
+
+    def _send_chat_in_page(self, page, cdp, platform: str, message: str):
+        """
+        핫 셀렉터 캐시 + iframe 탐색 + 0ms 즉시 삽입으로 실제 SNS 라이브 채팅방에 메시지를 전송합니다.
+        반환: (ok: bool, detail: str)
+        """
+        p_low = str(platform or "").lower().strip()
+        clean_msg = str(message or "").strip()
+        if not clean_msg:
+            return False, "빈 메시지"
+
+        cfg = self.load_selectors().get(p_low, {}) or {}
+        d_cfg = self._get_default_chat_selectors(p_low)
+        iframe_sels = cfg.get("chat_iframe_selectors") or d_cfg["chat_iframe_selectors"]
+        input_sels = cfg.get("chat_input_selectors") or d_cfg["chat_input_selectors"]
+        send_sels = cfg.get("chat_send_btn_selectors") or d_cfg["chat_send_btn_selectors"]
+
+        def _make_root(iframe_sel):
+            if iframe_sel:
+                return page.frame_locator(iframe_sel).first, False
+            return page, True
+
+        def _try_send(iframe_sel, input_sel, btn_sels_to_try, fast_timeout=150):
+            root, is_main = _make_root(iframe_sel)
+            loc = root.locator(input_sel).first
+            if loc.count() <= 0:
+                return False, None
+            try:
+                if not loc.is_visible(timeout=fast_timeout):
+                    return False, None
+            except Exception:
+                return False, None
+
+            self._insert_chat_text_instant(page, cdp, loc, is_main, clean_msg)
+
+            winning_btn_sel = None
+            for b_sel in btn_sels_to_try:
+                try:
+                    btn = root.locator(b_sel).first
+                    if btn.count() > 0 and btn.is_visible(timeout=120):
+                        btn.click(timeout=250)
+                        winning_btn_sel = b_sel
+                        return True, winning_btn_sel
+                except Exception:
+                    continue
+
+            try:
+                loc.press("Enter", timeout=200)
+            except Exception:
+                page.keyboard.press("Enter")
+            return True, None
+
+        # 1) 핫 캐시 우선 시도 (150ms fast-path)
+        cached = self._chat_selector_cache.get(p_low)
+        if cached:
+            try:
+                btn_candidates = [cached["send_btn"]] if cached.get("send_btn") else send_sels
+                ok_hit, win_btn = _try_send(cached.get("iframe"), cached.get("input"), btn_candidates, fast_timeout=150)
+                if ok_hit:
+                    if win_btn:
+                        cached["send_btn"] = win_btn
+                    return True, "전송 완료(캐시)"
+            except Exception:
+                self._chat_selector_cache.pop(p_low, None)
+
+        # 2) 캐시 미스 시 iframe -> 메인 페이지 순서로 전체 후보 탐색
+        iframe_candidates = list(iframe_sels) + [None]
+        for if_sel in iframe_candidates:
+            for in_sel in input_sels:
+                try:
+                    ok_send, win_btn = _try_send(if_sel, in_sel, send_sels, fast_timeout=200)
+                    if ok_send:
+                        self._chat_selector_cache[p_low] = {
+                            "iframe": if_sel,
+                            "input": in_sel,
+                            "send_btn": win_btn,
+                        }
+                        return True, "전송 완료"
+                except Exception:
+                    continue
+
+        return False, "채팅 입력창 미감지 (방송실 페이지 확인 필요)"
 
     def _inject_stealth_and_cdp_sniffer(self, context, page, platform):
         """
@@ -15457,17 +16029,39 @@ class SimulcastAutomationBridge:
                 except Exception:
                     pass
 
-                # 1) 명령 큐 처리
-                cmd = None
-                with self.lock:
-                    if self._cmd_queues[platform]:
-                        cmd = self._cmd_queues[platform].popleft()
-
-                if cmd:
+                # 1) 명령 큐 전량 즉시 처리 (SEND_CHAT 우선 드레인 -> 주기 작업이 채팅 발송을 지연시키지 않도록 보장)
+                while not self._worker_stop_flags.get(platform, False):
+                    cmd = None
+                    with self.lock:
+                        if self._cmd_queues[platform]:
+                            cmd = self._cmd_queues[platform].popleft()
+                    if not cmd:
+                        break
                     act = cmd.get("action")
                     pl = cmd.get("payload") or {}
                     try:
-                        if act == "PREFLIGHT":
+                        if act == "SEND_CHAT":
+                            msg_text = str(pl.get("message") or "").strip()
+                            target_chat_id = pl.get("chat_id")
+                            queued_perf_ts = pl.get("queued_perf_ts")
+                            ok_send, send_detail = self._send_chat_in_page(page, cdp, platform, msg_text)
+                            latency_ms = (
+                                round((time.perf_counter() - float(queued_perf_ts)) * 1000.0, 1)
+                                if queued_perf_ts is not None else None
+                            )
+                            st_obj = {
+                                "status": "SENT" if ok_send else "FAILED",
+                                "detail": send_detail,
+                                "source": str(pl.get("source") or "SEND"),
+                                "updated_at": datetime.now().strftime("%H:%M:%S"),
+                            }
+                            if latency_ms is not None:
+                                st_obj["latency_ms"] = latency_ms
+                            if target_chat_id is not None:
+                                p_up = platform.upper()
+                                database.update_chat_outbound_status(target_chat_id, platform_key=p_up, status_obj=st_obj)
+                                platform_tracker.update_chat_outbound_status(target_chat_id, platform_key=p_up, status_obj=st_obj)
+                        elif act == "PREFLIGHT":
                             logged_in = self._check_page_login_state(context, page, platform)
                             if not logged_in:
                                 try:
@@ -15521,6 +16115,22 @@ class SimulcastAutomationBridge:
                                 cdp = context.new_cdp_session(page)
                     except Exception as cmd_err:
                         self._log(f"⚠️ [{platform}] 명령({act}) 처리 중 오류: {cmd_err}")
+                        if act == "SEND_CHAT" and pl.get("chat_id") is not None:
+                            p_up = platform.upper()
+                            fail_obj = {
+                                "status": "FAILED",
+                                "detail": str(cmd_err)[:120],
+                                "source": str(pl.get("source") or "SEND"),
+                                "updated_at": datetime.now().strftime("%H:%M:%S"),
+                            }
+                            database.update_chat_outbound_status(pl.get("chat_id"), platform_key=p_up, status_obj=fail_obj)
+                            platform_tracker.update_chat_outbound_status(pl.get("chat_id"), platform_key=p_up, status_obj=fail_obj)
+
+                # 대기 중인 명령이 새로 들어왔으면 주기적 스크린샷/수집 건너뛰고 즉시 처리
+                with self.lock:
+                    has_pending_cmd = bool(self._cmd_queues[platform])
+                if has_pending_cmd:
+                    continue
 
                 # 2) 주기적 로그인 상태 & DOM readonly 스트림 키 자동 스캔
                 now_t = time.time()
@@ -15546,7 +16156,12 @@ class SimulcastAutomationBridge:
                     except Exception:
                         pass
 
-                time.sleep(0.15)
+                ev = self._cmd_events.get(platform)
+                if ev is not None:
+                    ev.wait(timeout=0.15)
+                    ev.clear()
+                else:
+                    time.sleep(0.15)
 
         except Exception as e:
             self._log(f"⚠️ [{platform}] 내장 브라우저 워커 예외 종료: {e}")

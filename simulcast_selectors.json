@@ -40,6 +40,22 @@
       "input[aria-label*='스트림 키']",
       "input[aria-label*='Stream key' i]",
       "input[readonly]"
+    ],
+    "chat_iframe_selectors": [
+      "iframe#chatframe",
+      "iframe[src*='live_chat']",
+      "iframe.ytcp-live-chat"
+    ],
+    "chat_input_selectors": [
+      "yt-live-chat-text-input-field-renderer #input[contenteditable='true']",
+      "#input[contenteditable='true'][aria-label]",
+      "div#input[contenteditable='true']"
+    ],
+    "chat_send_btn_selectors": [
+      "#send-button button",
+      "yt-button-renderer#send-button button",
+      "button[aria-label*='전송']",
+      "button[aria-label*='Send' i]"
     ]
   },
   "instagram": {
@@ -151,6 +167,21 @@
       "[role='log'] > div",
       "section ul li",
       "div[class*='Comment']"
+    ],
+    "chat_iframe_selectors": [],
+    "chat_input_selectors": [
+      "textarea[placeholder*='댓글']",
+      "textarea[placeholder*='comment' i]",
+      "input[placeholder*='댓글']",
+      "div[contenteditable='true'][role='textbox']",
+      "form textarea"
+    ],
+    "chat_send_btn_selectors": [
+      "button:has-text('게시')",
+      "button:has-text('Post')",
+      "div[role='button']:has-text('게시')",
+      "div[role='button']:has-text('Post')",
+      "button[type='submit']"
     ]
   },
   "tiktok": {
@@ -211,6 +242,22 @@
       "[data-e2e='chat-message']",
       "[class*='DivChatMessage']",
       "[class*='chat-message']"
+    ],
+    "chat_iframe_selectors": [],
+    "chat_input_selectors": [
+      "div[contenteditable='true'][data-e2e*='comment']",
+      "div[contenteditable='true'][placeholder]",
+      "textarea[placeholder*='댓글']",
+      "textarea[placeholder*='comment' i]",
+      "input[placeholder*='댓글']",
+      "div[contenteditable='true']"
+    ],
+    "chat_send_btn_selectors": [
+      "button[data-e2e*='send']",
+      "div[data-e2e*='send']",
+      "button:has-text('보내기')",
+      "button:has-text('전송')",
+      "button:has-text('Send')"
     ]
   }
 }
