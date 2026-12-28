@@ -98,11 +98,20 @@ def test_default_overlay_settings_all_off_and_scene_preset_enables_badge(isolate
         assert token in ov_html, f"missing overlay default: {token}"
     assert "Date.now() - endMs" in ov_html
 
-    # 3) /live-studio 모든 오버레이 스위치 초기 unchecked + 장면 프리셋 배지 토글 존재
+    # 3) /live-studio 모든 오버레이 스위치 초기 unchecked + 장면 프리셋 배지 토글 존재 + 팝오버 위치 검증
     rv_st = client.get("/clean1/obs/live-studio")
     assert rv_st.status_code == 200
     st_html = rv_st.get_data(as_text=True)
     assert 'id="toggleSceneBadgeShow"' in st_html
+    assert 'class="scene-preset-popover"' in st_html
+    assert 'id="btnScenePresetPopover"' in st_html
+    assert 'id="btnSceneClearAllOverlays"' in st_html
+    idx_quick = st_html.index('id="obsQuickOverlayBar"')
+    idx_trigger = st_html.index('id="btnScenePresetPopover"')
+    idx_pop = st_html.index('id="scenePresetBar"')
+    idx_strip = st_html.index('id="camQuickControlStrip"')
+    idx_tel = st_html.index('id="ytMonitorTelemetryBar"')
+    assert idx_quick < idx_trigger < idx_pop < idx_strip < idx_tel, "scenePresetBar must live inside top #obsQuickOverlayBar popover"
     for tid in (
         "toggleProductQuick",
         "toggleTickerQuick",
@@ -256,6 +265,177 @@ vm.runInNewContext(code, sandbox);
 """
     env = dict(os.environ)
     env["OBS_JS_PATH"] = obs_js_path
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", env=env, timeout=15)
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "OK" in proc.stdout
+
+
+def test_scene_preset_popover_lifecycle_and_clear_all():
+    import subprocess
+    assist_js_path = os.path.join(ROOT_DIR, "static", "js", "studio_assist.js")
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const code = fs.readFileSync(process.env.ASSIST_JS_PATH, 'utf8');
+
+function makeClassList() {
+    const s = new Set();
+    return {
+        add: (c) => s.add(c),
+        remove: (c) => s.delete(c),
+        toggle: (c, force) => {
+            if (force === undefined) {
+                if (s.has(c)) { s.delete(c); return false; }
+                s.add(c); return true;
+            }
+            if (force) s.add(c); else s.delete(c);
+            return !!force;
+        },
+        contains: (c) => s.has(c),
+    };
+}
+
+function makeEl(id) {
+    const attrs = new Map();
+    const listeners = new Map();
+    return {
+        id,
+        value: '',
+        checked: false,
+        innerText: '',
+        innerHTML: '',
+        style: {},
+        dataset: {},
+        classList: makeClassList(),
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.has(k) ? attrs.get(k) : null,
+        addEventListener: (ev, fn) => {
+            if (!listeners.has(ev)) listeners.set(ev, []);
+            listeners.get(ev).push(fn);
+        },
+        contains: () => false,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+    };
+}
+
+const domIds = [
+    'scenePresetPopoverWrap', 'btnScenePresetPopover', 'scenePresetBar', 'activeSceneBadge',
+    'btnScene_waiting', 'btnScene_opening', 'btnScene_showcase', 'btnScene_closing',
+    'toggleSceneBadgeShow', 'themeSelect', 'tickerInput', 'overlayIframe',
+    'productQuickStatusBadge', 'tickerQuickStatusBadge', 'pinnedVisStatusBadge', 'tickerStatusBadge',
+    'toggleProductQuick', 'togglePinnedQuick', 'togglePinnedShow', 'togglePinnedBottomQuick', 'toggleProduct',
+    'toggleTickerQuick', 'toggleTicker', 'toggleTickerStyle',
+    'toggleTimerQuick', 'toggleTimerShow', 'toggleTimerBottomQuick',
+];
+const dom = new Map(domIds.map((id) => [id, makeEl(id)]));
+const wrap = dom.get('scenePresetPopoverWrap');
+const pop = dom.get('scenePresetBar');
+const trigger = dom.get('btnScenePresetPopover');
+const badge = dom.get('activeSceneBadge');
+const sceneBtns = ['waiting', 'opening', 'showcase', 'closing'].map((sid) => {
+    const b = dom.get(`btnScene_${sid}`);
+    b.setAttribute('data-scene-id', sid);
+    return b;
+});
+wrap.contains = (target) => target === wrap || target === pop || target === trigger;
+
+const docListeners = new Map();
+let hideAllCalled = 0;
+let overlayTouched = 0;
+const noop = () => {};
+
+const sandbox = {
+    console, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, Promise, Error, RegExp, URLSearchParams,
+    setTimeout, clearTimeout, setInterval: () => 0, clearInterval: noop,
+    BroadcastChannel: class { postMessage() {} addEventListener() {} },
+    showToast: noop,
+    hideAllStudioOverlays: () => { hideAllCalled += 1; },
+    __markStudioOverlayTouched: () => { overlayTouched += 1; },
+    __studioCleanOverlaysApplied: true,
+    fetch: async (url, opts) => {
+        const u = String(url);
+        if (u === '/api/studio/scenes') {
+            return { ok: true, json: async () => ({ active_scene: { scene_id: 'closing', label: '마감 임박' } }) };
+        }
+        if (u === '/api/studio/scene' && opts && opts.method === 'POST') {
+            return {
+                ok: true,
+                json: async () => ({
+                    status: 'ok',
+                    active_scene: { scene_id: 'closing', label: '마감 임박' },
+                    settings: { theme: 'vivid-pink', show_pinned: true, show_ticker: true, show_timer: true, show_scene_badge: true },
+                    timer: { active: true, minutes: 5, label: '마감 임박' },
+                    ticker_message: '마감 임박!',
+                }),
+            };
+        }
+        return { ok: true, json: async () => ({ status: 'ok' }) };
+    },
+    document: {
+        getElementById: (id) => dom.get(id) || null,
+        querySelector: (sel) => sel === 'meta[name="csrf-token"]' ? { getAttribute: () => 'tok' } : null,
+        querySelectorAll: (sel) => String(sel).includes('data-scene-id') ? sceneBtns : [],
+        addEventListener: (ev, fn) => {
+            if (!docListeners.has(ev)) docListeners.set(ev, []);
+            docListeners.get(ev).push(fn);
+        },
+    },
+};
+sandbox.window = sandbox;
+vm.runInNewContext(code, sandbox);
+
+(async () => {
+    // Trigger DOMContentLoaded to bind popover outside-click/Escape handlers
+    for (const fn of (docListeners.get('DOMContentLoaded') || [])) fn();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Clean initial open ignores stale DB active_scene
+    assert.strictEqual(badge.innerText, '기본 화면');
+    assert.strictEqual(trigger.classList.contains('has-scene'), false);
+
+    // Toggle open
+    sandbox.StudioAssist.toggleScenePresetPopover();
+    assert.strictEqual(pop.classList.contains('open'), true);
+    assert.strictEqual(pop.getAttribute('aria-hidden'), 'false');
+    assert.strictEqual(trigger.getAttribute('aria-expanded'), 'true');
+
+    // Inside click keeps open
+    for (const fn of (docListeners.get('click') || [])) fn({ target: pop });
+    assert.strictEqual(pop.classList.contains('open'), true);
+
+    // Outside click closes
+    for (const fn of (docListeners.get('click') || [])) fn({ target: makeEl('outside') });
+    assert.strictEqual(pop.classList.contains('open'), false);
+    assert.strictEqual(trigger.getAttribute('aria-expanded'), 'false');
+
+    // Escape closes
+    sandbox.StudioAssist.toggleScenePresetPopover();
+    assert.strictEqual(pop.classList.contains('open'), true);
+    for (const fn of (docListeners.get('keydown') || [])) fn({ key: 'Escape' });
+    assert.strictEqual(pop.classList.contains('open'), false);
+
+    // applyScenePreset updates badge, has-scene, marks touched, and auto-closes popover
+    sandbox.StudioAssist.openScenePresetPopover();
+    await sandbox.StudioAssist.applyScenePreset('closing');
+    assert.strictEqual(pop.classList.contains('open'), false);
+    assert.strictEqual(badge.innerText, '마감 임박');
+    assert.strictEqual(trigger.classList.contains('has-scene'), true);
+    assert.strictEqual(overlayTouched, 1);
+
+    // clearAllOverlaysAndScene invokes hideAllStudioOverlays and resets UI
+    sandbox.StudioAssist.openScenePresetPopover();
+    sandbox.StudioAssist.clearAllOverlaysAndScene();
+    assert.strictEqual(hideAllCalled, 1);
+    assert.strictEqual(badge.innerText, '기본 화면');
+    assert.strictEqual(trigger.classList.contains('has-scene'), false);
+    assert.strictEqual(pop.classList.contains('open'), false);
+    console.log('OK');
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+    env = dict(os.environ)
+    env["ASSIST_JS_PATH"] = assist_js_path
     proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", env=env, timeout=15)
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "OK" in proc.stdout

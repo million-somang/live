@@ -239,6 +239,10 @@ def test_unified_studio_dom_contract_no_duplicates_and_korean_labels(isolated_en
         "obsQuickOverlayBar",
         "btnQuickProductPicker",
         "quickSelectedProductLabel",
+        "btnScenePresetPopover",
+        "scenePresetBar",
+        "activeSceneBadge",
+        "btnSceneClearAllOverlays",
         "quickProductPickerModal",
         "quickProductSearchInput",
         "quickProductPickerGrid",
@@ -900,7 +904,7 @@ def test_unified_studio_cache_busters_present(isolated_env):
     assert "/static/js/local_agent_bridge.js?v=20261223b" in root_html
     assert re.search(r"/static/js/studio_assist\.js\?v=[0-9a-zA-Z]+", root_html)
     assert "/static/js/unified_studio_broadcast.js?v=20261228b" in root_html
-    assert "/static/css/unified_studio.css?v=20261228c" in root_html
+    assert "/static/css/unified_studio.css?v=20261228d" in root_html
 
     tenant_user = _create_approved_tenant("guest1", "guest1_owner", isolated_env["tmp_dir"])
     t_client = live_commerce_server.app.test_client()
@@ -911,7 +915,7 @@ def test_unified_studio_cache_busters_present(isolated_env):
     assert "/static/js/local_agent_bridge.js?v=20261223b" in tenant_html
     assert re.search(r"/static/js/studio_assist\.js\?v=[0-9a-zA-Z]+", tenant_html)
     assert "/static/js/unified_studio_broadcast.js?v=20261228b" in tenant_html
-    assert "/static/css/unified_studio.css?v=20261228c" in tenant_html
+    assert "/static/css/unified_studio.css?v=20261228d" in tenant_html
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js runtime required for local_agent_bridge.js VM check")

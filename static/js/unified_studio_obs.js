@@ -2105,9 +2105,10 @@
     let userTouchedOverlayThisSession = false;
     global.__markStudioOverlayTouched = () => { userTouchedOverlayThisSession = true; };
 
-    function applyCleanOverlaysOffState() {
-        if (cleanOverlaysOffApplied || userTouchedOverlayThisSession) return;
+    function applyCleanOverlaysOffState(force = false) {
+        if (!force && (cleanOverlaysOffApplied || userTouchedOverlayThisSession)) return;
         cleanOverlaysOffApplied = true;
+        global.__studioCleanOverlaysApplied = true;
         [
             'togglePinnedShow', 'togglePinnedQuick', 'togglePinnedBottomQuick', 'toggleProductQuick', 'toggleProduct',
             'toggleTicker', 'toggleTickerQuick', 'toggleTickerStyle',
@@ -2123,8 +2124,13 @@
         updateTickerStatusBadgeUI(false);
         if (typeof updateCustomImageBadge === 'function') updateCustomImageBadge(false);
         if (typeof updateLogoStatusBadge === 'function') updateLogoStatusBadge(false);
+        if (global.StudioAssist && typeof global.StudioAssist.resetSceneSelectionUI === 'function') {
+            global.StudioAssist.resetSceneSelectionUI();
+        }
         saveWidgetSettings(true);
     }
+
+    global.hideAllStudioOverlays = () => applyCleanOverlaysOffState(true);
 
     function hideAllOverlaysForCleanCameraStart() {
         applyCleanOverlaysOffState();

@@ -928,9 +928,66 @@
     }
 
     // ------------------------------------------------------------------
-    // 2. R2: 장면(Scene) 원클릭 프리셋
+    // 2. R2: 장면(Scene) 원클릭 프리셋 팝오버
     // ------------------------------------------------------------------
     let activeSceneId = '';
+    let userSelectedSceneThisSession = false;
+    let scenePopoverEventsBound = false;
+
+    function isScenePresetPopoverOpen() {
+        const pop = document.getElementById('scenePresetBar');
+        return !!(pop && pop.classList && pop.classList.contains('open'));
+    }
+
+    function openScenePresetPopover() {
+        const pop = document.getElementById('scenePresetBar');
+        const btn = document.getElementById('btnScenePresetPopover');
+        if (pop) {
+            if (pop.classList) pop.classList.add('open');
+            pop.setAttribute('aria-hidden', 'false');
+        }
+        if (btn) btn.setAttribute('aria-expanded', 'true');
+    }
+
+    function closeScenePresetPopover() {
+        const pop = document.getElementById('scenePresetBar');
+        const btn = document.getElementById('btnScenePresetPopover');
+        if (pop) {
+            if (pop.classList) pop.classList.remove('open');
+            pop.setAttribute('aria-hidden', 'true');
+        }
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+
+    function toggleScenePresetPopover() {
+        if (isScenePresetPopoverOpen()) {
+            closeScenePresetPopover();
+        } else {
+            openScenePresetPopover();
+        }
+    }
+
+    function bindScenePopoverEvents() {
+        if (scenePopoverEventsBound) return;
+        scenePopoverEventsBound = true;
+        if (typeof document.addEventListener !== 'function') return;
+
+        document.addEventListener('click', (evt) => {
+            if (!isScenePresetPopoverOpen()) return;
+            const wrap = document.getElementById('scenePresetPopoverWrap');
+            if (wrap && typeof wrap.contains === 'function' && evt && evt.target && wrap.contains(evt.target)) {
+                return;
+            }
+            closeScenePresetPopover();
+        });
+
+        document.addEventListener('keydown', (evt) => {
+            if (!isScenePresetPopoverOpen()) return;
+            if (evt && evt.key === 'Escape') {
+                closeScenePresetPopover();
+            }
+        });
+    }
 
     function syncSceneButtonsUI(sceneId, sceneLabel) {
         activeSceneId = String(sceneId || '');
@@ -941,8 +998,25 @@
         });
         const badge = document.getElementById('activeSceneBadge');
         if (badge) {
-            badge.innerText = sceneLabel ? `🎬 ${sceneLabel}` : '🎬 기본 화면';
+            badge.innerText = sceneLabel ? String(sceneLabel) : '기본 화면';
         }
+        const triggerBtn = document.getElementById('btnScenePresetPopover');
+        if (triggerBtn && triggerBtn.classList) {
+            triggerBtn.classList.toggle('has-scene', !!activeSceneId);
+        }
+    }
+
+    function resetSceneSelectionUI() {
+        syncSceneButtonsUI('', '');
+    }
+
+    function clearAllOverlaysAndScene() {
+        if (typeof global.hideAllStudioOverlays === 'function') {
+            global.hideAllStudioOverlays();
+        }
+        resetSceneSelectionUI();
+        closeScenePresetPopover();
+        toast('🚫 모든 자막·오버레이를 숨겼습니다.');
     }
 
     function syncMirroredStudioControlsFromScene(data) {
@@ -1064,6 +1138,10 @@
             const res = await fetch('/api/studio/scenes');
             if (!res.ok) return null;
             const data = await res.json();
+            if (global.__studioCleanOverlaysApplied && !userSelectedSceneThisSession) {
+                resetSceneSelectionUI();
+                return data;
+            }
             if (data.active_scene && data.active_scene.scene_id) {
                 syncSceneButtonsUI(data.active_scene.scene_id, data.active_scene.label);
             }
@@ -1093,10 +1171,12 @@
                 return null;
             }
             const label = (data.active_scene && data.active_scene.label) || targetId;
+            userSelectedSceneThisSession = true;
             if (typeof global.__markStudioOverlayTouched === 'function') global.__markStudioOverlayTouched();
             syncSceneButtonsUI(targetId, label);
             syncMirroredStudioControlsFromScene(data);
             broadcastSceneSyncToOverlay(data);
+            closeScenePresetPopover();
             toast(`🎬 장면 전환: [${label}] 프리셋이 적용되었습니다.`);
             return data;
         } catch (e) {
@@ -1178,7 +1258,12 @@
         getLatestPreflight: () => latestPreflightResult,
         getClientMediaSignals,
         applyScenePreset,
-        loadScenePresets
+        loadScenePresets,
+        openScenePresetPopover,
+        closeScenePresetPopover,
+        toggleScenePresetPopover,
+        resetSceneSelectionUI,
+        clearAllOverlaysAndScene
     };
 
     global.StudioAssist = StudioAssist;
@@ -1187,7 +1272,12 @@
         openPrepWizard,
         closePrepWizard,
         applyScenePreset,
-        loadScenePresets
+        loadScenePresets,
+        openScenePresetPopover,
+        closeScenePresetPopover,
+        toggleScenePresetPopover,
+        resetSceneSelectionUI,
+        clearAllOverlaysAndScene
     });
 
     // 즉시 또는 DOMContentLoaded 시 가드 설치 (unified_studio_obs.js 로드 순서 무관 보호)
@@ -1196,6 +1286,7 @@
     document.addEventListener('DOMContentLoaded', () => {
         installBroadcastStartGuard();
         bindWizardDomEvents();
+        bindScenePopoverEvents();
         evaluatePreflightChecks();
         loadScenePresets();
         syncWizardPollTimer();

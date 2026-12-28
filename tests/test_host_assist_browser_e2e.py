@@ -582,6 +582,8 @@ def test_r2_scene_preset_buttons_sync_studio_and_overlay(tenant_server):
                 ("closing", "마감 임박", "vivid-pink", True, True),
             ]
             for sid, label, theme, show_pinned, show_timer in cases:
+                studio_page.click("#btnScenePresetPopover")
+                studio_page.wait_for_selector("#scenePresetBar.open", state="visible")
                 with studio_page.expect_response(
                     lambda r: r.url.endswith("/api/studio/scene") and r.request.method == "POST"
                 ) as sc_resp:
@@ -589,8 +591,13 @@ def test_r2_scene_preset_buttons_sync_studio_and_overlay(tenant_server):
                 assert sc_resp.value.status == 200
 
                 studio_page.wait_for_function(
-                    f"() => document.getElementById('btnScene_{sid}')?.classList.contains('active')"
+                    f"""() => {{
+                        const pop = document.getElementById('scenePresetBar');
+                        const btn = document.getElementById('btnScene_{sid}');
+                        return btn?.classList.contains('active') && pop && !pop.classList.contains('open');
+                    }}"""
                 )
+                assert label in studio_page.locator("#activeSceneBadge").inner_text()
                 assert studio_page.locator("#themeSelect").input_value() == theme
                 assert studio_page.locator("#togglePinnedQuick").is_checked() is show_pinned
                 assert studio_page.locator("#toggleTimerQuick").is_checked() is show_timer

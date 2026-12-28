@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <link rel="stylesheet" href="/static/css/light_theme.css">
-    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261228c">
+    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261228d">
     <script src="/static/js/studio_common.js"></script>
     <script src="/static/js/local_agent_bridge.js?v=20261223b"></script>
 </head>
@@ -663,8 +663,8 @@
 
                     <!-- 상단 빠른 화면 제어 바 (#obsQuickOverlayBar) -->
                     <div id="obsQuickOverlayBar" class="obs-quick-bar" aria-label="상단 빠른 화면 제어">
-                        <div class="obs-quick-toggle">
-                            <span class="obs-quick-label">📦 제품 보이기 / 숨기기</span>
+                        <div class="obs-quick-toggle" title="방송 화면에 상품 카드 보이기 / 숨기기">
+                            <span class="obs-quick-label">📦 제품</span>
                             <div class="obs-quick-controls">
                                 <span id="productQuickStatusBadge" class="obs-quick-badge is-off">숨김</span>
                                 <label class="switch" title="방송 화면에 상품 카드 보이기 / 숨기기">
@@ -673,8 +673,8 @@
                                 </label>
                             </div>
                         </div>
-                        <div class="obs-quick-toggle">
-                            <span class="obs-quick-label">📢 자막 보이기 / 숨기기</span>
+                        <div class="obs-quick-toggle" title="상단 안내 자막 보이기 / 숨기기">
+                            <span class="obs-quick-label">📢 자막</span>
                             <div class="obs-quick-controls">
                                 <span id="tickerQuickStatusBadge" class="obs-quick-badge is-off">숨김</span>
                                 <label class="switch" title="상단 안내 자막 표시 켜기/끄기">
@@ -687,6 +687,50 @@
                             <span class="obs-quick-picker-title">🛍️ 제품 선택</span>
                             <span id="quickSelectedProductLabel" class="obs-quick-picker-label">선택 없음</span>
                         </button>
+
+                        <!-- R2: 장면 프리셋 팝오버 트리거 & 드롭다운 (#btnScenePresetPopover / #scenePresetBar) -->
+                        <div class="scene-preset-popover-wrap" id="scenePresetPopoverWrap">
+                            <button type="button" id="btnScenePresetPopover" class="obs-quick-scene-btn"
+                                    onclick="window.StudioAssist && window.StudioAssist.toggleScenePresetPopover()"
+                                    aria-haspopup="true" aria-expanded="false" aria-controls="scenePresetBar"
+                                    title="방송 장면 프리셋을 팝업으로 빠르게 전환합니다">
+                                <span class="obs-quick-picker-title">🎬 장면</span>
+                                <span class="obs-quick-scene-right">
+                                    <span id="activeSceneBadge" class="obs-quick-scene-label">기본 화면</span>
+                                    <span class="obs-quick-scene-caret" aria-hidden="true">▾</span>
+                                </span>
+                            </button>
+
+                            <div id="scenePresetBar" class="scene-preset-popover" role="dialog" aria-label="방송 장면 원클릭 프리셋" aria-hidden="true">
+                                <div class="scene-preset-popover-header">
+                                    <span class="scene-preset-title">🎬 장면 프리셋</span>
+                                    <button type="button" id="btnCloseScenePresetPopover" class="scene-preset-close-btn"
+                                            onclick="window.StudioAssist && window.StudioAssist.closeScenePresetPopover()" aria-label="닫기">✕</button>
+                                </div>
+                                <div class="scene-preset-btn-group">
+                                    <button type="button" id="btnScene_waiting" class="scene-preset-btn" data-scene-id="waiting" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('waiting')">
+                                        <span class="scene-preset-btn-main">⏳ 대기</span>
+                                        <span class="scene-preset-btn-sub">방송 시작 전 안내</span>
+                                    </button>
+                                    <button type="button" id="btnScene_opening" class="scene-preset-btn" data-scene-id="opening" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('opening')">
+                                        <span class="scene-preset-btn-main">🎉 오프닝</span>
+                                        <span class="scene-preset-btn-sub">환영 자막 · 타이머</span>
+                                    </button>
+                                    <button type="button" id="btnScene_showcase" class="scene-preset-btn" data-scene-id="showcase" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('showcase')">
+                                        <span class="scene-preset-btn-main">📌 상품 소개</span>
+                                        <span class="scene-preset-btn-sub">상품 카드 · 안내 자막</span>
+                                    </button>
+                                    <button type="button" id="btnScene_closing" class="scene-preset-btn" data-scene-id="closing" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('closing')">
+                                        <span class="scene-preset-btn-main">🔥 마감 임박</span>
+                                        <span class="scene-preset-btn-sub">강조 테마 · 마감 타이머</span>
+                                    </button>
+                                </div>
+                                <button type="button" id="btnSceneClearAllOverlays" class="scene-preset-clear-btn"
+                                        onclick="window.StudioAssist && window.StudioAssist.clearAllOverlaysAndScene()">
+                                    🚫 모든 자막·오버레이 숨기기 (기본 화면)
+                                </button>
+                            </div>
+                        </div>
                     </div>
 
                     <div id="camQuickControlStrip" class="cam-quick-control-strip">
@@ -827,18 +871,6 @@
                                 📊 진단 열기
                             </button>
                         </div>
-                    </div>
-
-                    <!-- R2: 장면(Scene) 원클릭 프리셋 바 (#scenePresetBar — #ytMonitorTelemetryBar 아래 배치) -->
-                    <div id="scenePresetBar" class="scene-preset-bar" role="group" aria-label="방송 장면 원클릭 프리셋">
-                        <span class="scene-preset-title">🎬 장면 프리셋</span>
-                        <div class="scene-preset-btn-group">
-                            <button type="button" id="btnScene_waiting" class="scene-preset-btn" data-scene-id="waiting" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('waiting')">⏳ 대기</button>
-                            <button type="button" id="btnScene_opening" class="scene-preset-btn" data-scene-id="opening" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('opening')">🎉 오프닝</button>
-                            <button type="button" id="btnScene_showcase" class="scene-preset-btn" data-scene-id="showcase" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('showcase')">📌 상품 소개</button>
-                            <button type="button" id="btnScene_closing" class="scene-preset-btn" data-scene-id="closing" onclick="window.StudioAssist && window.StudioAssist.applyScenePreset('closing')">🔥 마감 임박</button>
-                        </div>
-                        <span id="activeSceneBadge" class="ax-pill-muted">🎬 기본 화면</span>
                     </div>
                 </div>
 
@@ -2801,10 +2833,10 @@
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
     <script src="/static/js/unified_studio_broadcast.js?v=20261228b"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261228b"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261228c"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>
-    <script src="/static/js/studio_assist.js?v=20261228c"></script>
+    <script src="/static/js/studio_assist.js?v=20261228d"></script>
 </body>
 </html>

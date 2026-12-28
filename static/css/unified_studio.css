@@ -2151,31 +2151,32 @@ button.yt-tel-pill:hover {
 
 .obs-quick-bar {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
-    padding: 5px 6px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+    padding: 4px 6px;
     background: var(--ax-surface-secondary);
     border: 1px solid var(--ax-border-subtle);
     border-radius: var(--ax-radius-control);
     width: 100%;
     min-width: 0;
     flex-shrink: 0;
+    position: relative;
 }
 
 .obs-quick-toggle {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
-    padding: 5px 9px;
+    padding: 4px 7px;
     background: var(--ax-surface-primary);
     border: 1px solid var(--ax-border-subtle);
     border-radius: 8px;
 }
 
 .obs-quick-label {
-    font-size: 0.76rem;
+    font-size: 0.74rem;
     font-weight: 800;
     color: var(--ax-text-primary);
     white-space: nowrap;
@@ -2187,7 +2188,7 @@ button.yt-tel-pill:hover {
 .obs-quick-controls {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     flex-shrink: 0;
 }
 
@@ -2195,9 +2196,9 @@ button.yt-tel-pill:hover {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 2px 8px;
+    padding: 2px 6px;
     border-radius: 999px;
-    font-size: 0.68rem;
+    font-size: 0.66rem;
     font-weight: 700;
     white-space: nowrap;
     border: 1px solid transparent;
@@ -2217,9 +2218,9 @@ button.yt-tel-pill:hover {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
-    padding: 5px 10px;
+    padding: 4px 8px;
     background: var(--ax-accent-soft);
     border: 1px solid var(--ax-accent-border);
     border-radius: 8px;
@@ -2250,16 +2251,16 @@ button.yt-tel-pill:hover {
 }
 
 .obs-quick-picker-title {
-    font-size: 0.76rem;
+    font-size: 0.74rem;
     font-weight: 800;
     white-space: nowrap;
     flex-shrink: 0;
 }
 
 .obs-quick-picker-label {
-    font-size: 0.7rem;
+    font-size: 0.68rem;
     font-weight: 700;
-    padding: 2px 7px;
+    padding: 2px 6px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.88);
     color: var(--ax-accent-primary);
@@ -2268,13 +2269,95 @@ button.yt-tel-pill:hover {
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
-    max-width: 140px;
+    max-width: 96px;
 }
 
 .obs-quick-picker-btn.has-product .obs-quick-picker-label {
     background: rgba(255, 255, 255, 0.18);
     color: #ffffff;
     border-color: rgba(255, 255, 255, 0.35);
+}
+
+.scene-preset-popover-wrap {
+    position: relative;
+    min-width: 0;
+    display: flex;
+}
+
+.obs-quick-scene-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+    padding: 4px 8px;
+    background: var(--ax-accent-soft);
+    border: 1px solid var(--ax-accent-border);
+    border-radius: 8px;
+    color: var(--ax-accent-primary);
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    font-family: inherit;
+}
+
+.obs-quick-scene-btn:hover {
+    background: #e0e7ff;
+    border-color: var(--ax-accent-primary);
+}
+
+.obs-quick-scene-btn:active {
+    transform: translateY(1px);
+}
+
+.obs-quick-scene-btn.has-scene {
+    background: var(--ax-accent-primary);
+    border-color: var(--ax-accent-primary);
+    color: #ffffff;
+}
+
+.obs-quick-scene-btn.has-scene:hover {
+    background: var(--ax-accent-hover);
+    border-color: var(--ax-accent-hover);
+}
+
+.obs-quick-scene-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+}
+
+.obs-quick-scene-label {
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.88);
+    color: var(--ax-accent-primary);
+    border: 1px solid var(--ax-accent-border);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    max-width: 78px;
+}
+
+.obs-quick-scene-btn.has-scene .obs-quick-scene-label {
+    background: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.35);
+}
+
+.obs-quick-scene-caret {
+    font-size: 0.68rem;
+    line-height: 1;
+    flex-shrink: 0;
+    transition: transform 0.15s ease;
+}
+
+.obs-quick-scene-btn[aria-expanded="true"] .obs-quick-scene-caret {
+    transform: rotate(180deg);
 }
 
 .studio-tabs {
@@ -3273,12 +3356,19 @@ details.advanced-accordion > .advanced-accordion-body {
     }
 
     .header-more-popover,
-    .chat-view-popover {
+    .chat-view-popover,
+    .scene-preset-popover {
         max-width: calc(100vw - 16px);
     }
 }
 
 @media (max-width: 767px) {
+    .obs-quick-bar {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 4px;
+        padding: 4px;
+    }
+
     .cam-quick-control-strip {
         padding: 4px;
         gap: 4px;
@@ -3422,17 +3512,18 @@ details.advanced-accordion > .advanced-accordion-body {
 
 @media (max-width: 520px) {
     .obs-quick-bar {
-        grid-template-columns: 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 4px;
         padding: 4px;
     }
 
     .obs-quick-toggle {
-        padding: 4px 8px;
+        padding: 4px 6px;
     }
 
-    .obs-quick-picker-btn {
-        padding: 5px 8px;
+    .obs-quick-picker-btn,
+    .obs-quick-scene-btn {
+        padding: 4px 6px;
     }
 
     .quick-product-modal-card {
@@ -3858,47 +3949,99 @@ details.advanced-accordion > .advanced-accordion-body {
     box-shadow: none !important;
 }
 
-/* R2: 장면(Scene) 원클릭 프리셋 바 (#scenePresetBar) */
-.scene-preset-bar {
-    width: 100%;
-    background: var(--ax-surface-secondary);
-    border: 1px solid var(--ax-border-subtle);
-    border-radius: var(--ax-radius-control);
-    padding: 5px 8px;
+/* R2: 장면(Scene) 원클릭 프리셋 팝오버 (#scenePresetBar) */
+.scene-preset-popover {
+    display: none;
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 220;
+    width: 296px;
+    max-width: calc(100vw - 24px);
+    background: var(--ax-surface-primary);
+    border: 1px solid var(--ax-border-strong);
+    border-radius: 12px;
+    padding: 10px;
+    box-shadow: 0 14px 32px rgba(15, 23, 42, 0.18);
+    flex-direction: column;
+    gap: 8px;
+}
+
+.scene-preset-popover.open {
+    display: flex;
+}
+
+.scene-preset-popover-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    flex-wrap: wrap;
 }
 
 .scene-preset-title {
-    font-size: 0.73rem;
+    font-size: 0.78rem;
     font-weight: 900;
     color: var(--ax-text-primary);
     white-space: nowrap;
 }
 
-.scene-preset-btn-group {
-    display: flex;
+.scene-preset-close-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    border: 1px solid var(--ax-border-subtle);
+    background: var(--ax-surface-secondary);
+    color: var(--ax-text-secondary);
+    font-size: 0.72rem;
+    font-weight: 800;
+    display: inline-flex;
     align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-    flex: 1;
-    min-width: 0;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    line-height: 1;
+}
+
+.scene-preset-close-btn:hover {
+    background: var(--ax-surface-tertiary);
+    color: var(--ax-text-primary);
+}
+
+.scene-preset-btn-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
 }
 
 .scene-preset-btn {
-    background: var(--ax-surface-primary);
-    border: 1.5px solid var(--ax-border-strong);
+    background: var(--ax-surface-secondary);
+    border: 1.5px solid var(--ax-border-subtle);
     color: var(--ax-text-primary);
-    font-size: 0.72rem;
-    font-weight: 800;
-    padding: 4px 10px;
-    border-radius: 8px;
+    padding: 8px 9px;
+    border-radius: 9px;
     cursor: pointer;
-    white-space: nowrap;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    text-align: left;
     transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.scene-preset-btn-main {
+    font-size: 0.76rem;
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+.scene-preset-btn-sub {
+    font-size: 0.66rem;
+    font-weight: 600;
+    color: var(--ax-text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
 }
 
 .scene-preset-btn:hover {
@@ -3912,6 +4055,30 @@ details.advanced-accordion > .advanced-accordion-body {
     border-color: var(--ax-accent-primary);
     color: #ffffff;
     box-shadow: 0 1px 3px rgba(79, 70, 229, 0.25);
+}
+
+.scene-preset-btn.active .scene-preset-btn-sub {
+    color: rgba(255, 255, 255, 0.85);
+}
+
+.scene-preset-clear-btn {
+    width: 100%;
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px dashed var(--ax-border-strong);
+    background: var(--ax-surface-secondary);
+    color: var(--ax-text-secondary);
+    cursor: pointer;
+    font-family: inherit;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.scene-preset-clear-btn:hover {
+    background: var(--ax-live-soft);
+    border-color: #fda4af;
+    color: #be123c;
 }
 
 /* R3: 관제탑 빠른 오디오 바 (#studioAudioQuickBar) & 효과음/BGM 카드 (단일 행 고정) */
