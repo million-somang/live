@@ -1759,12 +1759,21 @@ def api_sync_pull_now():
             return jsonify({"status": "error", "code": "CSRF_INVALID", "message": "CSRF 보안 토큰 검증에 실패했습니다."}), 403
 
     ok = pull_sync_from_obs_server(force=True)
+    obs_synced = 0
+    if has_request_context() and getattr(g, "tenant_slug", None):
+        obs_synced = _sync_all_tenant_mall_products_to_obs()
+        ok = True
     prods = mall_database.get_all_mall_products()
     return jsonify({
         "status": "ok",
         "pulled": ok,
+        "obs_synced": obs_synced,
         "product_count": len(prods),
-        "message": f"OBS 서버와 상품 {len(prods)}건 동기화가 완료되었습니다."
+        "message": (
+            f"동일 테넌트 OBS 재고 DB로 상품 {obs_synced}건 동기화가 완료되었습니다."
+            if (has_request_context() and getattr(g, "tenant_slug", None))
+            else f"OBS 서버와 상품 {len(prods)}건 동기화가 완료되었습니다."
+        ),
     }), 200
 
 
@@ -2499,8 +2508,15 @@ def api_mall_admin_apply_discount():
 
     res = mall_database.apply_mall_discount_rate(discount_pct)
 
-    # Phase 1: 교차 DB(live_commerce.db) 직접 수정 차단 — 본사 shopping_mall.db만 갱신
+    # 본사(HQ) 단독 모드는 교차 DB(live_commerce.db) 직접 수정 차단 유지.
+    # 분양 테넌트 컨텍스트일 때만 동일 테넌트의 obs.db에 할인 가격을 반영.
     obs_updated = 0
+    obs_db_path = _get_obs_db_path()
+    if obs_db_path:
+        tenant_prods = mall_database.get_all_mall_products(include_drafts=False)
+        for p in tenant_prods:
+            if _sync_mall_product_to_obs_db("upsert", product=p):
+                obs_updated += 1
 
     mall_ops.log_current_admin_action(
         action="BULK_DISCOUNT_APPLY",
@@ -2521,8 +2537,37 @@ def api_mall_admin_apply_discount():
 
 
 def _get_obs_db_path() -> str:
-    """Phase 1: 교차 DB(live_commerce.db) 직접 경로 반환 차단."""
-    return ""
+    """
+    Phase 1: 본사(HQ) 단독 모드에서는 교차 DB(live_commerce.db) 직접 경로 반환 차단.
+    분양 테넌트 요청 컨텍스트에서는 동일 테넌트 전용 obs.db 경로만 반환합니다.
+    """
+    if not (has_request_context() and getattr(g, "tenant_slug", None)):
+        return ""
+    slug = str(g.tenant_slug).strip().lower()
+    if not slug:
+        return ""
+    tenant_row = getattr(g, "tenant", None)
+    obs_db_path = str((tenant_row or {}).get("obs_db_path") or "").strip()
+    if not obs_db_path:
+        obs_db_path = os.path.abspath(
+            os.path.join(BASE_DIR, "..", "data", "tenants", slug, "obs.db")
+        )
+    return obs_db_path if os.path.exists(obs_db_path) else ""
+
+
+def _normalize_tenant_obs_image_url(img_url: str, tenant_slug: str) -> str:
+    """테넌트 mall.db의 /static/uploads/products/<fname> 경로를 OBS 정적 서빙 경로로 정규화합니다."""
+    raw = str(img_url or "").strip()
+    slug = str(tenant_slug or "").strip().lower()
+    if not raw or not slug:
+        return raw
+    if raw.startswith("http://") or raw.startswith("https://") or raw.startswith("/static/uploads/tenants/"):
+        return raw
+    if raw.startswith("/static/uploads/products/"):
+        fname = os.path.basename(raw.split("?")[0])
+        if fname:
+            return f"/static/uploads/tenants/{slug}/products/{fname}"
+    return raw
 
 
 def _copy_mall_image_to_obs(img_url: str):
@@ -2537,8 +2582,186 @@ def _sync_mall_product_to_obs_db(
     deleted_obs_id=None,
     deleted_category=None
 ) -> bool:
-    """Phase 1: 교차 DB(live_commerce.db) 양방향 직접 쓰기 차단."""
-    return False
+    """
+    분양 테넌트 요청 컨텍스트에서 동일 테넌트 obs.db로 상품 변경을 동기화합니다.
+    본사(HQ) 단독 모드에서는 Phase 1 격리 규칙에 따라 즉시 False를 반환합니다.
+    """
+    if not (has_request_context() and getattr(g, "tenant_slug", None)):
+        return False
+    tenant_slug = str(g.tenant_slug).strip().lower()
+    obs_db_path = _get_obs_db_path()
+    if not obs_db_path or not os.path.exists(obs_db_path):
+        return False
+
+    conn = None
+    try:
+        conn = sqlite3.connect(obs_db_path, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        cur = conn.cursor()
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='products'")
+        if not cur.fetchone():
+            return False
+
+        for col_name, col_def in (
+            ("category", "TEXT DEFAULT ''"),
+            ("live_price", "INTEGER DEFAULT 0"),
+            ("consumer_price", "INTEGER DEFAULT 0"),
+            ("cost_price", "INTEGER DEFAULT 0"),
+            ("detail_content", "TEXT DEFAULT ''"),
+            ("detail_images", "TEXT DEFAULT '[]'"),
+            ("shipping_info", "TEXT DEFAULT ''"),
+            ("exchange_return_info", "TEXT DEFAULT ''"),
+            ("non_returnable_info", "TEXT DEFAULT ''"),
+            ("as_info", "TEXT DEFAULT ''"),
+        ):
+            try:
+                cur.execute(f"ALTER TABLE products ADD COLUMN {col_name} {col_def}")
+            except sqlite3.OperationalError:
+                pass
+
+        if action == "upsert" and isinstance(product, dict):
+            num = int(product["num"])
+            obs_id = int(product.get("obs_product_id") or 0)
+            row = None
+            if obs_id > 0:
+                cur.execute("SELECT id, num, cost_price FROM products WHERE id = ?", (obs_id,))
+                row = cur.fetchone()
+            if not row:
+                cur.execute("SELECT id, num, cost_price FROM products WHERE num = ?", (num,))
+                row = cur.fetchone()
+
+            norm_image_url = _normalize_tenant_obs_image_url(
+                str(product.get("image_url") or ""), tenant_slug
+            )
+            norm_detail_images = [
+                _normalize_tenant_obs_image_url(str(d_u or ""), tenant_slug)
+                for d_u in mall_database.parse_detail_images(product.get("detail_images"))
+            ]
+            detail_imgs_json = json.dumps(norm_detail_images, ensure_ascii=False)
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            price_val = int(product.get("price") or 0)
+            live_price_val = int(product.get("live_price") or price_val)
+            consumer_price_val = int(product.get("consumer_price") or price_val)
+            cost_price_val = int(product.get("cost_price") or 0)
+
+            if row:
+                target_obs_id = int(row["id"])
+                if int(row["num"]) != num:
+                    cur.execute("SELECT id FROM products WHERE num = ? AND id != ?", (num, target_obs_id))
+                    conflict_row = cur.fetchone()
+                    if conflict_row:
+                        cur.execute("SELECT COALESCE(MAX(num), 0) + 1 FROM products")
+                        free_num = int(cur.fetchone()[0] or (num + 1))
+                        cur.execute("UPDATE products SET num = ? WHERE id = ?", (free_num, int(conflict_row["id"])))
+                cur.execute("""
+                    UPDATE products
+                    SET num = ?, name = ?, category = ?, price = ?, live_price = ?, consumer_price = ?,
+                        cost_price = ?, image_url = ?, specs = ?, detail_content = ?, detail_images = ?,
+                        shipping_info = ?, exchange_return_info = ?, non_returnable_info = ?, as_info = ?
+                    WHERE id = ?
+                """, (
+                    num,
+                    str(product.get("name") or ""),
+                    str(product.get("category") or "").strip().upper(),
+                    price_val,
+                    live_price_val,
+                    consumer_price_val,
+                    cost_price_val,
+                    norm_image_url,
+                    str(product.get("specs") or ""),
+                    str(product.get("detail_content") or ""),
+                    detail_imgs_json,
+                    str(product.get("shipping_info") or ""),
+                    str(product.get("exchange_return_info") or ""),
+                    str(product.get("non_returnable_info") or ""),
+                    str(product.get("as_info") or ""),
+                    target_obs_id,
+                ))
+            else:
+                cur.execute("""
+                    INSERT INTO products
+                    (num, name, category, price, live_price, consumer_price, cost_price,
+                     image_url, specs, detail_content, detail_images,
+                     shipping_info, exchange_return_info, non_returnable_info, as_info, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    num,
+                    str(product.get("name") or ""),
+                    str(product.get("category") or "").strip().upper(),
+                    price_val,
+                    live_price_val,
+                    consumer_price_val,
+                    cost_price_val,
+                    norm_image_url,
+                    str(product.get("specs") or ""),
+                    str(product.get("detail_content") or ""),
+                    detail_imgs_json,
+                    str(product.get("shipping_info") or ""),
+                    str(product.get("exchange_return_info") or ""),
+                    str(product.get("non_returnable_info") or ""),
+                    str(product.get("as_info") or ""),
+                    now_str,
+                ))
+                target_obs_id = int(cur.lastrowid or 0)
+
+            cur.execute("DELETE FROM product_options WHERE product_id = ?", (target_obs_id,))
+            opts = product.get("options") or [{"color": "기본", "size": "FREE", "stock": 10}]
+            for opt in opts:
+                cur.execute("""
+                    INSERT OR REPLACE INTO product_options (product_id, color, size, stock)
+                    VALUES (?, ?, ?, ?)
+                """, (
+                    target_obs_id,
+                    str(opt.get("color") or "-").strip() or "-",
+                    str(opt.get("size") or "-").strip() or "-",
+                    max(0, int(opt.get("stock") or 0)),
+                ))
+            conn.commit()
+            if product.get("id") and int(product.get("obs_product_id") or 0) != target_obs_id:
+                mall_database.set_mall_product_obs_id(int(product["id"]), target_obs_id)
+            return True
+
+        elif action == "delete":
+            if deleted_obs_id and int(deleted_obs_id) > 0:
+                cur.execute("DELETE FROM products WHERE id = ?", (int(deleted_obs_id),))
+            elif deleted_num is not None:
+                cur.execute("DELETE FROM products WHERE num = ?", (int(deleted_num),))
+            conn.commit()
+            return True
+
+        elif action == "category_delete":
+            if deleted_category:
+                cur.execute(
+                    "UPDATE products SET category = 'ETC' WHERE UPPER(COALESCE(category, '')) = UPPER(?)",
+                    (str(deleted_category).strip(),),
+                )
+                conn.commit()
+            return True
+
+        return False
+    except Exception as exc:
+        print(f"[ShoppingMall] 테넌트({tenant_slug}) OBS 동기화 실패 ({action}): {exc}")
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _sync_all_tenant_mall_products_to_obs() -> int:
+    """현재 테넌트의 mall.db 비임시 전체 상품을 동일 테넌트의 obs.db로 일괄 동기화합니다."""
+    if not (has_request_context() and getattr(g, "tenant_slug", None)):
+        return 0
+    if not _get_obs_db_path():
+        return 0
+    synced = 0
+    for p in mall_database.get_all_mall_products(include_drafts=False):
+        if _sync_mall_product_to_obs_db("upsert", product=p):
+            synced += 1
+    return synced
 
 
 @app.route("/api/admin/categories", methods=["GET"])
@@ -2725,8 +2948,16 @@ def api_mall_admin_products_update():
     if not res.get("ok"):
         return jsonify({"status": "error", "message": res.get("message", "상품 수정 실패")}), 400
     prod = res.get("product")
-    if prod and not prod.get("is_draft"):
-        _sync_mall_product_to_obs_db("upsert", product=prod)
+    if prod:
+        if not prod.get("is_draft"):
+            _sync_mall_product_to_obs_db("upsert", product=prod)
+        elif int(prod.get("obs_product_id") or 0) > 0:
+            if _sync_mall_product_to_obs_db(
+                "delete",
+                deleted_num=prod.get("num"),
+                deleted_obs_id=prod.get("obs_product_id"),
+            ):
+                mall_database.set_mall_product_obs_id(int(prod["id"]), 0)
     refreshed = mall_database.get_mall_product_by_num(prod["num"], include_drafts=True) if prod else None
     cats = mall_database.get_mall_categories(active_only=False)
     final_prod = refreshed or prod or {}

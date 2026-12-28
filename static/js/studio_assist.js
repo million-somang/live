@@ -519,18 +519,23 @@
         const mainSel = document.getElementById('productSelect');
         const prevWizVal = wizSel.value || (mainSel ? mainSel.value : '');
 
-        if (mainSel && mainSel.options && mainSel.options.length > 1) {
-            wizSel.innerHTML = '';
-            for (let i = 0; i < mainSel.options.length; i += 1) {
-                const srcOpt = mainSel.options[i];
-                const opt = document.createElement('option');
-                opt.value = srcOpt.value;
-                opt.text = srcOpt.text;
-                wizSel.appendChild(opt);
+        if (typeof global.loadProductList === 'function') {
+            try {
+                await global.loadProductList();
+            } catch (e) {}
+            if (mainSel && mainSel.options && mainSel.options.length > 1) {
+                wizSel.innerHTML = '';
+                for (let i = 0; i < mainSel.options.length; i += 1) {
+                    const srcOpt = mainSel.options[i];
+                    const opt = document.createElement('option');
+                    opt.value = srcOpt.value;
+                    opt.text = srcOpt.text;
+                    wizSel.appendChild(opt);
+                }
+                if (prevWizVal) wizSel.value = prevWizVal;
+                if (!wizSel.value && mainSel.value) wizSel.value = mainSel.value;
+                return;
             }
-            if (prevWizVal) wizSel.value = prevWizVal;
-            if (!wizSel.value && mainSel.value) wizSel.value = mainSel.value;
-            return;
         }
 
         try {
@@ -538,17 +543,25 @@
             if (!res.ok) return;
             const data = await res.json();
             const products = data.products || data.items || [];
-            wizSel.innerHTML = '<option value="">-- 소개할 상품을 선택하세요 --</option>';
-            products.forEach((p) => {
-                const opt = document.createElement('option');
-                const pNum = p.num || p.db_id;
-                opt.value = pNum;
-                const stock = p.total_stock !== undefined ? p.total_stock : 0;
-                const priceFormatted = Number(p.price || 0).toLocaleString();
-                opt.text = `${pNum}번: ${p.name} (${priceFormatted}원 | 잔여: ${stock}개)`;
-                wizSel.appendChild(opt);
-            });
-            if (prevWizVal) wizSel.value = prevWizVal;
+            const buildOptionsHtml = (targetSel) => {
+                if (!targetSel) return;
+                targetSel.innerHTML = '<option value="">-- 소개할 상품을 선택하세요 --</option>';
+                products.forEach((p) => {
+                    const opt = document.createElement('option');
+                    const pNum = p.num || p.db_id;
+                    opt.value = pNum;
+                    const stock = p.total_stock !== undefined ? p.total_stock : 0;
+                    const priceFormatted = Number(p.price || 0).toLocaleString();
+                    opt.text = `${pNum}번: ${p.name} (${priceFormatted}원 | 잔여: ${stock}개)`;
+                    targetSel.appendChild(opt);
+                });
+            };
+            buildOptionsHtml(wizSel);
+            if (mainSel) buildOptionsHtml(mainSel);
+            if (prevWizVal) {
+                wizSel.value = prevWizVal;
+                if (mainSel) mainSel.value = prevWizVal;
+            }
         } catch (e) {}
     }
 

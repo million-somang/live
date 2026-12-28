@@ -4138,9 +4138,219 @@ def api_orders_pending():
     }), 200
 
 
+def _normalize_tenant_obs_media_url(img_url: str, tenant_slug: str) -> str:
+    raw = str(img_url or "").strip()
+    slug = str(tenant_slug or "").strip().lower()
+    if not raw or not slug:
+        return raw
+    if raw.startswith("http://") or raw.startswith("https://") or raw.startswith("/static/uploads/tenants/"):
+        return raw
+    if raw.startswith("/static/uploads/products/"):
+        fname = os.path.basename(raw.split("?")[0])
+        if fname:
+            return f"/static/uploads/tenants/{slug}/products/{fname}"
+    return raw
+
+
+def _backfill_unsynced_tenant_mall_products_to_obs(tenant_row: Optional[dict]) -> int:
+    """
+    기존에 테넌트 mall.db에 등록되었지만 obs_product_id가 0(미동기화)인 비임시 상품을
+    동일 테넌트 obs.db로 1회 자동 백필하고 obs_product_id를 연결합니다.
+    """
+    if not isinstance(tenant_row, dict):
+        return 0
+    slug = str(tenant_row.get("tenant_slug") or "").strip().lower()
+    if not slug:
+        return 0
+    mall_db_path = str(tenant_row.get("mall_db_path") or "").strip()
+    obs_db_path = str(tenant_row.get("obs_db_path") or "").strip()
+    if not mall_db_path or not obs_db_path:
+        return 0
+    if not (os.path.exists(mall_db_path) and os.path.exists(obs_db_path)):
+        return 0
+    if os.path.abspath(mall_db_path) == os.path.abspath(obs_db_path):
+        return 0
+
+    mall_conn = None
+    obs_conn = None
+    try:
+        import sqlite3
+        mall_conn = sqlite3.connect(mall_db_path, timeout=5.0)
+        mall_conn.row_factory = sqlite3.Row
+        m_cur = mall_conn.cursor()
+        m_cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='mall_products'")
+        if not m_cur.fetchone():
+            return 0
+        m_cur.execute(
+            "SELECT COUNT(*) FROM mall_products WHERE COALESCE(is_draft, 0) = 0 AND COALESCE(obs_product_id, 0) = 0"
+        )
+        unsynced_cnt = int((m_cur.fetchone() or [0])[0] or 0)
+        if unsynced_cnt <= 0:
+            return 0
+
+        m_cur.execute("PRAGMA table_info(mall_products)")
+        mall_cols = {str(r[1]) for r in m_cur.fetchall()}
+        has_cost = "cost_price" in mall_cols
+        m_cur.execute(
+            "SELECT * FROM mall_products WHERE COALESCE(is_draft, 0) = 0 AND COALESCE(obs_product_id, 0) = 0 ORDER BY num ASC, id ASC"
+        )
+        rows = [dict(r) for r in m_cur.fetchall()]
+        if not rows:
+            return 0
+
+        obs_conn = sqlite3.connect(obs_db_path, timeout=10.0)
+        obs_conn.row_factory = sqlite3.Row
+        obs_conn.execute("PRAGMA foreign_keys = ON")
+        o_cur = obs_conn.cursor()
+        o_cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='products'")
+        if not o_cur.fetchone():
+            return 0
+        for col_name, col_def in (
+            ("category", "TEXT DEFAULT ''"),
+            ("live_price", "INTEGER DEFAULT 0"),
+            ("consumer_price", "INTEGER DEFAULT 0"),
+            ("cost_price", "INTEGER DEFAULT 0"),
+            ("detail_content", "TEXT DEFAULT ''"),
+            ("detail_images", "TEXT DEFAULT '[]'"),
+            ("shipping_info", "TEXT DEFAULT ''"),
+            ("exchange_return_info", "TEXT DEFAULT ''"),
+            ("non_returnable_info", "TEXT DEFAULT ''"),
+            ("as_info", "TEXT DEFAULT ''"),
+        ):
+            try:
+                o_cur.execute(f"ALTER TABLE products ADD COLUMN {col_name} {col_def}")
+            except sqlite3.OperationalError:
+                pass
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        linked_updates = []
+        for p in rows:
+            mall_pid = int(p["id"])
+            num = int(p["num"])
+            raw_detail = p.get("detail_images")
+            if isinstance(raw_detail, str):
+                try:
+                    parsed_detail = json.loads(raw_detail)
+                except Exception:
+                    parsed_detail = []
+            elif isinstance(raw_detail, list):
+                parsed_detail = raw_detail
+            else:
+                parsed_detail = []
+            if not isinstance(parsed_detail, list):
+                parsed_detail = []
+            norm_detail_json = json.dumps(
+                [_normalize_tenant_obs_media_url(str(u or ""), slug) for u in parsed_detail],
+                ensure_ascii=False,
+            )
+            norm_image = _normalize_tenant_obs_media_url(str(p.get("image_url") or ""), slug)
+            price_val = int(p.get("price") or 0)
+            live_price_val = int(p.get("live_price") or price_val)
+            consumer_price_val = int(p.get("consumer_price") or price_val)
+            cost_price_val = int(p.get("cost_price") or 0) if has_cost else 0
+
+            o_cur.execute("SELECT id FROM products WHERE num = ?", (num,))
+            existing = o_cur.fetchone()
+            if existing:
+                target_obs_id = int(existing["id"])
+                o_cur.execute("""
+                    UPDATE products
+                    SET name = ?, category = ?, price = ?, live_price = ?, consumer_price = ?,
+                        cost_price = ?, image_url = ?, specs = ?, detail_content = ?, detail_images = ?,
+                        shipping_info = ?, exchange_return_info = ?, non_returnable_info = ?, as_info = ?
+                    WHERE id = ?
+                """, (
+                    str(p.get("name") or ""),
+                    str(p.get("category") or "").strip().upper(),
+                    price_val,
+                    live_price_val,
+                    consumer_price_val,
+                    cost_price_val,
+                    norm_image,
+                    str(p.get("specs") or ""),
+                    str(p.get("detail_content") or ""),
+                    norm_detail_json,
+                    str(p.get("shipping_info") or ""),
+                    str(p.get("exchange_return_info") or ""),
+                    str(p.get("non_returnable_info") or ""),
+                    str(p.get("as_info") or ""),
+                    target_obs_id,
+                ))
+            else:
+                o_cur.execute("""
+                    INSERT INTO products
+                    (num, name, category, price, live_price, consumer_price, cost_price,
+                     image_url, specs, detail_content, detail_images,
+                     shipping_info, exchange_return_info, non_returnable_info, as_info, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    num,
+                    str(p.get("name") or ""),
+                    str(p.get("category") or "").strip().upper(),
+                    price_val,
+                    live_price_val,
+                    consumer_price_val,
+                    cost_price_val,
+                    norm_image,
+                    str(p.get("specs") or ""),
+                    str(p.get("detail_content") or ""),
+                    norm_detail_json,
+                    str(p.get("shipping_info") or ""),
+                    str(p.get("exchange_return_info") or ""),
+                    str(p.get("non_returnable_info") or ""),
+                    str(p.get("as_info") or ""),
+                    str(p.get("created_at") or now_str),
+                ))
+                target_obs_id = int(o_cur.lastrowid or 0)
+
+            m_cur.execute(
+                "SELECT color, size, stock FROM mall_product_options WHERE product_id = ? ORDER BY id ASC",
+                (mall_pid,),
+            )
+            opt_rows = m_cur.fetchall()
+            opts = [dict(r) for r in opt_rows] if opt_rows else [{"color": "기본", "size": "FREE", "stock": 10}]
+            o_cur.execute("DELETE FROM product_options WHERE product_id = ?", (target_obs_id,))
+            for opt in opts:
+                o_cur.execute("""
+                    INSERT OR REPLACE INTO product_options (product_id, color, size, stock)
+                    VALUES (?, ?, ?, ?)
+                """, (
+                    target_obs_id,
+                    str(opt.get("color") or "-").strip() or "-",
+                    str(opt.get("size") or "-").strip() or "-",
+                    max(0, int(opt.get("stock") or 0)),
+                ))
+            linked_updates.append((target_obs_id, mall_pid))
+
+        obs_conn.commit()
+        for target_obs_id, mall_pid in linked_updates:
+            m_cur.execute(
+                "UPDATE mall_products SET obs_product_id = ? WHERE id = ?",
+                (target_obs_id, mall_pid),
+            )
+        mall_conn.commit()
+        return len(linked_updates)
+    except Exception as exc:
+        _logger.warning("Tenant(%s) unsynced mall product backfill failed: %s", slug, exc)
+        return 0
+    finally:
+        if obs_conn is not None:
+            try:
+                obs_conn.close()
+            except Exception:
+                pass
+        if mall_conn is not None:
+            try:
+                mall_conn.close()
+            except Exception:
+                pass
+
+
 @app.route('/api/inventory/realtime', methods=['GET'])
 def api_inventory_realtime():
     """실시간 재고 관리 페이지용 경량 동기화 API (재고 목록 및 대기 주문 목록)"""
+    if getattr(g, "tenant_slug", None):
+        _backfill_unsynced_tenant_mall_products_to_obs(getattr(g, "tenant", None))
     return jsonify({
         "status": "ok",
         "total_stock": inventory_manager.get_total_stock(),
@@ -4578,6 +4788,8 @@ def api_overlay_ticker():
 @app.route('/api/products', methods=['GET'])
 def api_products_list():
     """오버레이 스튜디오 및 외부 클라이언트용 상품 및 실시간 재고 목록 API"""
+    if getattr(g, "tenant_slug", None):
+        _backfill_unsynced_tenant_mall_products_to_obs(getattr(g, "tenant", None))
     prods = database.get_all_products()
     return jsonify({
         "status": "ok",
@@ -5072,6 +5284,8 @@ def api_agent_cloud_config():
 @app.route('/api/mall/sync', methods=['POST'])
 def api_mall_manual_sync():
     """OBS 스튜디오에서 쇼핑몰 DB(로컬 또는 클라우드)로 전체 상품 및 현재 선택 상품을 즉시 동기화합니다."""
+    if getattr(g, "tenant_slug", None):
+        _backfill_unsynced_tenant_mall_products_to_obs(getattr(g, "tenant", None))
     snap = _collect_current_live_sync_snapshot()
     cnt = database.sync_all_products_to_shopping_mall(
         is_live=snap["is_live"],
