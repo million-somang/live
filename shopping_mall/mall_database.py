@@ -36,6 +36,59 @@ _mall_tenant_slug_ctx: ContextVar[Optional[str]] = ContextVar("mall_tenant_slug"
 _state_conds_lock = RLock()
 _tenant_state_conds: dict[str, Condition] = {}
 
+_sourcing_schema_lock = RLock()
+_ENSURED_SOURCING_SCHEMA_PATHS: set[str] = set()
+_SOURCING_MIGRATION_COLUMNS = (
+    ("mall_products", "seller_supply_price", "INTEGER NOT NULL DEFAULT 0"),
+    ("mall_products", "source_hq_product_id", "INTEGER NOT NULL DEFAULT 0"),
+    ("mall_products", "source_hq_product_num", "INTEGER NOT NULL DEFAULT 0"),
+    ("mall_products", "source_hq_price", "INTEGER NOT NULL DEFAULT 0"),
+    ("mall_products", "source_hq_cost_price", "INTEGER NOT NULL DEFAULT 0"),
+    ("mall_order_items", "source_hq_product_id", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def _ensure_sourcing_schema_once(conn: sqlite3.Connection, db_path: str) -> None:
+    """기존 레거시 테넌트/본사 DB에 신규 소싱 컬럼이 누락된 경우 경로당 1회 지연 마이그레이션합니다."""
+    is_memory = db_path == ":memory:"
+    norm_path = db_path if is_memory else os.path.abspath(db_path)
+    if not is_memory:
+        with _sourcing_schema_lock:
+            if norm_path in _ENSURED_SOURCING_SCHEMA_PATHS:
+                return
+
+    cur = conn.cursor()
+    cur.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('mall_products', 'mall_order_items')"
+    )
+    existing_tables = {str(row[0]) for row in cur.fetchall()}
+    if "mall_products" not in existing_tables:
+        return
+
+    table_cols: dict[str, set[str]] = {}
+    for tbl in ("mall_products", "mall_order_items"):
+        if tbl in existing_tables:
+            cur.execute(f"PRAGMA table_info({tbl})")
+            table_cols[tbl] = {str(row[1]) for row in cur.fetchall()}
+
+    changed = False
+    for tbl, col_name, col_def in _SOURCING_MIGRATION_COLUMNS:
+        cols = table_cols.get(tbl)
+        if cols is None or col_name in cols:
+            continue
+        try:
+            cur.execute(f"ALTER TABLE {tbl} ADD COLUMN {col_name} {col_def}")
+            changed = True
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+    if changed:
+        conn.commit()
+
+    if not is_memory:
+        with _sourcing_schema_lock:
+            _ENSURED_SOURCING_SCHEMA_PATHS.add(norm_path)
+
 
 def get_state_cond(tenant_key: Optional[str] = None) -> Condition:
     """테넌트 키('__hq__' 또는 tenant_slug)별 SSE 상태 조건변수를 반환합니다."""
@@ -350,6 +403,7 @@ def get_connection(db_path: Optional[str] = None):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    _ensure_sourcing_schema_once(conn, target_path)
     return conn
 
 
@@ -360,6 +414,10 @@ def get_mall_db(db_path: Optional[str] = None):
 
 def init_mall_db(db_path: Optional[str] = None, create_default_admin: bool = True):
     """쇼핑몰 전용 테이블 및 인덱스를 초기화합니다. db_path 지정 시 전역 MALL_DB_PATH를 변경하지 않고 해당 경로를 초기화합니다."""
+    resolved_init_path = str(db_path or get_db_path())
+    if resolved_init_path != ":memory:":
+        with _sourcing_schema_lock:
+            _ENSURED_SOURCING_SCHEMA_PATHS.discard(os.path.abspath(resolved_init_path))
     if db_path and db_path != ":memory:":
         parent = os.path.dirname(os.path.abspath(db_path))
         if parent:

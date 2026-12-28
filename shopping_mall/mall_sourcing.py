@@ -404,6 +404,7 @@ def import_hq_products_to_tenant(tenant_slug: str, items: list[dict[str, Any]]) 
         with mall_database.mall_db_lock:
             t_conn = mall_database.get_connection()
             try:
+                ensure_hq_sourcing_schema(t_conn)
                 t_cur = t_conn.cursor()
                 t_cur.execute("SELECT UPPER(code) FROM mall_categories")
                 tenant_cat_codes = {str(r[0]) for r in t_cur.fetchall()}

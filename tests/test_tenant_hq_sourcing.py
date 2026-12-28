@@ -507,3 +507,111 @@ def test_hq_catalog_20_per_page_pagination_and_top_action_bar(sourcing_env):
     assert p1_un["total_count"] == 44
     assert len(p1_un["products"]) == 20
     assert first_hq_id not in {x["hq_product_id"] for x in p1_un["products"]}
+
+
+def test_legacy_tenant_db_without_sourcing_columns_auto_migrates(sourcing_env):
+    import sqlite3
+
+    s1 = sourcing_env["tenants"]["seller1"]
+    t1_db = s1["tenant"]["mall_db_path"]
+    hq_p1 = sourcing_env["hq_prod_1"]
+
+    drop_map = {
+        "mall_products": {
+            "seller_supply_price",
+            "source_hq_product_id",
+            "source_hq_product_num",
+            "source_hq_price",
+            "source_hq_cost_price",
+        },
+        "mall_order_items": {"source_hq_product_id"},
+    }
+
+    conn = sqlite3.connect(t1_db)
+    try:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        for tbl, drop_cols in drop_map.items():
+            cols_info = conn.execute(f"PRAGMA table_info({tbl})").fetchall()
+            keep_info = [c for c in cols_info if c[1] not in drop_cols]
+            assert len(keep_info) < len(cols_info)
+            col_defs = []
+            for cid, name, ctype, notnull, dflt, pk in keep_info:
+                parts = [f'"{name}"', ctype or "TEXT"]
+                if pk:
+                    parts.append("PRIMARY KEY")
+                    if (ctype or "").upper() == "INTEGER":
+                        parts.append("AUTOINCREMENT")
+                if notnull and not pk:
+                    parts.append("NOT NULL")
+                if dflt is not None:
+                    parts.append(f"DEFAULT {dflt}")
+                col_defs.append(" ".join(parts))
+            keep_names = ", ".join(f'"{c[1]}"' for c in keep_info)
+            conn.execute(f"CREATE TABLE {tbl}__legacy ({', '.join(col_defs)})")
+            conn.execute(f"INSERT INTO {tbl}__legacy ({keep_names}) SELECT {keep_names} FROM {tbl}")
+            conn.execute(f"DROP TABLE {tbl}")
+            conn.execute(f"ALTER TABLE {tbl}__legacy RENAME TO {tbl}")
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 확인: 실제 레거시 스키마에는 신규 소싱 컬럼이 없음
+    chk = sqlite3.connect(t1_db)
+    try:
+        p_cols = {r[1] for r in chk.execute("PRAGMA table_info(mall_products)").fetchall()}
+        oi_cols = {r[1] for r in chk.execute("PRAGMA table_info(mall_order_items)").fetchall()}
+        assert "source_hq_product_id" not in p_cols
+        assert "seller_supply_price" not in p_cols
+        assert "source_hq_product_id" not in oi_cols
+    finally:
+        chk.close()
+
+    # 경로 캐시 초기화 후 실제 API 가져오기 & 주문 생성 시 자동 지연 마이그레이션 검증
+    with mall_database._sourcing_schema_lock:
+        mall_database._ENSURED_SOURCING_SCHEMA_PATHS.discard(os.path.abspath(t1_db))
+
+    s1_client = live_commerce_server.app.test_client()
+    _login_tenant_studio(s1_client, "seller1", s1["user"])
+    s1_csrf = _make_mall_csrf_for_tenant(s1_client, "seller1")
+
+    rv_imp = s1_client.post(
+        "/seller1/mall/api/admin/hq-catalog/import",
+        json={
+            "items": [
+                {
+                    "hq_product_id": hq_p1["id"],
+                    "price": 65000,
+                    "live_price": 55000,
+                    "category": "TOP",
+                    "is_visible": True,
+                }
+            ]
+        },
+        headers={"X-CSRF-Token": s1_csrf},
+    )
+    assert rv_imp.status_code == 200, rv_imp.get_data(as_text=True)
+    imported_prod = rv_imp.get_json()["imported"][0]
+
+    with mall_database.tenant_mall_db_context(t1_db, tenant_slug="seller1"):
+        ord_res = mall_database.create_mall_order({
+            "buyer_name": "레거시테스트",
+            "buyer_phone": "010-1234-5678",
+            "address": "서울시 중구 테스트로 2",
+            "source_page": "LIVE",
+            "items": [{"num": imported_prod["num"], "color": "블랙", "size": "M", "quantity": 1}],
+        })
+        assert ord_res["ok"] is True, ord_res
+
+    hq_dispatches = mall_sourcing.list_hq_dispatches(tenant_slug="seller1")
+    assert len(hq_dispatches["dispatches"]) == 1
+    assert hq_dispatches["dispatches"][0]["total_supply_amount"] == 35000
+
+    # 마이그레이션 결과 컬럼 존재 재확인
+    chk2 = sqlite3.connect(t1_db)
+    try:
+        p_cols2 = {r[1] for r in chk2.execute("PRAGMA table_info(mall_products)").fetchall()}
+        oi_cols2 = {r[1] for r in chk2.execute("PRAGMA table_info(mall_order_items)").fetchall()}
+        assert drop_map["mall_products"].issubset(p_cols2)
+        assert drop_map["mall_order_items"].issubset(oi_cols2)
+    finally:
+        chk2.close()

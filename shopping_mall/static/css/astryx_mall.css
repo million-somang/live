@@ -8365,14 +8365,16 @@ body.ax-promo-page {
 }
 
 .ax-sourcing-margin-pill {
-    font-size: 0.78rem;
+    font-size: 0.74rem;
     font-weight: 700;
     color: var(--ax-accent-primary);
     padding: 6px 8px;
     border-radius: 8px;
     background: var(--ax-accent-soft);
     border: 1px solid var(--ax-accent-border);
-    white-space: nowrap;
+    white-space: normal;
+    word-break: keep-all;
+    line-height: 1.3;
 }
 
 .ax-sourcing-modal-footer {
