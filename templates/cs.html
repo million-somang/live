@@ -321,6 +321,230 @@
         .btn-reply-submit:hover {
             background: linear-gradient(135deg, #4f46e5, #4338ca);
         }
+
+        /* ==========================================
+           ⚡ CS 상단 메인 탭 & 문맥 자동 답변 관리/시뮬레이터 UI
+           ========================================== */
+        .cs-main-tabs {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 18px;
+            border-bottom: 2px solid var(--card-border);
+            padding-bottom: 10px;
+        }
+        .cs-main-tab-btn {
+            border: 1px solid var(--card-border);
+            background: var(--card-bg);
+            color: var(--text-main);
+            font-size: 0.9rem;
+            font-weight: 800;
+            padding: 9px 16px;
+            border-radius: 10px;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+        .cs-main-tab-btn.active {
+            background: #4f46e5;
+            border-color: #4f46e5;
+            color: #ffffff;
+        }
+        .cs-panel {
+            display: none;
+        }
+        .cs-panel.active {
+            display: block;
+        }
+        .ar-card {
+            background: var(--card-bg);
+            border: 1px solid var(--card-border);
+            border-radius: 14px;
+            padding: 18px 20px;
+            margin-bottom: 16px;
+        }
+        .ar-mode-group {
+            display: inline-flex;
+            background: #f1f5f9;
+            border: 1px solid #cbd5e1;
+            border-radius: 10px;
+            padding: 3px;
+            gap: 4px;
+        }
+        .ar-mode-btn {
+            border: none;
+            background: transparent;
+            color: #475569;
+            font-size: 0.84rem;
+            font-weight: 800;
+            padding: 7px 14px;
+            border-radius: 7px;
+            cursor: pointer;
+        }
+        .ar-mode-btn.active[data-mode="OFF"] { background: #64748b; color: #fff; }
+        .ar-mode-btn.active[data-mode="ASSIST"] { background: #4f46e5; color: #fff; }
+        .ar-mode-btn.active[data-mode="AUTO"] { background: #059669; color: #fff; }
+        .cs-switch {
+            position: relative;
+            display: inline-block;
+            width: 40px;
+            height: 22px;
+            flex-shrink: 0;
+        }
+        .cs-switch input {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            margin: 0;
+            opacity: 0;
+            cursor: pointer;
+            z-index: 2;
+        }
+        .cs-switch input:focus-visible + .cs-slider {
+            outline: 2px solid #4f46e5;
+            outline-offset: 2px;
+        }
+        .cs-slider {
+            position: absolute;
+            inset: 0;
+            background: #cbd5e1;
+            border-radius: 999px;
+            transition: 0.2s;
+        }
+        .cs-slider::before {
+            content: "";
+            position: absolute;
+            width: 16px;
+            height: 16px;
+            left: 3px;
+            bottom: 3px;
+            background: #ffffff;
+            border-radius: 50%;
+            transition: 0.2s;
+        }
+        .cs-switch input:checked + .cs-slider {
+            background: #4f46e5;
+        }
+        .cs-switch input:checked + .cs-slider::before {
+            transform: translateX(18px);
+        }
+        .ar-table-wrap {
+            width: 100%;
+            overflow-x: auto;
+        }
+        .ar-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.84rem;
+        }
+        .ar-table th, .ar-table td {
+            padding: 11px 10px;
+            border-bottom: 1px solid var(--card-border);
+            text-align: left;
+            vertical-align: top;
+        }
+        .ar-table th {
+            background: #f8fafc;
+            font-weight: 800;
+            color: #475569;
+            white-space: nowrap;
+        }
+        .ar-kw-chip {
+            display: inline-block;
+            background: #f1f5f9;
+            border: 1px solid #e2e8f0;
+            color: #334155;
+            font-size: 0.72rem;
+            font-weight: 700;
+            border-radius: 999px;
+            padding: 2px 7px;
+            margin: 2px 3px 2px 0;
+        }
+        .ar-kw-chip.is-excl {
+            background: #fef2f2;
+            border-color: #fecaca;
+            color: #b91c1c;
+        }
+        .ar-var-chip {
+            background: #eef2ff;
+            border: 1px solid #c7d2fe;
+            color: #3730a3;
+            font-size: 0.73rem;
+            font-weight: 700;
+            border-radius: 999px;
+            padding: 3px 9px;
+            cursor: pointer;
+        }
+        .ar-var-chip:hover {
+            background: #4f46e5;
+            color: #ffffff;
+        }
+        .ar-form-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+        .ar-input, .ar-select, .ar-textarea {
+            width: 100%;
+            box-sizing: border-box;
+            padding: 8px 10px;
+            border: 1px solid var(--card-border);
+            border-radius: 8px;
+            font-size: 0.85rem;
+            font-family: inherit;
+            color: var(--text-main);
+            background: #ffffff;
+        }
+        .ar-btn {
+            border: 1px solid var(--card-border);
+            background: #ffffff;
+            color: var(--text-main);
+            border-radius: 8px;
+            padding: 7px 12px;
+            font-size: 0.8rem;
+            font-weight: 800;
+            cursor: pointer;
+        }
+        .ar-btn-primary {
+            background: #4f46e5;
+            border-color: #4f46e5;
+            color: #ffffff;
+        }
+        .ar-btn-danger {
+            color: #b91c1c;
+            border-color: #fecaca;
+            background: #fef2f2;
+        }
+        .ar-btn-learn {
+            background: #f0fdf4;
+            border: 1px solid #86efac;
+            color: #166534;
+            border-radius: 8px;
+            padding: 6px 10px;
+            font-size: 0.75rem;
+            font-weight: 800;
+            cursor: pointer;
+        }
+        .sim-result-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 12px;
+            margin-top: 12px;
+        }
+        .sim-box {
+            background: #f8fafc;
+            border: 1px solid var(--card-border);
+            border-radius: 10px;
+            padding: 12px;
+            font-size: 0.84rem;
+        }
+        .sim-box h4 {
+            margin: 0 0 6px;
+            font-size: 0.78rem;
+            color: #64748b;
+            font-weight: 800;
+        }
     </style>
 </head>
 <body>
@@ -332,16 +556,20 @@
         <!-- 페이지 헤더 -->
         <div class="page-header">
             <div class="page-title">
-                <h2>💬 AI 실시간 CS 및 고객 문의 센터</h2>
-                <p>방송 중 인입된 질문을 AI가 자동 분류하고 OBS 자막으로 응대하며, 관리자가 실시간으로 직접 답변할 수 있습니다.</p>
+                <h2>💬 실시간 CS 및 문맥 자동 답변 센터</h2>
+                <p>외부 AI 비용 0원 오프라인 문맥·규칙 엔진으로 질문을 분류·응대하며, 자동 답변 토글과 규칙을 직접 관리할 수 있습니다.</p>
             </div>
             <div>
                 <span style="font-size:0.8rem; color:#34d399; font-weight:700; background:rgba(16,185,129,0.15); border:1px solid rgba(16,185,129,0.3); padding:6px 12px; border-radius:20px; display:inline-flex; align-items:center; gap:6px;">
                     <span style="width:8px; height:8px; border-radius:50%; background:#10b981; box-shadow:0 0 8px #10b981;"></span>
-                    ⚡ 1.0초 실시간 자동 동기화 가동 중
+                    ⚡ 1.0초 실시간 자동 동기화 · AI 비용 0원
                 </span>
             </div>
         </div>
+
+        <div id="csBootstrapData" hidden
+             data-config="{{ (auto_reply_config or {}) | tojson | forceescape }}"
+             data-vars="{{ (template_variables or []) | tojson | forceescape }}"></div>
 
         <!-- 질문 유형 통계 카드 -->
         <div class="stat-grid">
@@ -363,21 +591,226 @@
             </div>
         </div>
 
-        <!-- 탭 필터 -->
-        <div class="tab-filter">
-            <button class="filter-btn active" onclick="filterType('ALL')">전체 문의</button>
-            <button class="filter-btn" onclick="filterType('사이즈/스펙')">사이즈/스펙</button>
-            <button class="filter-btn" onclick="filterType('배송/출고')">배송/출고</button>
-            <button class="filter-btn" onclick="filterType('가격/혜택')">가격/혜택</button>
-            <button class="filter-btn" onclick="filterType('교환/환불')">교환/환불</button>
+        <!-- 메인 섹션 탭 -->
+        <div class="cs-main-tabs" role="tablist" aria-label="CS 관리 메뉴">
+            <button type="button" class="cs-main-tab-btn active" data-panel="inquiries" onclick="switchCsMainTab('inquiries')">💬 고객 문의 내역</button>
+            <button type="button" class="cs-main-tab-btn" data-panel="rules" onclick="switchCsMainTab('rules')">⚡ 자동 답변 규칙 관리</button>
+            <button type="button" class="cs-main-tab-btn" data-panel="simulator" onclick="switchCsMainTab('simulator')">🧪 문맥 테스트 시뮬레이터</button>
         </div>
 
-        <!-- 문의 목록 -->
-        <div class="question-list" id="questionList">
-            <div style="text-align:center; padding:40px; color:var(--text-muted);">
-                실시간 문의 데이터를 불러오는 중입니다...
+        <!-- 탭 1: 고객 문의 내역 -->
+        <section id="csInquiriesPanel" class="cs-panel active">
+            <!-- 탭 필터 -->
+            <div class="tab-filter">
+                <button class="filter-btn active" onclick="filterType('ALL')">전체 문의</button>
+                <button class="filter-btn" onclick="filterType('사이즈/스펙')">사이즈/스펙</button>
+                <button class="filter-btn" onclick="filterType('배송/출고')">배송/출고</button>
+                <button class="filter-btn" onclick="filterType('가격/혜택')">가격/혜택</button>
+                <button class="filter-btn" onclick="filterType('교환/환불')">교환/환불</button>
             </div>
-        </div>
+
+            <!-- 문의 목록 -->
+            <div class="question-list" id="questionList">
+                <div style="text-align:center; padding:40px; color:var(--text-muted);">
+                    실시간 문의 데이터를 불러오는 중입니다...
+                </div>
+            </div>
+        </section>
+
+        <!-- 탭 2: 자동 답변 규칙 관리 -->
+        <section id="csRulesPanel" class="cs-panel">
+            <div class="ar-card">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-bottom:14px;">
+                    <div>
+                        <h3 style="margin:0 0 4px; font-size:1.05rem;">⚙️ 글로벌 자동 답변 설정</h3>
+                        <div style="font-size:0.8rem; color:#64748b;">모드 변경 시 통합 스튜디오 채팅창과 즉시 동기화됩니다. (외부 AI 호출 0회)</div>
+                    </div>
+                    <div class="ar-mode-group" role="group" aria-label="자동 답변 모드">
+                        <button type="button" class="ar-mode-btn" data-mode="OFF" onclick="setCsAutoReplyMode('OFF')">⏸ 끔 (OFF)</button>
+                        <button type="button" class="ar-mode-btn" data-mode="ASSIST" onclick="setCsAutoReplyMode('ASSIST')">💡 추천 초안 (ASSIST)</button>
+                        <button type="button" class="ar-mode-btn" data-mode="AUTO" onclick="setCsAutoReplyMode('AUTO')">⚡ 완전 자동 (AUTO)</button>
+                    </div>
+                </div>
+                <div style="display:flex; gap:18px; flex-wrap:wrap; align-items:center; font-size:0.84rem; font-weight:700;">
+                    <label style="display:inline-flex; align-items:center; gap:7px;">질문 자동답변
+                        <span class="cs-switch"><input type="checkbox" role="switch" aria-label="질문 자동답변" id="csCfgQuestion" onchange="saveCsAutoReplyConfig()"><span class="cs-slider"></span></span>
+                    </label>
+                    <label style="display:inline-flex; align-items:center; gap:7px;">주문 접수 안내
+                        <span class="cs-switch"><input type="checkbox" role="switch" aria-label="주문 접수 안내" id="csCfgOrder" onchange="saveCsAutoReplyConfig()"><span class="cs-slider"></span></span>
+                    </label>
+                    <label style="display:inline-flex; align-items:center; gap:7px;">첫 인사 환영
+                        <span class="cs-switch"><input type="checkbox" role="switch" aria-label="첫 인사 환영" id="csCfgGreeting" onchange="saveCsAutoReplyConfig()"><span class="cs-slider"></span></span>
+                    </label>
+                    <label style="display:inline-flex; align-items:center; gap:6px;">기본 쿨다운(초)
+                        <input type="number" id="csCfgCooldown" min="0" max="600" value="15" class="ar-input" style="width:70px;" onchange="saveCsAutoReplyConfig()">
+                    </label>
+                    <label style="display:inline-flex; align-items:center; gap:6px;">시청자 쿨다운(초)
+                        <input type="number" id="csCfgUserCooldown" min="0" max="600" value="10" class="ar-input" style="width:70px;" onchange="saveCsAutoReplyConfig()">
+                    </label>
+                    <label style="display:inline-flex; align-items:center; gap:6px;">대화 기억(초)
+                        <input type="number" id="csCfgMemorySec" min="0" max="600" value="60" class="ar-input" style="width:70px;" onchange="saveCsAutoReplyConfig()">
+                    </label>
+                </div>
+            </div>
+
+            <div class="ar-card" id="csRuleEditorCard">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+                    <h3 id="csRuleFormTitle" style="margin:0; font-size:1.02rem; color:#3730a3;">➕ 새 자동 답변 규칙 작성</h3>
+                    <button type="button" class="ar-btn" onclick="resetCsRuleForm()">초기화</button>
+                </div>
+                <input type="hidden" id="csRuleId" value="">
+                <div class="ar-form-grid">
+                    <div>
+                        <label style="font-size:0.76rem; font-weight:800; color:#475569;">규칙 이름 *</label>
+                        <input type="text" id="csRuleName" class="ar-input" placeholder="예: 사은품·증정 안내">
+                    </div>
+                    <div>
+                        <label style="font-size:0.76rem; font-weight:800; color:#475569;">유형</label>
+                        <select id="csRuleCategory" class="ar-select">
+                            <option value="QUESTION">QUESTION (질문 응대)</option>
+                            <option value="ORDER">ORDER (주문 접수 안내)</option>
+                            <option value="GREETING">GREETING (첫 인사·환영)</option>
+                            <option value="CUSTOM">CUSTOM (사용자 지정)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.76rem; font-weight:800; color:#475569;">매칭 방식</label>
+                        <select id="csRuleMatchMode" class="ar-select">
+                            <option value="ANY">ANY (하나라도 포함)</option>
+                            <option value="ALL">ALL (모두 포함)</option>
+                            <option value="EXACT">EXACT (정확히 일치)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.76rem; font-weight:800; color:#475569;">우선순위 (높을수록 우선)</label>
+                        <input type="number" id="csRulePriority" class="ar-input" min="1" max="999" value="60">
+                    </div>
+                    <div>
+                        <label style="font-size:0.76rem; font-weight:800; color:#475569;">개별 쿨다운(초)</label>
+                        <input type="number" id="csRuleCooldown" class="ar-input" min="0" max="600" value="15">
+                    </div>
+                </div>
+                <div class="ar-form-grid" style="grid-template-columns:1fr 1fr;">
+                    <div>
+                        <label style="font-size:0.76rem; font-weight:800; color:#475569;">트리거 키워드 (쉼표 구분)</label>
+                        <input type="text" id="csRuleKeywords" class="ar-input" placeholder="예: 사은품, 증정, 선물, 무료증정">
+                    </div>
+                    <div>
+                        <label style="font-size:0.76rem; font-weight:800; color:#475569;">제외 키워드 (쉼표 구분, 오매칭 방지)</label>
+                        <input type="text" id="csRuleExcludes" class="ar-input" placeholder="예: 주문할게요, 살게요">
+                    </div>
+                </div>
+                <div style="margin-bottom:10px;">
+                    <label style="font-size:0.76rem; font-weight:800; color:#475569;">자동 답변 템플릿 *</label>
+                    <textarea id="csRuleTemplate" class="ar-textarea" rows="3" placeholder="예: {user}님, {product} 라이브 특가는 {live_price}입니다!"></textarea>
+                    <div id="csVarChipsContainer" style="display:flex; flex-wrap:wrap; gap:5px; margin-top:6px;"></div>
+                </div>
+                <div style="margin-bottom:10px;">
+                    <label style="font-size:0.76rem; font-weight:800; color:#475569;">상품 미지정 시 대체 답변 (Fallback, 선택)</label>
+                    <input type="text" id="csRuleFallback" class="ar-input" placeholder="예: 방송 화면에 표시된 상품별 특가 정보를 확인해 주세요!">
+                </div>
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.82rem; font-weight:700; color:#334155;">
+                        <input type="checkbox" id="csRuleRequireProduct">
+                        상품 문맥이 확인된 경우에만 발동
+                    </label>
+                    <button type="button" class="ar-btn ar-btn-primary" onclick="saveCsRule()">💾 규칙 저장</button>
+                </div>
+            </div>
+
+            <div class="ar-card">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+                    <h3 style="margin:0; font-size:1.02rem;">📋 등록된 자동 답변 규칙 (<span id="csRulesCount">0</span>개)</h3>
+                    <button type="button" class="ar-btn" onclick="resetCsPresets()">↺ 기본 프리셋 8종 복원</button>
+                </div>
+                <div class="ar-table-wrap">
+                    <table class="ar-table" id="csRulesTable">
+                        <thead>
+                            <tr>
+                                <th>사용</th>
+                                <th>순서</th>
+                                <th>규칙 / 유형</th>
+                                <th>키워드 · 제외어</th>
+                                <th>답변 템플릿</th>
+                                <th>적중 / 쿨다운</th>
+                                <th>관리</th>
+                            </tr>
+                        </thead>
+                        <tbody id="csRulesTableBody">
+                            <tr><td colspan="7" style="text-align:center; padding:24px; color:#64748b;">규칙을 불러오는 중입니다...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- 탭 3: 문맥 테스트 시뮬레이터 -->
+        <section id="csSimulatorPanel" class="cs-panel">
+            <div class="ar-card">
+                <h3 style="margin:0 0 6px; font-size:1.04rem;">🧪 문맥·규칙 테스트 시뮬레이터</h3>
+                <p style="margin:0 0 12px; font-size:0.82rem; color:#64748b;">실제 채팅 DB나 쿨다운을 건드리지 않고, 어떤 상품 문맥·규칙·답변이 생성되는지 미리 확인합니다.</p>
+                <div class="ar-form-grid" style="grid-template-columns:1fr 1fr 1.2fr 0.8fr;">
+                    <div>
+                        <label style="font-size:0.76rem; font-weight:800; color:#475569;">가상 시청자명</label>
+                        <input type="text" id="simUserInput" class="ar-input" value="민지">
+                    </div>
+                    <div>
+                        <label style="font-size:0.76rem; font-weight:800; color:#475569;">플랫폼</label>
+                        <select id="simPlatformSelect" class="ar-select">
+                            <option value="YOUTUBE">YOUTUBE</option>
+                            <option value="INSTAGRAM">INSTAGRAM</option>
+                            <option value="TIKTOK">TIKTOK</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.76rem; font-weight:800; color:#475569;">기준 상품 문맥</label>
+                        <select id="simProductSelect" class="ar-select">
+                            <option value="PINNED">현재 핀 고정 상품 자동 사용</option>
+                            <option value="NONE">상품 문맥 없음 (폴백 테스트)</option>
+                            {% for p in inventory_items or [] %}
+                            <option value="{{ p.num }}">{{ p.num }}번 {{ p.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size:0.76rem; font-weight:800; color:#475569;">테스트 모드</label>
+                        <select id="simModeSelect" class="ar-select">
+                            <option value="">현재 설정 따름</option>
+                            <option value="AUTO">AUTO (완전 자동)</option>
+                            <option value="ASSIST">ASSIST (추천 초안)</option>
+                            <option value="OFF">OFF (끔)</option>
+                        </select>
+                    </div>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px;">
+                    <button type="button" class="ar-btn" onclick="runQuickSim('이거 얼마예요?')">이거 얼마예요?</button>
+                    <button type="button" class="ar-btn" onclick="runQuickSim('블랙 L 남았나요?')">블랙 L 남았나요?</button>
+                    <button type="button" class="ar-btn" onclick="runQuickSim('배송 언제 와요?')">배송 언제 와요?</button>
+                    <button type="button" class="ar-btn" onclick="runQuickSim('교환 반품 되나요?')">교환 반품 되나요?</button>
+                    <button type="button" class="ar-btn" onclick="runQuickSim('1번 블랙 L 2개 주문할게요')">1번 블랙 L 2개 주문할게요</button>
+                </div>
+                <div style="display:flex; gap:8px;">
+                    <input type="text" id="simMessageInput" class="ar-input" placeholder="테스트할 시청자 채팅 문장을 입력하세요..." onkeydown="if(event.key==='Enter'){event.preventDefault();runAutoReplySimulation();}">
+                    <button type="button" class="ar-btn ar-btn-primary" onclick="runAutoReplySimulation()" style="white-space:nowrap;">▶ 테스트 실행</button>
+                </div>
+                <div id="simResultArea" style="display:none; margin-top:14px;">
+                    <div class="sim-result-grid">
+                        <div class="sim-box">
+                            <h4>① 해석된 문맥 (상품 · 옵션 · 재고)</h4>
+                            <div id="simContextOut"></div>
+                        </div>
+                        <div class="sim-box">
+                            <h4>② 매칭된 규칙 · 점수 · 키워드</h4>
+                            <div id="simMatchOut"></div>
+                        </div>
+                        <div class="sim-box">
+                            <h4>③ 생성된 답변 & 상태</h4>
+                            <div id="simReplyOut"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
     </div>
 
     <script>
@@ -531,6 +964,9 @@
                                 <span style="font-size:0.75rem; color:var(--text-muted);">${escapeHtml(q.time)}</span>
                             </div>
                             <div style="display:flex; align-items:center; gap:8px;">
+                                <button type="button" class="ar-btn-learn" data-msg="${safeMsgAttr}" data-reply="${escapeHtml(q.reply || '')}" onclick="learnRuleFromCsInquiry(this.dataset.msg, this.dataset.reply)" title="이 질문과 답변을 자동 답변 규칙으로 저장">
+                                    💾 규칙 저장
+                                </button>
                                 <button type="button" class="btn-reply-trigger" data-qid="${safeQId}" onclick="toggleCsReply(this.dataset.qid)">
                                     💬 바로 답변
                                 </button>
@@ -617,6 +1053,375 @@
 
         function openBroadcastWindow(e) {
             return window.StudioCommon.openBroadcastWindow(e, { path: '/broadcast?mode=window', target: '_blank' });
+        }
+
+        // ==========================================
+        // ⚡ 문맥 자동 답변 규칙 관리 & 시뮬레이터 JS
+        // ==========================================
+        const csBootEl = document.getElementById('csBootstrapData');
+        let csAutoReplyConfig = {};
+        let csTemplateVars = [];
+        let csRulesCache = [];
+        try {
+            if (csBootEl && csBootEl.dataset.config) csAutoReplyConfig = JSON.parse(csBootEl.dataset.config);
+            if (csBootEl && csBootEl.dataset.vars) csTemplateVars = JSON.parse(csBootEl.dataset.vars);
+        } catch (e) {}
+
+        function switchCsMainTab(panel) {
+            const target = ['inquiries', 'rules', 'simulator'].includes(panel) ? panel : 'inquiries';
+            document.querySelectorAll('.cs-main-tab-btn').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.panel === target);
+            });
+            const map = {
+                inquiries: document.getElementById('csInquiriesPanel'),
+                rules: document.getElementById('csRulesPanel'),
+                simulator: document.getElementById('csSimulatorPanel'),
+            };
+            Object.entries(map).forEach(([k, el]) => {
+                if (el) el.classList.toggle('active', k === target);
+            });
+            if (target === 'rules') {
+                loadCsAutoReplyRules();
+            }
+        }
+
+        function syncCsConfigUI() {
+            const mode = String(csAutoReplyConfig.mode || 'AUTO').toUpperCase();
+            document.querySelectorAll('.ar-mode-btn').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.mode === mode);
+            });
+            const qEl = document.getElementById('csCfgQuestion');
+            const oEl = document.getElementById('csCfgOrder');
+            const gEl = document.getElementById('csCfgGreeting');
+            const cdEl = document.getElementById('csCfgCooldown');
+            const ucdEl = document.getElementById('csCfgUserCooldown');
+            const memEl = document.getElementById('csCfgMemorySec');
+            if (qEl) qEl.checked = csAutoReplyConfig.enable_question !== false;
+            if (oEl) oEl.checked = csAutoReplyConfig.enable_order !== false;
+            if (gEl) gEl.checked = !!csAutoReplyConfig.enable_greeting;
+            if (cdEl) cdEl.value = csAutoReplyConfig.default_cooldown_sec ?? 15;
+            if (ucdEl) ucdEl.value = csAutoReplyConfig.user_cooldown_sec ?? 10;
+            if (memEl) memEl.value = csAutoReplyConfig.context_memory_sec ?? 60;
+        }
+
+        function renderCsVarChips() {
+            const box = document.getElementById('csVarChipsContainer');
+            if (!box) return;
+            box.innerHTML = (csTemplateVars || []).map(v =>
+                `<button type="button" class="ar-var-chip" onclick="insertCsRuleVar('${escapeHtml(v.key)}')" title="예시: ${escapeHtml(v.example || '')}">{${escapeHtml(v.key)}} · ${escapeHtml(v.label)}</button>`
+            ).join('');
+        }
+
+        function insertCsRuleVar(key) {
+            const ta = document.getElementById('csRuleTemplate');
+            if (!ta) return;
+            const tok = `{${key}}`;
+            const s = ta.selectionStart ?? ta.value.length;
+            const e = ta.selectionEnd ?? ta.value.length;
+            ta.value = ta.value.slice(0, s) + tok + ta.value.slice(e);
+            ta.focus();
+            ta.setSelectionRange(s + tok.length, s + tok.length);
+        }
+
+        async function loadCsAutoReplyRules() {
+            try {
+                const { ok, data } = await window.StudioCommon.studioFetchJson('/api/auto-reply/rules');
+                if (ok && data.status === 'ok') {
+                    csRulesCache = Array.isArray(data.rules) ? data.rules : [];
+                    if (data.config) csAutoReplyConfig = data.config;
+                    if (Array.isArray(data.template_variables)) csTemplateVars = data.template_variables;
+                    syncCsConfigUI();
+                    renderCsVarChips();
+                    renderCsRulesTable();
+                }
+            } catch (e) {}
+        }
+
+        async function setCsAutoReplyMode(mode) {
+            const { ok, data } = await window.StudioCommon.studioFetchJson('/api/auto-reply/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mode }),
+            });
+            if (ok && data.status === 'ok') {
+                csAutoReplyConfig = data.config;
+                syncCsConfigUI();
+            }
+        }
+
+        async function saveCsAutoReplyConfig() {
+            const payload = {
+                enable_question: !!document.getElementById('csCfgQuestion')?.checked,
+                enable_order: !!document.getElementById('csCfgOrder')?.checked,
+                enable_greeting: !!document.getElementById('csCfgGreeting')?.checked,
+                default_cooldown_sec: Number(document.getElementById('csCfgCooldown')?.value || 15),
+                user_cooldown_sec: Number(document.getElementById('csCfgUserCooldown')?.value || 10),
+                context_memory_sec: Number(document.getElementById('csCfgMemorySec')?.value || 60),
+            };
+            const { ok, data } = await window.StudioCommon.studioFetchJson('/api/auto-reply/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            if (ok && data.status === 'ok') {
+                csAutoReplyConfig = data.config;
+                syncCsConfigUI();
+            }
+        }
+
+        function renderCsRulesTable() {
+            const tbody = document.getElementById('csRulesTableBody');
+            const cnt = document.getElementById('csRulesCount');
+            if (cnt) cnt.innerText = String(csRulesCache.length);
+            if (!tbody) return;
+            if (csRulesCache.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:24px; color:#64748b;">등록된 자동 답변 규칙이 없습니다. 위 폼에서 추가하거나 기본 프리셋을 복원하세요.</td></tr>';
+                return;
+            }
+            tbody.innerHTML = csRulesCache.map((r, idx) => {
+                const kws = (r.keywords || []).map(k => `<span class="ar-kw-chip">${escapeHtml(k)}</span>`).join('');
+                const excls = (r.exclude_keywords || []).map(k => `<span class="ar-kw-chip is-excl">-${escapeHtml(k)}</span>`).join('');
+                return `
+                    <tr>
+                        <td>
+                            <label class="cs-switch">
+                                <input type="checkbox" role="switch" aria-label="${escapeHtml(r.name)} 활성화" ${r.is_enabled ? 'checked' : ''} onchange="toggleCsRule(${Number(r.id)}, this.checked)">
+                                <span class="cs-slider"></span>
+                            </label>
+                        </td>
+                        <td style="white-space:nowrap;">
+                            <button type="button" class="ar-btn" style="padding:3px 6px;" ${idx === 0 ? 'disabled' : ''} onclick="moveCsRule(${idx}, -1)" title="위로">▲</button>
+                            <button type="button" class="ar-btn" style="padding:3px 6px;" ${idx === csRulesCache.length - 1 ? 'disabled' : ''} onclick="moveCsRule(${idx}, 1)" title="아래로">▼</button>
+                            <div style="font-size:0.72rem; color:#64748b; margin-top:3px;">P${Number(r.priority || 50)}</div>
+                        </td>
+                        <td>
+                            <strong>${escapeHtml(r.name)}</strong>
+                            <div style="margin-top:4px; font-size:0.72rem; color:#4f46e5; font-weight:800;">${escapeHtml(r.category)} · ${escapeHtml(r.match_mode || 'ANY')}${r.is_preset ? ' · 기본' : ''}</div>
+                        </td>
+                        <td>${kws || '<span style="color:#64748b; font-size:0.75rem;">(주문의도 자동)</span>'}<div>${excls}</div></td>
+                        <td style="max-width:300px; word-break:break-word;">
+                            <div>${escapeHtml(r.reply_template)}</div>
+                            ${r.fallback_reply ? `<div style="font-size:0.72rem; color:#64748b; margin-top:4px;">대체: ${escapeHtml(r.fallback_reply)}</div>` : ''}
+                        </td>
+                        <td style="white-space:nowrap; font-size:0.78rem;">
+                            <div>적중 <strong>${Number(r.hit_count || 0)}</strong>회</div>
+                            <div style="color:#64748b;">쿨다운 ${Number(r.cooldown_sec || 0)}초</div>
+                        </td>
+                        <td style="white-space:nowrap;">
+                            <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                                <button type="button" class="ar-btn" onclick="editCsRule(${Number(r.id)})">수정</button>
+                                <button type="button" class="ar-btn" onclick="duplicateCsRule(${Number(r.id)})">복제</button>
+                                <button type="button" class="ar-btn ar-btn-danger" onclick="deleteCsRule(${Number(r.id)})">삭제</button>
+                            </div>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        function resetCsRuleForm() {
+            document.getElementById('csRuleId').value = '';
+            document.getElementById('csRuleFormTitle').innerText = '➕ 새 자동 답변 규칙 작성';
+            document.getElementById('csRuleName').value = '';
+            document.getElementById('csRuleCategory').value = 'QUESTION';
+            document.getElementById('csRuleMatchMode').value = 'ANY';
+            document.getElementById('csRulePriority').value = '60';
+            document.getElementById('csRuleCooldown').value = '15';
+            document.getElementById('csRuleKeywords').value = '';
+            document.getElementById('csRuleExcludes').value = '';
+            document.getElementById('csRuleTemplate').value = '';
+            document.getElementById('csRuleFallback').value = '';
+            document.getElementById('csRuleRequireProduct').checked = false;
+        }
+
+        function editCsRule(ruleId) {
+            const r = csRulesCache.find(x => Number(x.id) === Number(ruleId));
+            if (!r) return;
+            document.getElementById('csRuleId').value = String(r.id);
+            document.getElementById('csRuleFormTitle').innerText = `✏️ 규칙 수정: ${r.name}`;
+            document.getElementById('csRuleName').value = r.name || '';
+            document.getElementById('csRuleCategory').value = r.category || 'QUESTION';
+            document.getElementById('csRuleMatchMode').value = r.match_mode || 'ANY';
+            document.getElementById('csRulePriority').value = String(r.priority ?? 60);
+            document.getElementById('csRuleCooldown').value = String(r.cooldown_sec ?? 15);
+            document.getElementById('csRuleKeywords').value = (r.keywords || []).join(', ');
+            document.getElementById('csRuleExcludes').value = (r.exclude_keywords || []).join(', ');
+            document.getElementById('csRuleTemplate').value = r.reply_template || '';
+            document.getElementById('csRuleFallback').value = r.fallback_reply || '';
+            document.getElementById('csRuleRequireProduct').checked = !!r.require_product_context;
+            document.getElementById('csRuleEditorCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        function duplicateCsRule(ruleId) {
+            const r = csRulesCache.find(x => Number(x.id) === Number(ruleId));
+            if (!r) return;
+            editCsRule(ruleId);
+            document.getElementById('csRuleId').value = '';
+            document.getElementById('csRuleFormTitle').innerText = '➕ 규칙 복제 생성';
+            document.getElementById('csRuleName').value = `${r.name} (복사본)`;
+        }
+
+        async function saveCsRule() {
+            const rid = document.getElementById('csRuleId').value.trim();
+            const payload = {
+                name: document.getElementById('csRuleName').value.trim(),
+                category: document.getElementById('csRuleCategory').value,
+                match_mode: document.getElementById('csRuleMatchMode').value,
+                priority: Number(document.getElementById('csRulePriority').value || 60),
+                cooldown_sec: Number(document.getElementById('csRuleCooldown').value || 15),
+                keywords: document.getElementById('csRuleKeywords').value.split(',').map(s => s.trim()).filter(Boolean),
+                exclude_keywords: document.getElementById('csRuleExcludes').value.split(',').map(s => s.trim()).filter(Boolean),
+                reply_template: document.getElementById('csRuleTemplate').value.trim(),
+                fallback_reply: document.getElementById('csRuleFallback').value.trim(),
+                require_product_context: !!document.getElementById('csRuleRequireProduct').checked,
+            };
+            if (!payload.name || !payload.reply_template) {
+                alert('규칙 이름과 답변 템플릿을 모두 입력해 주세요.');
+                return;
+            }
+            const url = rid ? `/api/auto-reply/rules/${rid}` : '/api/auto-reply/rules';
+            const method = rid ? 'PUT' : 'POST';
+            const { ok, data } = await window.StudioCommon.studioFetchJson(url, {
+                method,
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            if (ok && data.status === 'ok') {
+                csRulesCache = Array.isArray(data.rules) ? data.rules : csRulesCache;
+                renderCsRulesTable();
+                resetCsRuleForm();
+            } else {
+                alert('저장 실패: ' + (data.message || '오류'));
+            }
+        }
+
+        async function toggleCsRule(ruleId, enabled) {
+            const { ok, data } = await window.StudioCommon.studioFetchJson(`/api/auto-reply/rules/${ruleId}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ is_enabled: !!enabled }),
+            });
+            if (ok && data.status === 'ok') {
+                csRulesCache = Array.isArray(data.rules) ? data.rules : csRulesCache;
+                renderCsRulesTable();
+            }
+        }
+
+        async function moveCsRule(idx, delta) {
+            const targetIdx = idx + delta;
+            if (targetIdx < 0 || targetIdx >= csRulesCache.length) return;
+            const ids = csRulesCache.map(r => r.id);
+            const tmp = ids[idx];
+            ids[idx] = ids[targetIdx];
+            ids[targetIdx] = tmp;
+            const { ok, data } = await window.StudioCommon.studioFetchJson('/api/auto-reply/rules/reorder', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ordered_ids: ids }),
+            });
+            if (ok && data.status === 'ok') {
+                csRulesCache = Array.isArray(data.rules) ? data.rules : csRulesCache;
+                renderCsRulesTable();
+            }
+        }
+
+        async function deleteCsRule(ruleId) {
+            if (!confirm('이 규칙을 삭제하시겠습니까?')) return;
+            const { ok, data } = await window.StudioCommon.studioFetchJson(`/api/auto-reply/rules/${ruleId}`, {
+                method: 'DELETE',
+            });
+            if (ok && data.status === 'ok') {
+                csRulesCache = Array.isArray(data.rules) ? data.rules : csRulesCache;
+                renderCsRulesTable();
+            }
+        }
+
+        async function resetCsPresets() {
+            if (!confirm('기본 프리셋 8종을 복원하시겠습니까? (사용자 추가 규칙은 유지됩니다)')) return;
+            const { ok, data } = await window.StudioCommon.studioFetchJson('/api/auto-reply/rules/reset-presets', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ keep_custom: true }),
+            });
+            if (ok && data.status === 'ok') {
+                csRulesCache = Array.isArray(data.rules) ? data.rules : [];
+                renderCsRulesTable();
+            }
+        }
+
+        async function learnRuleFromCsInquiry(question, reply) {
+            switchCsMainTab('rules');
+            const { ok, data } = await window.StudioCommon.studioFetchJson('/api/auto-reply/learn-from-reply', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ question, preview_only: true }),
+            });
+            resetCsRuleForm();
+            if (ok && data.status === 'ok') {
+                document.getElementById('csRuleName').value = data.suggested_name || '';
+                document.getElementById('csRuleKeywords').value = (data.suggested_keywords || []).join(', ');
+            }
+            if (reply) document.getElementById('csRuleTemplate').value = reply;
+            document.getElementById('csRuleFormTitle').innerText = '💾 문의·답변으로 새 규칙 저장';
+            document.getElementById('csRuleEditorCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        function runQuickSim(text) {
+            document.getElementById('simMessageInput').value = text;
+            runAutoReplySimulation();
+        }
+
+        async function runAutoReplySimulation() {
+            const message = document.getElementById('simMessageInput').value.trim();
+            if (!message) {
+                alert('테스트할 채팅 문장을 입력하세요.');
+                return;
+            }
+            const payload = {
+                user: document.getElementById('simUserInput').value.trim() || '테스트시청자',
+                platform: document.getElementById('simPlatformSelect').value,
+                product_num: document.getElementById('simProductSelect').value,
+                mode: document.getElementById('simModeSelect').value,
+                message,
+            };
+            const { ok, data } = await window.StudioCommon.studioFetchJson('/api/auto-reply/simulate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            if (!ok || data.status !== 'ok') {
+                alert('시뮬레이션 실패: ' + (data.message || '오류'));
+                return;
+            }
+            const res = data.result || {};
+            const ctx = res.resolved_context || {};
+            document.getElementById('simResultArea').style.display = 'block';
+            document.getElementById('simContextOut').innerHTML = `
+                <div>의도: <strong>${escapeHtml(res.category || 'CHAT')}</strong></div>
+                <div>해석 상품: <strong>${ctx.product_name ? escapeHtml(ctx.product_num + '번 ' + ctx.product_name) : '없음'}</strong> (${escapeHtml(ctx.context_source || 'none')})</div>
+                <div>감지 옵션: <strong>${escapeHtml(ctx.color || '-')} / ${escapeHtml(ctx.size || '-')}</strong></div>
+                <div>재고 상태: <strong>${escapeHtml(ctx.option_stock_text || '-')}</strong></div>
+            `;
+            document.getElementById('simMatchOut').innerHTML = res.matched_rule_name ? `
+                <div>규칙: <strong>${escapeHtml(res.matched_rule_name)}</strong> (#${Number(res.matched_rule_id || 0)})</div>
+                <div>점수: <strong>${Number(res.score || 0)}점</strong></div>
+                <div>일치 키워드: ${(res.matched_keywords || []).map(k => `<span class="ar-kw-chip">${escapeHtml(k)}</span>`).join(' ') || '-'}</div>
+                <div>폴백 사용: <strong>${res.used_fallback ? '예' : '아니오'}</strong></div>
+            ` : '<div style="color:#64748b;">매칭된 규칙 없음</div>';
+            const finalText = res.reply || res.suggested_reply || '(생성된 답변 없음)';
+            document.getElementById('simReplyOut').innerHTML = `
+                <div style="margin-bottom:4px;">상태: <strong>${escapeHtml(res.reply_status || 'NONE')}</strong> · 모드: ${escapeHtml(res.auto_reply_mode || '-')}</div>
+                <div style="background:#eef2ff; border:1px solid #c7d2fe; border-radius:8px; padding:8px; color:#1e1b4b; font-weight:700;">${escapeHtml(finalText)}</div>
+                ${res.cooldown_skipped ? `<div style="color:#b45309; font-size:0.76rem; margin-top:4px;">⚠️ ${escapeHtml(res.cooldown_reason)}</div>` : ''}
+            `;
+        }
+
+        syncCsConfigUI();
+        renderCsVarChips();
+        if (window.location.hash === '#rules') {
+            switchCsMainTab('rules');
+        } else if (window.location.hash === '#simulator') {
+            switchCsMainTab('simulator');
         }
     </script>
 </body>

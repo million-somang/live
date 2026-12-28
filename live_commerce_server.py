@@ -57,6 +57,7 @@ import tenant_core
 import tenant_runtime
 import studio_assist_core
 import chat_mood_analyzer
+import chat_auto_reply
 import studio_common
 from stream_pollers import BaseDirectChatPoller
 from admin import admin_bp
@@ -1607,7 +1608,11 @@ class PlatformTracker:
                         "category": row.get("category", "CHAT"),
                         "reply": row.get("ai_reply", ""),
                         "ai_reply": row.get("ai_reply", ""),
-                        "reply_by": row.get("reply_by", "AI") if row.get("ai_reply") else "",
+                        "reply_by": row.get("reply_by", "AUTO") if row.get("ai_reply") else "",
+                        "suggested_reply": row.get("suggested_reply", "") or "",
+                        "matched_rule_id": row.get("matched_rule_id"),
+                        "matched_rule_name": row.get("matched_rule_name", "") or "",
+                        "reply_status": row.get("reply_status", "") or "",
                         "order_id": None,
                         "order_status": None
                     })
@@ -1635,20 +1640,48 @@ class PlatformTracker:
         except Exception as e:
             print(f"⚠️ [채팅 DB 복원 오류] {e}", flush=True)
 
-    def record_chat(self, platform_raw, user, message, category, reply, order_id=None, order_status=None, chat_id=None):
+    def record_chat(
+        self,
+        platform_raw,
+        user,
+        message,
+        category,
+        reply,
+        order_id=None,
+        order_status=None,
+        chat_id=None,
+        reply_by=None,
+        suggested_reply="",
+        matched_rule_id=None,
+        matched_rule_name="",
+        reply_status="",
+    ):
         with self.lock:
             p = str(platform_raw).strip().upper()
             now = datetime.now()
+            eff_reply = str(reply or "")
+            eff_reply_by = str(reply_by) if reply_by is not None else ("AUTO" if eff_reply else "")
+            eff_suggested = str(suggested_reply or "")
+            eff_rule_name = str(matched_rule_name or "")
+            eff_reply_status = str(reply_status or "")
 
             # 이미 동일한 DB chat_id로 등록된 채팅이 최근 목록에 존재하면 중복 추가 및 통계 중복 가산을 방지하고 기존 레코드를 갱신하여 반환
             if chat_id is not None:
                 target_unique_id = f"db_{chat_id}"
                 for existing_chat in self.recent_chats:
                     if existing_chat.get("db_id") == chat_id or existing_chat.get("id") == target_unique_id:
-                        if reply and not existing_chat.get("reply"):
-                            existing_chat["reply"] = reply
-                            existing_chat["ai_reply"] = reply
-                            existing_chat["reply_by"] = "AI"
+                        if eff_reply and not existing_chat.get("reply"):
+                            existing_chat["reply"] = eff_reply
+                            existing_chat["ai_reply"] = eff_reply
+                            existing_chat["reply_by"] = eff_reply_by or "AUTO"
+                        if eff_suggested and not existing_chat.get("reply"):
+                            existing_chat["suggested_reply"] = eff_suggested
+                        if matched_rule_id is not None:
+                            existing_chat["matched_rule_id"] = matched_rule_id
+                        if eff_rule_name:
+                            existing_chat["matched_rule_name"] = eff_rule_name
+                        if eff_reply_status and existing_chat.get("reply_status") not in ("ADMIN_SENT", "DISMISSED"):
+                            existing_chat["reply_status"] = eff_reply_status
                         if category and existing_chat.get("category") == "CHAT" and category != "CHAT":
                             existing_chat["category"] = category
                         if order_id is not None:
@@ -1715,9 +1748,13 @@ class PlatformTracker:
                 "sender": user,
                 "message": message,
                 "category": category,
-                "reply": reply,
-                "ai_reply": reply,
-                "reply_by": "AI" if reply else "",
+                "reply": eff_reply,
+                "ai_reply": eff_reply,
+                "reply_by": eff_reply_by,
+                "suggested_reply": eff_suggested,
+                "matched_rule_id": matched_rule_id,
+                "matched_rule_name": eff_rule_name,
+                "reply_status": eff_reply_status,
                 "order_id": order_id,
                 "order_status": order_status
             }
@@ -1726,14 +1763,28 @@ class PlatformTracker:
                 self.recent_chats.pop()
             return chat_record
 
-    def update_chat_reply(self, chat_id, reply_text, reply_by="ADMIN"):
-        """특정 채팅 ID의 답변(관리자 직접 회신)을 실시간 반영"""
+    def update_chat_reply(self, chat_id, reply_text, reply_by="ADMIN", reply_status="ADMIN_SENT"):
+        """특정 채팅 ID의 답변(관리자 직접 회신/추천 승인)을 실시간 반영"""
         with self.lock:
             for chat in self.recent_chats:
                 c_fallback_id = f"{chat.get('time')}_{chat.get('user')}_{chat.get('message')}"
-                if str(chat.get("id")) == str(chat_id) or c_fallback_id == str(chat_id):
+                if str(chat.get("id")) == str(chat_id) or str(chat.get("db_id")) == str(chat_id) or c_fallback_id == str(chat_id):
                     chat["reply"] = reply_text
+                    chat["ai_reply"] = reply_text
                     chat["reply_by"] = reply_by
+                    chat["reply_status"] = reply_status
+                    chat["suggested_reply"] = ""
+                    return chat
+            return None
+
+    def dismiss_chat_suggestion(self, chat_id):
+        """특정 채팅 ID의 추천 초안을 무시 처리"""
+        with self.lock:
+            for chat in self.recent_chats:
+                c_fallback_id = f"{chat.get('time')}_{chat.get('user')}_{chat.get('message')}"
+                if str(chat.get("id")) == str(chat_id) or str(chat.get("db_id")) == str(chat_id) or c_fallback_id == str(chat_id):
+                    chat["suggested_reply"] = ""
+                    chat["reply_status"] = "DISMISSED"
                     return chat
             return None
 
@@ -1963,21 +2014,10 @@ platform_tracker = _TenantScopedProxy(
     lambda: tenant_runtime.get_or_create_tenant_service(_current_runtime_slug(), "platform_tracker", PlatformTracker)
 )
 
-# 3. OpenAI API 클라이언트 설정
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "YOUR_OPENAI_API_KEY").strip()
+# 3. 비용 0원 오프라인 문맥·규칙 기반 자동 답변 엔진 안내
+#    (외부 OpenAI/LLM 호출 완전 제거 -> API 비용 0원, 초저지연 로컬 문맥 해석)
 openai_client = None
-
-if OPENAI_API_KEY and OPENAI_API_KEY != "YOUR_OPENAI_API_KEY":
-    try:
-        from openai import OpenAI
-        openai_client = OpenAI(api_key=OPENAI_API_KEY)
-        print("🔑 [OpenAI] API 키가 정상적으로 설정되었습니다.")
-    except Exception as e:
-        print(f"⚠️ [OpenAI] 클라이언트 초기화 중 오류: {e}")
-else:
-    print("ℹ️ [알림] OPENAI_API_KEY가 설정되지 않았거나 기본값입니다.")
-    print("   -> .env 파일에 실제 발급받은 OpenAI API 키를 입력하시면 GPT-4o-mini 엔진이 가동됩니다.")
-    print("   -> 현재는 테스트 및 데모용 로컬 모의(Mock) AI 엔진으로 자동 동작합니다.")
+print("⚡ [AutoReply] 비용 0원 오프라인 문맥·규칙 기반 자동 답변 엔진으로 동작합니다. (외부 AI 호출 없음)")
 
 
 def init_excel():
@@ -2071,176 +2111,30 @@ def save_order_to_excel(order_data):
 
 def mock_ai_analysis(platform, user, message):
     """
-    OpenAI API 키가 설정되지 않은 환경에서 로컬 테스트를 지원하며,
-    등록된 상품 목록(inventory_manager.get_all())을 바탕으로 실시간 주문/질문을 동적으로 분석합니다.
+    하위 호환 래퍼: 외부 AI 없이 비용 0원 오프라인 문맥·규칙 엔진(chat_auto_reply)으로 분석합니다.
     """
-    plain_text = re.sub(r'<[^>]+>', '', message).strip()
-    msg = plain_text.replace(" ", "")
-    if not msg:
-        return {
-            "category": "CHAT",
-            "item_name": "-",
-            "color": "-",
-            "size": "-",
-            "quantity": 0,
-            "reply": ""
-        }
-    all_products = inventory_manager.get_all()
-
-    # 1. 주문 감지
-    order_keywords = ["주문", "살게요", "할게요", "구매", "개요", "주세요", "신청"]
-    is_order = any(k in msg for k in order_keywords)
-
-    # 등록된 상품명이나 번호 매칭
-    matched_product = None
-    for p in all_products:
-        num_str = f"{p.get('num')}번"
-        name_str = p.get('name', '').replace(" ", "").lower()
-        if num_str in msg or (name_str and name_str in msg.lower()):
-            matched_product = p
-            break
-
-    # 질문 감지 키워드
-    question_keywords = ["?", "언제", "얼마", "배송", "사이즈", "교환", "환불", "출고", "추천", "키", "소재", "원단", "사양", "스펙", "어떻게", "있나요", "되나요", "문의"]
-    is_question = any(k in msg for k in question_keywords)
-
-    # 1. 질문 우선 처리 (질문 키워드가 있고, 직접적인 주문 명령어가 아닌 경우)
-    if is_question and not any(k in msg for k in ["주문할", "살게요", "구매할", "개주세요", "벌주세요"]):
-        if "배송" in msg or "출고" in msg:
-            reply = f"{user}님, 오후 3시 이전 결제 완료 건은 CJ대한통운으로 오늘 바로 당일 출고됩니다!"
-        elif "사이즈" in msg or "키" in msg:
-            reply = f"{user}님, 보통 170~175cm이시면 L 사이즈를 추천드리며, 넉넉한 핏을 원하시면 XL를 권장합니다."
-        elif "소재" in msg or "원단" in msg or "사양" in msg or "스펙" in msg or "핏" in msg:
-            if matched_product and matched_product.get("specs"):
-                reply = f"{user}님, {matched_product['name']} 사양 안내: {matched_product['specs']}"
-            else:
-                reply = f"{user}님, 방송 상품 상세 설명 및 배송 정책을 참고 부탁드립니다."
-        elif "가격" in msg or "얼마" in msg:
-            if matched_product:
-                reply = f"{user}님, {matched_product['name']} 가격은 {matched_product.get('price', 0):,}원입니다."
-            else:
-                reply = f"{user}님, 방송 화면에 표시된 상품별 특가 가격을 확인해주세요!"
-        else:
-            reply = f"{user}님, 문의주신 내용은 방송 상품 상세 설명 및 배송 정책을 참고 부탁드립니다."
-        return {
-            "category": "QUESTION",
-            "item_name": matched_product["name"] if matched_product else "-",
-            "color": "-",
-            "size": "-",
-            "quantity": 0,
-            "reply": reply
-        }
-
-    # 2. 주문 감지 (주문 키워드가 있거나 상품이 매칭된 경우)
-    if is_order or matched_product:
-        item_title = f"{matched_product['num']}번 {matched_product['name']}" if matched_product else "기본상품"
-        color = "-"
-        if matched_product:
-            for opt in matched_product.get("options", []):
-                opt_c = opt.get("color", "")
-                if opt_c and (opt_c in message or opt_c.lower() in message.lower()):
-                    color = opt_c
-                    break
-        if color == "-":
-            for c in ["블랙", "검정", "화이트", "흰색", "그레이", "회색", "네이비", "베이지", "연청", "진청", "카키", "차콜", "브라운", "오트밀"]:
-                if c in message:
-                    color = c
-                    break
-
-        size = "-"
-        for s in ["XXL", "XL", "FREE", "FREE사이즈", "L", "M", "S"]:
-            if s in message.upper():
-                size = s.replace("사이즈", "")
-                break
-
-        qty = 1
-        qty_match = re.search(r'(\d+)\s*(?:개|벌|장|EA|ea|pcs|세트|박스)', message)
-        if qty_match:
-            try:
-                qty = max(1, int(qty_match.group(1)))
-            except ValueError:
-                qty = 1
-        else:
-            for num in range(1, 10):
-                if f"{num}개" in message or f"{num}벌" in message or f"{num}장" in message:
-                    qty = num
-                    break
-
-        return {
-            "category": "ORDER",
-            "item_name": item_title,
-            "color": color,
-            "size": size,
-            "quantity": qty,
-            "reply": f"{user}님, {item_title} ({color}/{size}) {qty}개 정상 접수되었습니다! 감사합니다."
-        }
-
-    # 일반 채팅
-    return {
-        "category": "CHAT",
-        "item_name": "-",
-        "color": "-",
-        "size": "-",
-        "quantity": 0,
-        "reply": ""
-    }
+    return analyze_chat_with_ai(platform, user, message)
 
 
 def analyze_chat_with_ai(platform, user, message):
     """
-    OpenAI Structured Outputs를 사용해 댓글을 분석하고 정형화된 JSON 결과를 반환합니다.
-    실시간으로 등록된 상품 카탈로그(inventory_manager.get_catalog_text())가 자동 반영됩니다.
+    비용 0원 오프라인 문맥·규칙 기반 자동 답변 엔진(chat_auto_reply)으로
+    채팅 의도(ORDER/QUESTION/CHAT), 문맥(핀 상품·대화 기억·실시간 재고/정책), 자동 답변/추천 초안을 산출합니다.
     """
-    if openai_client is None:
-        return mock_ai_analysis(platform, user, message)
-
-    catalog_text = inventory_manager.get_catalog_text()
-    system_prompt = f"""
-당신은 라이브 커머스 방송의 실시간 AI 주문 접수 및 CS 비서입니다.
-아래 실시간 등록된 판매 상품 정보와 사양을 바탕으로 시청자의 채팅을 분석하여 반드시 지정된 JSON 형식으로만 응답하세요.
-
-{catalog_text}
-
-[분류 기준 (category)]
-1. "ORDER": 구매 의사가 있거나 상품 옵션/수량을 말하며 주문을 요청하는 댓글 (예: "1번 블랙 L 2개요", "후드티 그레이 M 살게요", "3번 베이지 하나 주세요")
-2. "QUESTION": 상품 스펙(소재/사이즈/두께감), 사이즈 추천, 가격, 배송, 출고 등에 대한 질문 댓글
-3. "CHAT": 단순 인사, 응원, 감탄사 등 답변이나 주문 처리가 필요 없는 일반 댓글
-
-[JSON 응답 스키마]
-{{
-  "category": "ORDER" | "QUESTION" | "CHAT",
-  "item_name": "주문 상품명 또는 번호 (없으면 '-')",
-  "color": "추출된 색상 (없으면 '-')",
-  "size": "추출된 사이즈 (없으면 '-')",
-  "quantity": 추출된 수량 숫자(기본값 1, 주문 아니면 0),
-  "reply": "시청자 이름을 부르며 방송 화면에 띄울 친절한 1문장 한국어 답변 (ORDER면 주문 접수 완료 안내 또는 누락된 옵션 질문, QUESTION이면 질문에 대한 명확한 답변, CHAT이면 빈 문자열)"
-}}
-"""
-    try:
-        response = openai_client.chat.completions.create(
-            model="gpt-4o-mini",
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": f"[{platform}] {user}: {message}"}
-            ],
-            temperature=0.2,
-            timeout=4.0
-        )
-        raw_ai = str(response.choices[0].message.content or "").strip()
-        if raw_ai.startswith("```"):
-            raw_ai = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_ai, flags=re.IGNORECASE | re.DOTALL).strip()
-        try:
-            parsed_ai = json.loads(raw_ai)
-            if isinstance(parsed_ai, dict):
-                return parsed_ai
-            raise ValueError("AI JSON response is not an object")
-        except (ValueError, TypeError) as json_err:
-            _logger.warning("OpenAI JSON parse failed (%s); falling back to mock_ai_analysis", json_err)
-            return mock_ai_analysis(platform, user, message)
-    except Exception as e:
-        print(f"⚠️ [OpenAI API 호출 에러] {e} -> 모의 AI로 임시 대응합니다.")
-        return mock_ai_analysis(platform, user, message)
+    all_products = inventory_manager.get_all()
+    pinned_num = database.get_overlay_state('pinned_product_num', None)
+    policy_defaults = database.get_product_policy_defaults()
+    broadcast_title = str(database.get_overlay_state("simulcast_unified_title", "") or "").strip()
+    return chat_auto_reply.evaluate_chat_message(
+        platform=platform,
+        user=user,
+        message=message,
+        products=all_products,
+        pinned_product_num=pinned_num,
+        policy_defaults=policy_defaults,
+        broadcast_title=broadcast_title,
+        dry_run=False,
+    )
 
 
 def get_all_orders():
@@ -2263,7 +2157,7 @@ def get_dashboard_context():
         except Exception:
             pass
     port = int(os.getenv("SERVER_PORT", 5000))
-    engine = "OpenAI (gpt-4o-mini)" if openai_client else "로컬 모의 AI 모드 (실제 GPT 연동을 위해 .env에 OPENAI_API_KEY 입력)"
+    engine = "Context Rule Engine (0-Cost Offline)"
     return {
         "port": port,
         "obs_content": obs_content,
@@ -2941,9 +2835,16 @@ def process_chat_payload(data):
     if was_dup:
         return {"status": "duplicate_ignored", "chat_id": db_chat_id}
 
-    # AI 분석 및 주문/CS 연동 (어떤 예외가 발생해도 DB 및 실시간 관제탑 기록은 100% 보장!)
+    # 오프라인 문맥·규칙 엔진 분석 및 주문/CS 연동 (어떤 예외가 발생해도 DB 및 실시간 관제탑 기록은 100% 보장!)
     category = "CHAT"
     reply = ""
+    suggested_reply = ""
+    reply_status = ""
+    reply_by = ""
+    matched_rule_id = None
+    matched_rule_name = ""
+    auto_reply_mode = "AUTO"
+    sync_obs_ticker = False
     result = {"category": "CHAT", "item_name": "-", "color": "-", "size": "-", "quantity": 0, "reply": ""}
     order_id = None
     order_status = None
@@ -2951,7 +2852,14 @@ def process_chat_payload(data):
     try:
         result = analyze_chat_with_ai(platform, user, message) or result
         category = result.get("category", "CHAT")
-        reply = result.get("reply", "")
+        reply = result.get("reply", "") or ""
+        suggested_reply = result.get("suggested_reply", "") or ""
+        reply_status = result.get("reply_status", "") or ""
+        reply_by = result.get("reply_by", "") or ("AUTO" if reply else "")
+        matched_rule_id = result.get("matched_rule_id")
+        matched_rule_name = result.get("matched_rule_name", "") or ""
+        auto_reply_mode = result.get("auto_reply_mode", "AUTO")
+        sync_obs_ticker = bool(result.get("sync_obs_ticker", False))
 
         # 1. 주문(ORDER)인 경우 -> DB 주문 원장에 'PENDING(확인 대기)'로 저장 (관리자 확인 시에만 차감!)
         if category == "ORDER":
@@ -2960,8 +2868,7 @@ def process_chat_payload(data):
             size = result.get("size", "-")
             quantity = result.get("quantity", 1)
 
-            if not reply:
-                reply = f"{user}님, [{item_name} {color}/{size} {quantity}개] 주문이 접수되었습니다! (관리자 확인 중)"
+            order_reply_text = reply or suggested_reply or f"{user}님, [{item_name} {color}/{size} {quantity}개] 주문이 접수되었습니다! (관리자 확인 중)"
 
             order_id = database.create_order({
                 "order_time": now,
@@ -2972,7 +2879,7 @@ def process_chat_payload(data):
                 "size": size,
                 "quantity": quantity,
                 "raw_message": message,
-                "reply_text": reply,
+                "reply_text": order_reply_text,
                 "status": "PENDING"
             })
             order_status = "PENDING"
@@ -2982,22 +2889,38 @@ def process_chat_payload(data):
         if category == "QUESTION":
             cs_manager.record_question(platform, user, message, reply)
     except Exception as ai_err:
-        print(f"⚠️ [채팅 AI/주문 처리 중 예외 발생 -> 채팅 원문 100% 보존] {ai_err}", flush=True)
+        print(f"⚠️ [채팅 문맥/주문 처리 중 예외 발생 -> 채팅 원문 100% 보존] {ai_err}", flush=True)
 
     try:
-        # AI 분류/답변이 산출된 경우 선저장된 DB 행에 반영
-        if category != "CHAT" or reply:
-            database.save_chat(platform, user, message, category, reply, dedup_window_sec=10.0)
+        # 분류/자동 답변/추천 초안/규칙 메타데이터를 선저장된 DB 행에 반영
+        if category != "CHAT" or reply or suggested_reply or matched_rule_id is not None:
+            database.save_chat(
+                platform, user, message, category, reply,
+                dedup_window_sec=10.0,
+                reply_by=reply_by,
+                suggested_reply=suggested_reply,
+                matched_rule_id=matched_rule_id,
+                matched_rule_name=matched_rule_name,
+                reply_status=reply_status,
+            )
         # 플랫폼 연결 상태 및 최근 채팅 실시간 1회 기록 (db_chat_id, order_id & order_status 연계)
         platform_tracker.record_chat(
             platform, user, message, category, reply,
-            order_id=order_id, order_status=order_status, chat_id=db_chat_id
+            order_id=order_id, order_status=order_status, chat_id=db_chat_id,
+            reply_by=reply_by,
+            suggested_reply=suggested_reply,
+            matched_rule_id=matched_rule_id,
+            matched_rule_name=matched_rule_name,
+            reply_status=reply_status,
         )
 
-        # 3. 주문(ORDER) 또는 질문(QUESTION) AI 안내 메시지 콘솔 로그 출력
-        #    (※ 방송 화면의 '📢 LIVE 안내' 창에는 시청자 채팅이나 AI 답변이 끼어들지 않고 사용자가 직접 넣은 문구만 고정 표시되도록 파일/상태 덮어쓰기 차단)
-        if category in ["ORDER", "QUESTION"] and reply:
-            print(f"🤖 [AI 안내 메시지] {reply}", flush=True)
+        # 3. 자동 답변 로그 및 선택적 방송 화면 티커 연동 (기본 sync_obs_ticker=False)
+        if reply_status == "AUTO_SENT" and reply:
+            print(f"⚡ [자동 답변 · {matched_rule_name}] {reply}", flush=True)
+            if sync_obs_ticker:
+                set_custom_live_ticker_message(reply)
+        elif reply_status == "SUGGESTED" and suggested_reply:
+            print(f"💡 [추천 초안 · {matched_rule_name}] {suggested_reply}", flush=True)
 
         return {
             "status": "ok",
@@ -3005,6 +2928,12 @@ def process_chat_payload(data):
             "category": category,
             "data": result,
             "reply": reply,
+            "suggested_reply": suggested_reply,
+            "reply_status": reply_status,
+            "reply_by": reply_by,
+            "matched_rule_id": matched_rule_id,
+            "matched_rule_name": matched_rule_name,
+            "auto_reply_mode": auto_reply_mode,
             "order_id": order_id,
             "order_status": order_status
         }
@@ -3252,7 +3181,17 @@ def cs_view():
     q_type = request.args.get('type', 'ALL')
     questions = cs_manager.get_all(q_type)
     stats = cs_manager.get_stats()
-    return render_template('cs.html', questions=questions, stats=stats)
+    auto_reply_cfg = chat_auto_reply.get_auto_reply_config()
+    chat_auto_reply.ensure_preset_rules_seeded()
+    products = inventory_manager.get_all()
+    return render_template(
+        'cs.html',
+        questions=questions,
+        stats=stats,
+        auto_reply_config=auto_reply_cfg,
+        template_variables=chat_auto_reply.TEMPLATE_VARIABLES,
+        inventory_items=products,
+    )
 
 
 @app.route('/api/cs/list', methods=['GET'])
@@ -3438,6 +3377,271 @@ def api_chat_quick_phrases():
         return jsonify({"status": "ok", "action": "reset", "phrases": saved}), 200
 
     return jsonify({"status": "error", "message": "지원하지 않는 action입니다. (add/update/delete/reset)"}), 400
+
+
+# ==========================================
+# ⚡ 비용 0원 문맥 기반 채팅 자동 답변 REST API
+# ==========================================
+@app.route('/api/auto-reply/config', methods=['GET', 'POST'])
+def api_auto_reply_config():
+    """자동 답변 글로벌 모드(OFF/ASSIST/AUTO), 유형별 토글, 쿨다운 설정 조회/저장"""
+    if request.method == 'GET':
+        return jsonify({
+            "status": "ok",
+            "config": chat_auto_reply.get_auto_reply_config(),
+            "template_variables": chat_auto_reply.TEMPLATE_VARIABLES,
+        }), 200
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    if "mode" in data and str(data.get("mode") or "").strip().upper() not in ("OFF", "ASSIST", "AUTO"):
+        return jsonify({"status": "error", "message": "유효하지 않은 mode입니다. (OFF / ASSIST / AUTO)"}), 400
+    saved = chat_auto_reply.save_auto_reply_config(data)
+    return jsonify({"status": "ok", "config": saved}), 200
+
+
+@app.route('/api/auto-reply/rules', methods=['GET', 'POST'])
+def api_auto_reply_rules():
+    """자동 답변 규칙 목록 조회(최초 기본 프리셋 8종 시딩) 및 신규 규칙 추가"""
+    if request.method == 'GET':
+        rules = chat_auto_reply.ensure_preset_rules_seeded()
+        return jsonify({
+            "status": "ok",
+            "rules": rules,
+            "config": chat_auto_reply.get_auto_reply_config(),
+            "template_variables": chat_auto_reply.TEMPLATE_VARIABLES,
+        }), 200
+
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    name = str(data.get("name") or "").strip()
+    reply_template = str(data.get("reply_template") or "").strip()
+    if not name or not reply_template:
+        return jsonify({"status": "error", "message": "규칙 이름과 답변 템플릿을 모두 입력해 주세요."}), 400
+    category = str(data.get("category") or "QUESTION").strip().upper()
+    if category != "ORDER":
+        kws = database._parse_json_str_list(data.get("keywords"))
+        if not kws:
+            return jsonify({"status": "error", "message": "트리거 키워드를 1개 이상 입력해 주세요."}), 400
+    chat_auto_reply.ensure_preset_rules_seeded()
+    created = database.create_auto_reply_rule(data)
+    return jsonify({
+        "status": "ok",
+        "rule": created,
+        "rules": database.list_auto_reply_rules(include_disabled=True),
+    }), 201
+
+
+@app.route('/api/auto-reply/rules/<int:rule_id>', methods=['PUT', 'PATCH', 'DELETE'])
+def api_auto_reply_rule_detail(rule_id):
+    """개별 자동 답변 규칙 수정/토글 및 삭제"""
+    if request.method == 'DELETE':
+        deleted = database.delete_auto_reply_rule(rule_id)
+        if not deleted:
+            return jsonify({"status": "error", "message": "삭제할 규칙을 찾을 수 없습니다."}), 404
+        return jsonify({
+            "status": "ok",
+            "deleted_id": rule_id,
+            "rules": database.list_auto_reply_rules(include_disabled=True),
+        }), 200
+
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    updated = database.update_auto_reply_rule(rule_id, data)
+    if not updated:
+        return jsonify({"status": "error", "message": "수정할 규칙을 찾을 수 없습니다."}), 404
+    return jsonify({
+        "status": "ok",
+        "rule": updated,
+        "rules": database.list_auto_reply_rules(include_disabled=True),
+    }), 200
+
+
+@app.route('/api/auto-reply/rules/reorder', methods=['POST'])
+def api_auto_reply_rules_reorder():
+    """규칙 우선순위 일괄 재정렬"""
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    ordered_ids = data.get("ordered_ids")
+    if not isinstance(ordered_ids, list):
+        return jsonify({"status": "error", "message": "ordered_ids 배열이 필요합니다."}), 400
+    rules = database.reorder_auto_reply_rules(ordered_ids)
+    return jsonify({"status": "ok", "rules": rules}), 200
+
+
+@app.route('/api/auto-reply/rules/reset-presets', methods=['POST'])
+def api_auto_reply_rules_reset_presets():
+    """기본 프리셋 8종 복원 (기본: 사용자 추가 규칙 유지)"""
+    data, err = studio_common.read_json_dict()
+    if err:
+        data = {}
+    keep_custom = bool(data.get("keep_custom", True))
+    rules = chat_auto_reply.reset_presets(keep_custom=keep_custom)
+    return jsonify({"status": "ok", "keep_custom": keep_custom, "rules": rules}), 200
+
+
+@app.route('/api/auto-reply/simulate', methods=['POST'])
+def api_auto_reply_simulate():
+    """가상 채팅 + 선택/핀 상품 문맥으로 매칭 결과·변수 치환·쿨다운 미리보기"""
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    message = str(data.get("message") or "").strip()
+    if not message:
+        return jsonify({"status": "error", "message": "테스트할 채팅 문장을 입력해 주세요."}), 400
+    user = str(data.get("user") or "테스트시청자").strip() or "테스트시청자"
+    platform = str(data.get("platform") or "YOUTUBE").strip().upper()
+    raw_prod = data.get("product_num")
+    override_prod = None
+    if raw_prod is not None and str(raw_prod).strip() not in ("", "PINNED", "AUTO"):
+        override_prod = str(raw_prod).strip()
+    raw_mode = str(data.get("mode") or "").strip().upper()
+    override_mode = raw_mode if raw_mode in ("OFF", "ASSIST", "AUTO") else None
+
+    all_products = inventory_manager.get_all()
+    pinned_num = database.get_overlay_state('pinned_product_num', None)
+    policy_defaults = database.get_product_policy_defaults()
+    broadcast_title = str(database.get_overlay_state("simulcast_unified_title", "") or "").strip()
+
+    sim_result = chat_auto_reply.evaluate_chat_message(
+        platform=platform,
+        user=user,
+        message=message,
+        products=all_products,
+        pinned_product_num=pinned_num,
+        policy_defaults=policy_defaults,
+        broadcast_title=broadcast_title,
+        dry_run=True,
+        override_product_num=override_prod,
+        override_mode=override_mode,
+    )
+    return jsonify({"status": "ok", "result": sim_result}), 200
+
+
+@app.route('/api/auto-reply/suggestion/action', methods=['POST'])
+def api_auto_reply_suggestion_action():
+    """추천 초안 원클릭 처리 (approve / edit_send / dismiss)"""
+    restored_info = database.get_restored_session_info()
+    if restored_info["is_restored"]:
+        return jsonify({
+            "status": "error",
+            "message": "🔒 한번 저장된 이전 방송 데이터는 수정할 수 없습니다."
+        }), 403
+
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    chat_id = data.get("chat_id")
+    action = str(data.get("action") or "").strip().lower()
+    if chat_id is None or str(chat_id).strip() == "":
+        return jsonify({"status": "error", "message": "chat_id가 필요합니다."}), 400
+    if action not in ("approve", "edit_send", "dismiss"):
+        return jsonify({"status": "error", "message": "지원하지 않는 action입니다. (approve/edit_send/dismiss)"}), 400
+
+    if action == "dismiss":
+        platform_tracker.dismiss_chat_suggestion(chat_id)
+        database.dismiss_chat_suggestion(chat_id)
+        return jsonify({
+            "status": "ok",
+            "action": "dismiss",
+            "chat_id": chat_id,
+            "recent_chats": platform_tracker.get_recent_chats(100),
+        }), 200
+
+    reply_text = str(data.get("reply_text") or "").strip()
+    sender = str(data.get("user") or data.get("sender") or "").strip() or "시청자"
+    message = str(data.get("message") or "").strip()
+    rule_id = data.get("matched_rule_id")
+
+    if action == "approve" and not reply_text:
+        # 메모리 큐에서 추천 초안 자동 조회
+        for c in platform_tracker.get_recent_chats(200):
+            if str(c.get("id")) == str(chat_id) or str(c.get("db_id")) == str(chat_id):
+                reply_text = str(c.get("suggested_reply") or "").strip()
+                if not data.get("user") and not data.get("sender"):
+                    sender = str(c.get("user") or "시청자")
+                if not message:
+                    message = str(c.get("message") or "")
+                if rule_id is None:
+                    rule_id = c.get("matched_rule_id")
+                break
+    if not reply_text:
+        return jsonify({"status": "error", "message": "전송할 답변 내용이 비어 있습니다."}), 400
+
+    platform_tracker.update_chat_reply(chat_id, reply_text, reply_by="ADMIN", reply_status="ADMIN_SENT")
+    database.update_chat_reply(
+        chat_id=chat_id,
+        sender=sender,
+        message=message,
+        reply_text=reply_text,
+        reply_by="ADMIN",
+        reply_status="ADMIN_SENT",
+        clear_suggestion=True,
+    )
+    if rule_id is not None:
+        try:
+            database.increment_auto_reply_rule_hit(int(rule_id))
+        except Exception:
+            pass
+
+    return jsonify({
+        "status": "ok",
+        "action": action,
+        "chat_id": chat_id,
+        "reply": reply_text,
+        "reply_status": "ADMIN_SENT",
+        "recent_chats": platform_tracker.get_recent_chats(100),
+    }), 200
+
+
+@app.route('/api/auto-reply/learn-from-reply', methods=['POST'])
+def api_auto_reply_learn_from_reply():
+    """운영자 수동 질문+답변에서 핵심 키워드를 추출하거나 즉시 새 자동 답변 규칙으로 저장"""
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    question = str(data.get("question") or "").strip()
+    reply_template = str(data.get("reply_template") or data.get("reply") or "").strip()
+    preview_only = bool(data.get("preview_only", False))
+    suggested_keywords = chat_auto_reply.extract_suggested_keywords(question)
+
+    if preview_only:
+        return jsonify({
+            "status": "ok",
+            "preview_only": True,
+            "suggested_keywords": suggested_keywords,
+            "suggested_name": (suggested_keywords[0] + " 안내") if suggested_keywords else "사용자 지정 답변",
+        }), 200
+
+    if not reply_template:
+        return jsonify({"status": "error", "message": "저장할 답변 문구를 입력해 주세요."}), 400
+    keywords = database._parse_json_str_list(data.get("keywords")) or suggested_keywords
+    if not keywords:
+        return jsonify({"status": "error", "message": "키워드를 1개 이상 입력해 주세요."}), 400
+    name = str(data.get("name") or "").strip() or f"{keywords[0]} 안내"
+    chat_auto_reply.ensure_preset_rules_seeded()
+    created = database.create_auto_reply_rule({
+        "name": name,
+        "category": str(data.get("category") or "QUESTION").strip().upper(),
+        "is_enabled": bool(data.get("is_enabled", True)),
+        "priority": data.get("priority", 60),
+        "match_mode": str(data.get("match_mode") or "ANY").strip().upper(),
+        "keywords": keywords,
+        "exclude_keywords": data.get("exclude_keywords", []),
+        "reply_template": reply_template,
+        "fallback_reply": str(data.get("fallback_reply") or reply_template).strip(),
+        "cooldown_sec": data.get("cooldown_sec", 15),
+        "require_product_context": bool(data.get("require_product_context", False)),
+        "is_preset": False,
+    })
+    return jsonify({
+        "status": "ok",
+        "rule": created,
+        "rules": database.list_auto_reply_rules(include_disabled=True),
+    }), 201
 
 
 # ==========================================
@@ -16820,7 +17024,7 @@ def server_status():
             "backup_csv_file": BACKUP_CSV_FILE
         },
         "pending_orders_count": len(pending_orders),
-        "engine": "OpenAI (gpt-4o-mini)" if openai_client else "Local Mock Engine (Set OPENAI_API_KEY in .env for GPT)"
+        "engine": "Context Rule Engine (0-Cost Offline)"
     }), 200
 
 

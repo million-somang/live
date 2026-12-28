@@ -205,7 +205,11 @@ def init_db(reset=False, db_path: Optional[str] = None):
                 ("orders", "payment_status", "TEXT DEFAULT 'PENDING'"),
                 ("orders", "bundle_id", "TEXT DEFAULT ''"),
                 ("orders", "memo", "TEXT DEFAULT ''"),
-                ("chats", "reply_by", "TEXT DEFAULT 'AI'")
+                ("chats", "reply_by", "TEXT DEFAULT 'AI'"),
+                ("chats", "suggested_reply", "TEXT DEFAULT ''"),
+                ("chats", "matched_rule_id", "INTEGER DEFAULT NULL"),
+                ("chats", "matched_rule_name", "TEXT DEFAULT ''"),
+                ("chats", "reply_status", "TEXT DEFAULT ''"),
             ]
             for tbl, col, col_def in migrations:
                 try:
@@ -223,7 +227,34 @@ def init_db(reset=False, db_path: Optional[str] = None):
                     message TEXT NOT NULL,
                     category TEXT NOT NULL DEFAULT 'CHAT',
                     ai_reply TEXT DEFAULT '',
-                    reply_by TEXT DEFAULT 'AI'
+                    reply_by TEXT DEFAULT 'AI',
+                    suggested_reply TEXT DEFAULT '',
+                    matched_rule_id INTEGER DEFAULT NULL,
+                    matched_rule_name TEXT DEFAULT '',
+                    reply_status TEXT DEFAULT ''
+                )
+            """)
+
+            # 4-1. 문맥 기반 자동 답변 규칙 테이블 (auto_reply_rules)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS auto_reply_rules (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'QUESTION',
+                    is_enabled INTEGER NOT NULL DEFAULT 1,
+                    priority INTEGER NOT NULL DEFAULT 50,
+                    match_mode TEXT NOT NULL DEFAULT 'ANY',
+                    keywords_json TEXT NOT NULL DEFAULT '[]',
+                    exclude_keywords_json TEXT NOT NULL DEFAULT '[]',
+                    reply_template TEXT NOT NULL,
+                    fallback_reply TEXT NOT NULL DEFAULT '',
+                    cooldown_sec INTEGER NOT NULL DEFAULT 15,
+                    require_product_context INTEGER NOT NULL DEFAULT 0,
+                    is_preset INTEGER NOT NULL DEFAULT 0,
+                    hit_count INTEGER NOT NULL DEFAULT 0,
+                    last_triggered_at TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 )
             """)
 
@@ -1408,15 +1439,34 @@ def get_analytics_summary():
 # 💬 실시간 채팅 및 CS 문의 관리 API
 # ==========================================
 
-def save_chat(platform, sender, message, category="CHAT", ai_reply="", return_duplicate_flag=False, dedup_window_sec=5.0):
+def save_chat(
+    platform,
+    sender,
+    message,
+    category="CHAT",
+    ai_reply="",
+    return_duplicate_flag=False,
+    dedup_window_sec=5.0,
+    reply_by=None,
+    suggested_reply="",
+    matched_rule_id=None,
+    matched_rule_name="",
+    reply_status="",
+):
     """
-    수신된 3사 라이브 채팅 원본 및 AI 분석/답변 결과를 chats 테이블에 저장합니다.
+    수신된 3사 라이브 채팅 원본 및 문맥 자동 답변 결과를 chats 테이블에 저장합니다.
     - 다중 채널/다중 워커 동시 인입 시에도 동일 작성자의 동일 메시지가 dedup_window_sec(기본 5초) 이내에
       중복 INSERT되지 않도록 DB 락 내부에서 원자적으로 검사합니다.
     """
     plat_up = str(platform or "YOUTUBE").strip().upper()
     norm_sender = str(sender or "시청자").strip()
     norm_msg = str(message or "").strip()
+    eff_reply = str(ai_reply or "")
+    eff_reply_by = str(reply_by) if reply_by is not None else ("AUTO" if eff_reply else "")
+    eff_suggested = str(suggested_reply or "")
+    eff_rule_name = str(matched_rule_name or "")
+    eff_reply_status = str(reply_status or "")
+    eff_rule_id = int(matched_rule_id) if matched_rule_id is not None and str(matched_rule_id).strip() != "" else None
     now_dt = datetime.now()
     now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -1426,7 +1476,12 @@ def save_chat(platform, sender, message, category="CHAT", ai_reply="", return_du
             cursor = conn.cursor()
             if dedup_window_sec and dedup_window_sec > 0:
                 cursor.execute("""
-                    SELECT id, chat_time, ai_reply
+                    SELECT id, chat_time, category, ai_reply,
+                           COALESCE(reply_by, '') as reply_by,
+                           COALESCE(suggested_reply, '') as suggested_reply,
+                           matched_rule_id,
+                           COALESCE(matched_rule_name, '') as matched_rule_name,
+                           COALESCE(reply_status, '') as reply_status
                     FROM chats
                     WHERE platform = ? AND sender = ? AND message = ?
                     ORDER BY id DESC
@@ -1438,10 +1493,33 @@ def save_chat(platform, sender, message, category="CHAT", ai_reply="", return_du
                         prev_dt = datetime.strptime(str(prev_row["chat_time"]), "%Y-%m-%d %H:%M:%S")
                         if abs((now_dt - prev_dt).total_seconds()) <= float(dedup_window_sec):
                             existing_id = int(prev_row["id"])
-                            if ai_reply and not prev_row["ai_reply"]:
+                            prev_reply = str(prev_row["ai_reply"] or "")
+                            prev_status = str(prev_row["reply_status"] or "")
+                            next_category = category if (category != "CHAT" or str(prev_row["category"] or "CHAT") == "CHAT") else str(prev_row["category"])
+                            next_reply = prev_reply if prev_reply else eff_reply
+                            next_reply_by = str(prev_row["reply_by"] or "") if prev_reply else eff_reply_by
+                            next_suggested = eff_suggested if (not next_reply and eff_suggested) else str(prev_row["suggested_reply"] or "")
+                            next_rule_id = eff_rule_id if eff_rule_id is not None else prev_row["matched_rule_id"]
+                            next_rule_name = eff_rule_name if eff_rule_name else str(prev_row["matched_rule_name"] or "")
+                            next_status = prev_status if prev_status in ("ADMIN_SENT", "DISMISSED") else (eff_reply_status or prev_status)
+                            should_update = (
+                                next_category != str(prev_row["category"] or "CHAT")
+                                or next_reply != prev_reply
+                                or next_suggested != str(prev_row["suggested_reply"] or "")
+                                or next_rule_id != prev_row["matched_rule_id"]
+                                or next_rule_name != str(prev_row["matched_rule_name"] or "")
+                                or next_status != prev_status
+                            )
+                            if should_update:
                                 cursor.execute(
-                                    "UPDATE chats SET category = ?, ai_reply = ? WHERE id = ?",
-                                    (category, ai_reply, existing_id)
+                                    """UPDATE chats
+                                       SET category = ?, ai_reply = ?, reply_by = ?,
+                                           suggested_reply = ?, matched_rule_id = ?,
+                                           matched_rule_name = ?, reply_status = ?
+                                       WHERE id = ?""",
+                                    (next_category, next_reply, next_reply_by,
+                                     next_suggested, next_rule_id, next_rule_name,
+                                     next_status, existing_id)
                                 )
                                 conn.commit()
                             return (existing_id, True) if return_duplicate_flag else existing_id
@@ -1449,9 +1527,17 @@ def save_chat(platform, sender, message, category="CHAT", ai_reply="", return_du
                         pass
 
             cursor.execute("""
-                INSERT INTO chats (chat_time, platform, sender, message, category, ai_reply)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (now_str, plat_up, norm_sender, norm_msg, category, ai_reply))
+                INSERT INTO chats (
+                    chat_time, platform, sender, message, category,
+                    ai_reply, reply_by, suggested_reply,
+                    matched_rule_id, matched_rule_name, reply_status
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                now_str, plat_up, norm_sender, norm_msg, category,
+                eff_reply, eff_reply_by, eff_suggested,
+                eff_rule_id, eff_rule_name, eff_reply_status
+            ))
             conn.commit()
             new_id = int(cursor.lastrowid or 0)
             return (new_id, False) if return_duplicate_flag else new_id
@@ -1467,7 +1553,11 @@ def get_recent_chats(limit=500):
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT id, chat_time, platform, sender, message, category, ai_reply,
-                       COALESCE(reply_by, 'AI') as reply_by
+                       COALESCE(reply_by, 'AI') as reply_by,
+                       COALESCE(suggested_reply, '') as suggested_reply,
+                       matched_rule_id,
+                       COALESCE(matched_rule_name, '') as matched_rule_name,
+                       COALESCE(reply_status, '') as reply_status
                 FROM chats
                 ORDER BY id DESC
                 LIMIT ?
@@ -1537,7 +1627,11 @@ def get_chat_tracker_hydration_data(limit=500):
             # 3. 최근 채팅 목록 (최대 limit건)
             cursor.execute("""
                 SELECT id, chat_time, platform, sender, message, category, ai_reply,
-                       COALESCE(reply_by, 'AI') as reply_by
+                       COALESCE(reply_by, 'AI') as reply_by,
+                       COALESCE(suggested_reply, '') as suggested_reply,
+                       matched_rule_id,
+                       COALESCE(matched_rule_name, '') as matched_rule_name,
+                       COALESCE(reply_status, '') as reply_status
                 FROM chats
                 ORDER BY id DESC
                 LIMIT ?
@@ -1580,7 +1674,7 @@ def clear_all_chats():
             conn.close()
 
 
-def update_chat_reply(chat_id=None, sender=None, message=None, reply_text="", reply_by="ADMIN"):
+def update_chat_reply(chat_id=None, sender=None, message=None, reply_text="", reply_by="ADMIN", reply_status="ADMIN_SENT", clear_suggestion=True):
     """
     채팅 로그(chats) 및 관련 CS 문의(cs_inquiries)에 관리자 답변을 즉시 반영합니다.
     """
@@ -1597,11 +1691,18 @@ def update_chat_reply(chat_id=None, sender=None, message=None, reply_text="", re
                         c_id = int(raw_id_str.replace("db_", ""))
                     else:
                         c_id = int(raw_id_str.split("_")[0])
-                    cursor.execute("""
-                        UPDATE chats
-                        SET ai_reply = ?, reply_by = ?
-                        WHERE id = ?
-                    """, (reply_text, reply_by, c_id))
+                    if clear_suggestion:
+                        cursor.execute("""
+                            UPDATE chats
+                            SET ai_reply = ?, reply_by = ?, reply_status = ?, suggested_reply = ''
+                            WHERE id = ?
+                        """, (reply_text, reply_by, reply_status, c_id))
+                    else:
+                        cursor.execute("""
+                            UPDATE chats
+                            SET ai_reply = ?, reply_by = ?, reply_status = ?
+                            WHERE id = ?
+                        """, (reply_text, reply_by, reply_status, c_id))
                     if cursor.rowcount > 0:
                         updated = True
                 except Exception:
@@ -1609,15 +1710,26 @@ def update_chat_reply(chat_id=None, sender=None, message=None, reply_text="", re
 
             # 2. sender 및 message로 가장 최근 채팅 매칭 업데이트
             if not updated and sender and message:
-                cursor.execute("""
-                    UPDATE chats
-                    SET ai_reply = ?, reply_by = ?
-                    WHERE id = (
-                        SELECT id FROM chats
-                        WHERE sender = ? AND message = ?
-                        ORDER BY id DESC LIMIT 1
-                    )
-                """, (reply_text, reply_by, sender, message))
+                if clear_suggestion:
+                    cursor.execute("""
+                        UPDATE chats
+                        SET ai_reply = ?, reply_by = ?, reply_status = ?, suggested_reply = ''
+                        WHERE id = (
+                            SELECT id FROM chats
+                            WHERE sender = ? AND message = ?
+                            ORDER BY id DESC LIMIT 1
+                        )
+                    """, (reply_text, reply_by, reply_status, sender, message))
+                else:
+                    cursor.execute("""
+                        UPDATE chats
+                        SET ai_reply = ?, reply_by = ?, reply_status = ?
+                        WHERE id = (
+                            SELECT id FROM chats
+                            WHERE sender = ? AND message = ?
+                            ORDER BY id DESC LIMIT 1
+                        )
+                    """, (reply_text, reply_by, reply_status, sender, message))
                 if cursor.rowcount > 0:
                     updated = True
 
@@ -4289,6 +4401,321 @@ def create_studio_user_by_admin(username: str, email: str, password: str, displa
             conn.close()
     log_security_audit("STUDIO_ADMIN_CREATE_USER", actor_id=actor_id, ip_address=ip_address, detail=f"created={uname}, role={r_val}, status={s_val}")
     return {"ok": True, "user_id": uid, "username": uname}
+
+
+# ==========================================
+# ⚡ 문맥 기반 자동 답변 규칙 CRUD (테넌트 obs.db 격리)
+# ==========================================
+def dismiss_chat_suggestion(chat_id) -> bool:
+    """추천 초안을 무시 처리합니다."""
+    if chat_id is None:
+        return False
+    raw_id_str = str(chat_id).strip()
+    try:
+        if raw_id_str.startswith("db_"):
+            c_id = int(raw_id_str[3:])
+        else:
+            c_id = int(raw_id_str.split("_")[0])
+    except Exception:
+        return False
+    with db_lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE chats SET suggested_reply = '', reply_status = 'DISMISSED' WHERE id = ?",
+                (c_id,),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            conn.close()
+
+
+def _parse_json_str_list(raw_val) -> list:
+    if isinstance(raw_val, list):
+        return [str(x).strip() for x in raw_val if str(x).strip()]
+    if isinstance(raw_val, str):
+        text = raw_val.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if str(x).strip()]
+        except Exception:
+            pass
+        return [part.strip() for part in text.split(",") if part.strip()]
+    return []
+
+
+def _format_auto_reply_rule_row(row) -> dict:
+    d = dict(row)
+    d["id"] = int(d.get("id") or 0)
+    d["is_enabled"] = bool(int(d.get("is_enabled") or 0))
+    d["priority"] = int(d.get("priority") or 50)
+    d["cooldown_sec"] = max(0, int(d.get("cooldown_sec") or 0))
+    d["require_product_context"] = bool(int(d.get("require_product_context") or 0))
+    d["is_preset"] = bool(int(d.get("is_preset") or 0))
+    d["hit_count"] = int(d.get("hit_count") or 0)
+    d["keywords"] = _parse_json_str_list(d.get("keywords_json"))
+    d["exclude_keywords"] = _parse_json_str_list(d.get("exclude_keywords_json"))
+    return d
+
+
+def count_auto_reply_rules() -> int:
+    with db_lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) as cnt FROM auto_reply_rules")
+            row = cursor.fetchone()
+            return int(row["cnt"] or 0) if row else 0
+        finally:
+            conn.close()
+
+
+def list_auto_reply_rules(include_disabled: bool = True) -> list:
+    with db_lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            if include_disabled:
+                cursor.execute("SELECT * FROM auto_reply_rules ORDER BY priority DESC, id ASC")
+            else:
+                cursor.execute("SELECT * FROM auto_reply_rules WHERE is_enabled = 1 ORDER BY priority DESC, id ASC")
+            return [_format_auto_reply_rule_row(r) for r in cursor.fetchall()]
+        finally:
+            conn.close()
+
+
+def get_auto_reply_rule(rule_id: int) -> Optional[dict]:
+    with db_lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM auto_reply_rules WHERE id = ?", (int(rule_id),))
+            row = cursor.fetchone()
+            return _format_auto_reply_rule_row(row) if row else None
+        finally:
+            conn.close()
+
+
+def create_auto_reply_rule(payload: dict) -> dict:
+    name = str(payload.get("name") or "").strip()[:120]
+    category = str(payload.get("category") or "QUESTION").strip().upper()
+    if category not in ("QUESTION", "ORDER", "GREETING", "CUSTOM"):
+        category = "QUESTION"
+    match_mode = str(payload.get("match_mode") or "ANY").strip().upper()
+    if match_mode not in ("ANY", "ALL", "EXACT"):
+        match_mode = "ANY"
+    is_enabled = 1 if payload.get("is_enabled", True) else 0
+    try:
+        priority = max(1, min(999, int(payload.get("priority", 50))))
+    except Exception:
+        priority = 50
+    try:
+        cooldown_sec = max(0, min(600, int(payload.get("cooldown_sec", 15))))
+    except Exception:
+        cooldown_sec = 15
+    require_product_context = 1 if payload.get("require_product_context", False) else 0
+    is_preset = 1 if payload.get("is_preset", False) else 0
+    keywords = _parse_json_str_list(payload.get("keywords"))
+    exclude_keywords = _parse_json_str_list(payload.get("exclude_keywords"))
+    reply_template = str(payload.get("reply_template") or "").strip()[:1000]
+    fallback_reply = str(payload.get("fallback_reply") or "").strip()[:1000]
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    with db_lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+                INSERT INTO auto_reply_rules (
+                    name, category, is_enabled, priority, match_mode,
+                    keywords_json, exclude_keywords_json, reply_template, fallback_reply,
+                    cooldown_sec, require_product_context, is_preset,
+                    hit_count, last_triggered_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)
+            """, (
+                name, category, is_enabled, priority, match_mode,
+                json.dumps(keywords, ensure_ascii=False),
+                json.dumps(exclude_keywords, ensure_ascii=False),
+                reply_template, fallback_reply,
+                cooldown_sec, require_product_context, is_preset,
+                now_str, now_str,
+            ))
+            new_id = int(cursor.lastrowid or 0)
+            conn.commit()
+            cursor.execute("SELECT * FROM auto_reply_rules WHERE id = ?", (new_id,))
+            return _format_auto_reply_rule_row(cursor.fetchone())
+        finally:
+            conn.close()
+
+
+def update_auto_reply_rule(rule_id: int, payload: dict) -> Optional[dict]:
+    with db_lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM auto_reply_rules WHERE id = ?", (int(rule_id),))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            existing = _format_auto_reply_rule_row(row)
+
+            name = str(payload.get("name", existing["name"]) or "").strip()[:120] or existing["name"]
+            category = str(payload.get("category", existing["category"]) or "QUESTION").strip().upper()
+            if category not in ("QUESTION", "ORDER", "GREETING", "CUSTOM"):
+                category = existing["category"]
+            match_mode = str(payload.get("match_mode", existing["match_mode"]) or "ANY").strip().upper()
+            if match_mode not in ("ANY", "ALL", "EXACT"):
+                match_mode = existing["match_mode"]
+            is_enabled = 1 if (payload["is_enabled"] if "is_enabled" in payload else existing["is_enabled"]) else 0
+            try:
+                priority = max(1, min(999, int(payload.get("priority", existing["priority"]))))
+            except Exception:
+                priority = existing["priority"]
+            try:
+                cooldown_sec = max(0, min(600, int(payload.get("cooldown_sec", existing["cooldown_sec"]))))
+            except Exception:
+                cooldown_sec = existing["cooldown_sec"]
+            require_product_context = 1 if (
+                payload["require_product_context"]
+                if "require_product_context" in payload
+                else existing["require_product_context"]
+            ) else 0
+            keywords = _parse_json_str_list(payload["keywords"]) if "keywords" in payload else existing["keywords"]
+            exclude_keywords = (
+                _parse_json_str_list(payload["exclude_keywords"])
+                if "exclude_keywords" in payload
+                else existing["exclude_keywords"]
+            )
+            reply_template = str(
+                payload["reply_template"] if "reply_template" in payload else existing["reply_template"]
+            ).strip()[:1000]
+            fallback_reply = str(
+                payload["fallback_reply"] if "fallback_reply" in payload else existing["fallback_reply"]
+            ).strip()[:1000]
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+            cursor.execute("""
+                UPDATE auto_reply_rules
+                SET name = ?, category = ?, is_enabled = ?, priority = ?, match_mode = ?,
+                    keywords_json = ?, exclude_keywords_json = ?, reply_template = ?, fallback_reply = ?,
+                    cooldown_sec = ?, require_product_context = ?, updated_at = ?
+                WHERE id = ?
+            """, (
+                name, category, is_enabled, priority, match_mode,
+                json.dumps(keywords, ensure_ascii=False),
+                json.dumps(exclude_keywords, ensure_ascii=False),
+                reply_template, fallback_reply,
+                cooldown_sec, require_product_context, now_str, int(rule_id),
+            ))
+            conn.commit()
+            cursor.execute("SELECT * FROM auto_reply_rules WHERE id = ?", (int(rule_id),))
+            return _format_auto_reply_rule_row(cursor.fetchone())
+        finally:
+            conn.close()
+
+
+def delete_auto_reply_rule(rule_id: int) -> bool:
+    with db_lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM auto_reply_rules WHERE id = ?", (int(rule_id),))
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            conn.close()
+
+
+def reorder_auto_reply_rules(ordered_ids: list) -> list:
+    clean_ids = []
+    seen = set()
+    for raw_id in (ordered_ids or []):
+        try:
+            rid = int(raw_id)
+        except Exception:
+            continue
+        if rid > 0 and rid not in seen:
+            seen.add(rid)
+            clean_ids.append(rid)
+
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            base_priority = max(100, len(clean_ids) * 10 + 10)
+            for idx, rid in enumerate(clean_ids):
+                new_prio = max(1, base_priority - idx * 5)
+                cursor.execute(
+                    "UPDATE auto_reply_rules SET priority = ?, updated_at = ? WHERE id = ?",
+                    (new_prio, now_str, rid),
+                )
+            conn.commit()
+            cursor.execute("SELECT * FROM auto_reply_rules ORDER BY priority DESC, id ASC")
+            return [_format_auto_reply_rule_row(r) for r in cursor.fetchall()]
+        finally:
+            conn.close()
+
+
+def increment_auto_reply_rule_hit(rule_id: int) -> None:
+    if not rule_id:
+        return
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE auto_reply_rules SET hit_count = hit_count + 1, last_triggered_at = ? WHERE id = ?",
+                (now_str, int(rule_id)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def reset_preset_auto_reply_rules(preset_list: list, keep_custom: bool = True) -> list:
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with db_lock:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            if keep_custom:
+                cursor.execute("DELETE FROM auto_reply_rules WHERE is_preset = 1")
+            else:
+                cursor.execute("DELETE FROM auto_reply_rules")
+            for p in (preset_list or []):
+                cursor.execute("""
+                    INSERT INTO auto_reply_rules (
+                        name, category, is_enabled, priority, match_mode,
+                        keywords_json, exclude_keywords_json, reply_template, fallback_reply,
+                        cooldown_sec, require_product_context, is_preset,
+                        hit_count, last_triggered_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, '', ?, ?)
+                """, (
+                    str(p.get("name") or "").strip(),
+                    str(p.get("category") or "QUESTION").strip().upper(),
+                    1 if p.get("is_enabled", True) else 0,
+                    int(p.get("priority", 50)),
+                    str(p.get("match_mode") or "ANY").strip().upper(),
+                    json.dumps(_parse_json_str_list(p.get("keywords")), ensure_ascii=False),
+                    json.dumps(_parse_json_str_list(p.get("exclude_keywords")), ensure_ascii=False),
+                    str(p.get("reply_template") or "").strip(),
+                    str(p.get("fallback_reply") or "").strip(),
+                    max(0, int(p.get("cooldown_sec", 15))),
+                    1 if p.get("require_product_context", False) else 0,
+                    now_str, now_str,
+                ))
+            conn.commit()
+            cursor.execute("SELECT * FROM auto_reply_rules ORDER BY priority DESC, id ASC")
+            return [_format_auto_reply_rule_row(r) for r in cursor.fetchall()]
+        finally:
+            conn.close()
 
 
 # 모듈 임포트 시 DB 자동 초기화 (테이블 없으면 자동 생성) 및 기존 중복 저장된 방송 정리

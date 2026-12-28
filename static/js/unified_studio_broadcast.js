@@ -236,7 +236,7 @@
         const scrollWrap = document.getElementById('autoScrollCheck');
         const scrollLabel = scrollWrap && scrollWrap.previousElementSibling ? scrollWrap.previousElementSibling : null;
         if (orderDirection === 'NEWEST_FIRST') {
-            if (btn) btn.innerHTML = '<span>⬇️ 최신 맨 위</span>';
+            if (btn) btn.innerHTML = '<span>⬇️ 최신순</span>';
             if (scrollLabel) scrollLabel.innerText = '⚡ 상단 자동 고정';
         } else {
             if (btn) btn.innerHTML = '<span>⬆️ 과거순</span>';
@@ -697,13 +697,18 @@
 
         let replyBlock = '';
         const safeChatAttrId = escapeHtml(chatId);
+        const safeRuleNameEsc = escapeHtml(chat.matched_rule_name || '');
         if (chat.reply) {
             const isAdmin = chat.reply_by === 'ADMIN';
-            const replyIcon = isAdmin ? '💬' : '🤖';
+            const isAuto = chat.reply_by === 'AUTO' || chat.reply_status === 'AUTO_SENT';
+            const replyIcon = isAdmin ? '💬' : (isAuto ? '⚡' : '🤖');
+            const ruleBadgeSuffix = (isAuto && safeRuleNameEsc) ? ` · ${safeRuleNameEsc}` : '';
             const replyTitle = isAdmin
                 ? '<strong style="color: #047857;">[관리자 직접 답변]</strong>'
-                : '<strong style="color: #0284c7;">[자동 안내]</strong>';
-            const replyClass = isAdmin ? 'chat-row-reply admin-reply' : 'chat-row-reply';
+                : (isAuto
+                    ? `<strong style="color: #3730a3;">[자동답변${ruleBadgeSuffix}]</strong>`
+                    : '<strong style="color: #0284c7;">[자동 안내]</strong>');
+            const replyClass = isAdmin ? 'chat-row-reply admin-reply' : (isAuto ? 'chat-row-reply auto-reply' : 'chat-row-reply');
             replyBlock = `
                 <div class="${replyClass}" id="replyDisplay_${safeChatAttrId}">
                     <span>${replyIcon}</span>
@@ -712,6 +717,28 @@
             `;
         } else {
             replyBlock = `<div id="replyDisplay_${safeChatAttrId}"></div>`;
+        }
+
+        let suggestionBlock = '';
+        if (!chat.reply && chat.suggested_reply && chat.reply_status === 'SUGGESTED') {
+            const safeSugText = escapeHtml(chat.suggested_reply);
+            const safeRuleIdAttr = chat.matched_rule_id != null ? String(chat.matched_rule_id) : '';
+            const safeUserForSug = escapeHtml(chat.user || '시청자');
+            const safeMsgForSug = escapeHtml(String(chat.message || '').replace(/\r?\n/g, ' '));
+            suggestionBlock = `
+                <div class="chat-suggestion-box" id="suggestionBox_${safeChatAttrId}">
+                    <div class="chat-suggestion-header">
+                        <span>💡 추천 답변${safeRuleNameEsc ? ' · ' + safeRuleNameEsc : ''}</span>
+                        <span style="font-size:0.68rem; color:#6366f1;">승인 전 미발송</span>
+                    </div>
+                    <div class="chat-suggestion-text">${safeSugText}</div>
+                    <div class="chat-suggestion-actions">
+                        <button type="button" class="btn-suggestion-approve" data-chat-id="${safeChatAttrId}" data-rule-id="${escapeHtml(safeRuleIdAttr)}" data-user="${safeUserForSug}" data-msg="${safeMsgForSug}" data-reply="${safeSugText}" onclick="approveSuggestedReply(this.dataset.chatId, this.dataset.reply, this.dataset.user, this.dataset.msg, this.dataset.ruleId)">⚡ 바로 전송</button>
+                        <button type="button" class="btn-suggestion-edit" data-chat-id="${safeChatAttrId}" data-reply="${safeSugText}" onclick="editSuggestedReply(this.dataset.chatId, this.dataset.reply)">✏️ 수정 후 전송</button>
+                        <button type="button" class="btn-suggestion-dismiss" data-chat-id="${safeChatAttrId}" onclick="dismissSuggestedReply(this.dataset.chatId)">✕ 무시</button>
+                    </div>
+                </div>
+            `;
         }
 
         let orderActionBlock = '';
@@ -798,6 +825,9 @@
                     <button type="button" class="btn-reply-submit" id="replySubmitBtn_${safeChatAttrId}" data-chat-id="${safeChatAttrId}" data-user="${safeUserAttr}" data-msg="${safeMsgAttr}" onclick="submitDirectReply(this.dataset.chatId, this.dataset.user, this.dataset.msg)">
                         전송 ↵
                     </button>
+                    <button type="button" class="btn-learn-rule-mini" data-chat-id="${safeChatAttrId}" data-msg="${safeMsgAttr}" onclick="openLearnRuleFromChat(this.dataset.chatId, this.dataset.msg)" title="질문과 답변을 자동 답변 규칙으로 저장">
+                        💾 규칙저장
+                    </button>
                 </div>
             </div>
         `;
@@ -823,6 +853,7 @@
             </div>
             <div class="chat-row-message">${renderChatHtml(chat.message)}</div>
             ${replyBlock}
+            ${suggestionBlock}
             ${orderActionBlock}
             ${inlineReplyBlock}
         `;
@@ -835,23 +866,43 @@
         allChatsCache.forEach((c) => existingMap.set(getCanonicalChatId(c), c));
 
         const newlyAdded = [];
+        let changedExisting = false;
         incomingChats.forEach((c) => {
             const cid = getCanonicalChatId(c);
             c.id = cid;
             if (existingMap.has(cid)) {
                 const prev = existingMap.get(cid);
-                if (c.reply) {
+                if (c.reply && c.reply !== prev.reply) {
                     prev.reply = c.reply;
                     prev.reply_by = c.reply_by || prev.reply_by;
+                    prev.suggested_reply = '';
+                    changedExisting = true;
                 }
-                if (c.order_status) {
+                if (c.reply_status && c.reply_status !== prev.reply_status) {
+                    prev.reply_status = c.reply_status;
+                    if (c.reply_status === 'DISMISSED' || c.reply_status === 'ADMIN_SENT') {
+                        prev.suggested_reply = '';
+                    }
+                    changedExisting = true;
+                }
+                if (c.suggested_reply !== undefined && c.suggested_reply !== prev.suggested_reply && !prev.reply) {
+                    prev.suggested_reply = c.suggested_reply;
+                    changedExisting = true;
+                }
+                if (c.matched_rule_id !== undefined) prev.matched_rule_id = c.matched_rule_id;
+                if (c.matched_rule_name !== undefined) prev.matched_rule_name = c.matched_rule_name;
+                if (c.order_status && c.order_status !== prev.order_status) {
                     prev.order_status = c.order_status;
+                    changedExisting = true;
                 }
             } else {
                 existingMap.set(cid, c);
                 newlyAdded.push(c);
             }
         });
+        if (changedExisting && newlyAdded.length === 0) {
+            setTimeout(() => renderChatStream(true), 0);
+        }
 
         if (newlyAdded.length > 0) {
             allChatsCache = [...newlyAdded, ...allChatsCache];
@@ -956,12 +1007,19 @@
         const info = integrity || latestChatIntegrity || {};
         const dbCount = Number(info.db_total_count ?? totalChats ?? allChatsCache.length ?? 0);
         const domRows = document.querySelectorAll('#chatStreamList .chat-row').length;
+        const pillEl = badgeEl.closest('.chat-integrity-pill');
         if (currentFilter === 'ALL' && !currentBcUserFilter) {
             const healedTotal = Number(info.healed_count ?? 0);
             const healSuffix = healedTotal > 0 ? ` · 복구 ${healedTotal}건` : '';
-            badgeEl.innerText = `🟢 누락 0건 (DB ${dbCount} = 화면 ${domRows}${healSuffix})`;
+            const detailMsg = `실시간 채팅 무결성: DB ${dbCount} = 화면 ${domRows}${healSuffix}`;
+            badgeEl.innerText = healedTotal > 0 ? `🟢 복구 ${healedTotal}건` : '🟢 누락 0건';
+            badgeEl.title = detailMsg;
+            if (pillEl) pillEl.title = detailMsg;
         } else {
-            badgeEl.innerText = `🟢 누락 0건 (전체 ${dbCount} 중 ${domRows}건)`;
+            const detailMsg = `필터 보기: 전체 ${dbCount}건 중 ${domRows}건 표시`;
+            badgeEl.innerText = `🟢 ${domRows}/${dbCount}`;
+            badgeEl.title = detailMsg;
+            if (pillEl) pillEl.title = detailMsg;
         }
     }
 
@@ -969,7 +1027,7 @@
         const btn = document.getElementById('btnVerifyChatSync');
         if (btn) {
             btn.disabled = true;
-            btn.innerText = '점검 중...';
+            btn.innerText = '⏳';
         }
         try {
             const { ok, data } = await safeFetchJson('/api/chat/verify-sync?limit=500', { method: 'POST' });
@@ -988,7 +1046,7 @@
         } finally {
             if (btn) {
                 btn.disabled = false;
-                btn.innerText = '🔄 점검';
+                btn.innerText = '🔄';
             }
         }
     }
@@ -2514,8 +2572,352 @@
         resetBroadcastDashboardUI,
         fetchDashboardData,
         renderStudioChatTipBanner,
-        dismissStudioChatTip
+        dismissStudioChatTip,
+        setAutoReplyMode,
+        openAutoReplyQuickModal,
+        closeAutoReplyQuickModal,
+        saveAutoReplyQuickConfig,
+        saveAutoReplyRuleFromModal,
+        editAutoReplyRuleInModal,
+        toggleAutoReplyRuleEnabled,
+        deleteAutoReplyRuleFromModal,
+        resetAutoReplyQuickForm,
+        resetAutoReplyPresets,
+        insertAutoReplyVar,
+        approveSuggestedReply,
+        editSuggestedReply,
+        dismissSuggestedReply,
+        openLearnRuleFromChat
     });
+
+    // ==========================================
+    // ⚡ 비용 0원 문맥 자동 답변 컨트롤러
+    // ==========================================
+    let autoReplyConfigCache = { mode: 'AUTO', enable_question: true, enable_order: true, enable_greeting: false, default_cooldown_sec: 15, user_cooldown_sec: 10, context_memory_sec: 60 };
+    let autoReplyRulesCache = [];
+    let autoReplyVarsCache = [
+        { key: 'user', label: '시청자' },
+        { key: 'product', label: '상품명' },
+        { key: 'live_price', label: '라이브특가' },
+        { key: 'price', label: '정가' },
+        { key: 'option_name', label: '옵션' },
+        { key: 'option_stock', label: '옵션재고' },
+        { key: 'available_options', label: '구매가능옵션' },
+        { key: 'specs', label: '사양/스펙' },
+        { key: 'shipping_info', label: '배송안내' },
+        { key: 'exchange_info', label: '교환/반품' },
+        { key: 'as_info', label: 'A/S안내' },
+    ];
+
+    function syncAutoReplyModeButtonsUI(mode) {
+        const eff = String(mode || 'AUTO').toUpperCase();
+        document.querySelectorAll('.auto-reply-mode-btn').forEach((btn) => {
+            btn.classList.toggle('is-active', btn.dataset.mode === eff);
+        });
+    }
+
+    function syncAutoReplyConfigFormUI() {
+        syncAutoReplyModeButtonsUI(autoReplyConfigCache.mode);
+        const qEl = document.getElementById('arCfgQuestion');
+        const oEl = document.getElementById('arCfgOrder');
+        const gEl = document.getElementById('arCfgGreeting');
+        const cdEl = document.getElementById('arCfgCooldown');
+        const ucdEl = document.getElementById('arCfgUserCooldown');
+        const memEl = document.getElementById('arCfgMemorySec');
+        if (qEl) qEl.checked = !!autoReplyConfigCache.enable_question;
+        if (oEl) oEl.checked = !!autoReplyConfigCache.enable_order;
+        if (gEl) gEl.checked = !!autoReplyConfigCache.enable_greeting;
+        if (cdEl) cdEl.value = autoReplyConfigCache.default_cooldown_sec ?? 15;
+        if (ucdEl) ucdEl.value = autoReplyConfigCache.user_cooldown_sec ?? 10;
+        if (memEl) memEl.value = autoReplyConfigCache.context_memory_sec ?? 60;
+    }
+
+    function renderAutoReplyVarChips() {
+        const box = document.getElementById('arVarChipsBox');
+        if (!box) return;
+        box.innerHTML = autoReplyVarsCache.map((v) =>
+            `<button type="button" class="auto-reply-var-chip" onclick="insertAutoReplyVar('${escapeHtml(v.key)}')">{${escapeHtml(v.key)}} · ${escapeHtml(v.label)}</button>`
+        ).join('');
+    }
+
+    function insertAutoReplyVar(varKey) {
+        const ta = document.getElementById('arRuleTemplate');
+        if (!ta) return;
+        const token = `{${varKey}}`;
+        const start = ta.selectionStart ?? ta.value.length;
+        const end = ta.selectionEnd ?? ta.value.length;
+        ta.value = ta.value.slice(0, start) + token + ta.value.slice(end);
+        ta.focus();
+        ta.setSelectionRange(start + token.length, start + token.length);
+    }
+
+    async function loadAutoReplyState() {
+        try {
+            const { ok, data } = await safeFetchJson('/api/auto-reply/rules');
+            if (ok && data.status === 'ok') {
+                autoReplyRulesCache = Array.isArray(data.rules) ? data.rules : [];
+                if (data.config) autoReplyConfigCache = data.config;
+                if (Array.isArray(data.template_variables) && data.template_variables.length > 0) {
+                    autoReplyVarsCache = data.template_variables;
+                }
+                syncAutoReplyConfigFormUI();
+                renderAutoReplyVarChips();
+                renderAutoReplyQuickRulesList();
+            }
+        } catch (e) {}
+    }
+
+    async function setAutoReplyMode(mode) {
+        const norm = String(mode || '').toUpperCase();
+        if (!['OFF', 'ASSIST', 'AUTO'].includes(norm)) return;
+        try {
+            const { ok, data } = await safeFetchJson('/api/auto-reply/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mode: norm }),
+            });
+            if (ok && data.status === 'ok') {
+                autoReplyConfigCache = data.config || { ...autoReplyConfigCache, mode: norm };
+                syncAutoReplyConfigFormUI();
+                const labels = {
+                    OFF: '⏸ 자동 답변이 꺼졌습니다.',
+                    ASSIST: '💡 추천 초안 모드로 전환되었습니다. (클릭 승인 후 전송)',
+                    AUTO: '⚡ 완전 자동 답변 모드로 전환되었습니다. (비용 0원)',
+                };
+                if (typeof toast === 'function') toast(labels[norm]);
+            }
+        } catch (e) {}
+    }
+
+    async function saveAutoReplyQuickConfig() {
+        const payload = {
+            enable_question: !!document.getElementById('arCfgQuestion')?.checked,
+            enable_order: !!document.getElementById('arCfgOrder')?.checked,
+            enable_greeting: !!document.getElementById('arCfgGreeting')?.checked,
+            default_cooldown_sec: Number(document.getElementById('arCfgCooldown')?.value || 15),
+            user_cooldown_sec: Number(document.getElementById('arCfgUserCooldown')?.value || 10),
+            context_memory_sec: Number(document.getElementById('arCfgMemorySec')?.value || 60),
+        };
+        try {
+            const { ok, data } = await safeFetchJson('/api/auto-reply/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            if (ok && data.status === 'ok') {
+                autoReplyConfigCache = data.config;
+                if (typeof toast === 'function') toast('⚙️ 자동 답변 설정이 저장되었습니다.');
+            }
+        } catch (e) {}
+    }
+
+    function openAutoReplyQuickModal() {
+        const modal = document.getElementById('autoReplyQuickModal');
+        if (modal) modal.classList.add('open');
+        loadAutoReplyState();
+    }
+
+    function closeAutoReplyQuickModal() {
+        const modal = document.getElementById('autoReplyQuickModal');
+        if (modal) modal.classList.remove('open');
+    }
+
+    function renderAutoReplyQuickRulesList() {
+        const listEl = document.getElementById('arQuickRulesList');
+        const cntEl = document.getElementById('arRuleCount');
+        if (cntEl) cntEl.innerText = String(autoReplyRulesCache.length);
+        if (!listEl) return;
+        if (autoReplyRulesCache.length === 0) {
+            listEl.innerHTML = '<div style="text-align:center; padding:18px; color:#64748b; font-size:0.8rem;">등록된 자동 답변 규칙이 없습니다.</div>';
+            return;
+        }
+        listEl.innerHTML = autoReplyRulesCache.map((r) => {
+            const kwHtml = (r.keywords || []).slice(0, 6).map((k) => `<span class="auto-reply-kw-chip">${escapeHtml(k)}</span>`).join(' ');
+            return `
+                <div class="auto-reply-rule-row ${r.is_enabled ? '' : 'is-disabled'}">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                            <label class="switch" title="규칙 활성화 토글">
+                                <input type="checkbox" role="switch" aria-label="${escapeHtml(r.name)} 활성화" ${r.is_enabled ? 'checked' : ''} onchange="toggleAutoReplyRuleEnabled(${Number(r.id)}, this.checked)">
+                                <span class="slider"></span>
+                            </label>
+                            <strong style="font-size:0.82rem; color:#0f172a;">${escapeHtml(r.name)}</strong>
+                            <span style="font-size:0.68rem; font-weight:800; padding:1px 6px; border-radius:4px; background:#e0e7ff; color:#3730a3;">${escapeHtml(r.category)}</span>
+                            <span style="font-size:0.68rem; color:#64748b;">적중 ${Number(r.hit_count || 0)}회 · 쿨다운 ${Number(r.cooldown_sec || 0)}초</span>
+                        </div>
+                        <div style="display:flex; gap:4px;">
+                            <button type="button" class="btn-guide-mini" onclick="editAutoReplyRuleInModal(${Number(r.id)})">수정</button>
+                            <button type="button" class="btn-guide-mini" style="color:#b91c1c;" onclick="deleteAutoReplyRuleFromModal(${Number(r.id)})">삭제</button>
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:4px; flex-wrap:wrap;">${kwHtml}</div>
+                    <div style="font-size:0.76rem; color:#334155;">${escapeHtml(r.reply_template)}</div>
+                </div>
+            `;
+        }).join('');
+    }
+
+    function resetAutoReplyQuickForm() {
+        document.getElementById('arRuleId').value = '';
+        document.getElementById('arFormTitle').innerText = '➕ 새 자동 답변 규칙 추가';
+        document.getElementById('arRuleName').value = '';
+        document.getElementById('arRuleCategory').value = 'QUESTION';
+        document.getElementById('arRuleMatchMode').value = 'ANY';
+        document.getElementById('arRuleCooldown').value = '15';
+        document.getElementById('arRuleKeywords').value = '';
+        document.getElementById('arRuleExcludes').value = '';
+        document.getElementById('arRuleTemplate').value = '';
+        document.getElementById('arRuleFallback').value = '';
+    }
+
+    function editAutoReplyRuleInModal(ruleId) {
+        const r = autoReplyRulesCache.find((x) => Number(x.id) === Number(ruleId));
+        if (!r) return;
+        document.getElementById('arRuleId').value = String(r.id);
+        document.getElementById('arFormTitle').innerText = `✏️ 규칙 수정: ${r.name}`;
+        document.getElementById('arRuleName').value = r.name || '';
+        document.getElementById('arRuleCategory').value = r.category || 'QUESTION';
+        document.getElementById('arRuleMatchMode').value = r.match_mode || 'ANY';
+        document.getElementById('arRuleCooldown').value = String(r.cooldown_sec ?? 15);
+        document.getElementById('arRuleKeywords').value = (r.keywords || []).join(', ');
+        document.getElementById('arRuleExcludes').value = (r.exclude_keywords || []).join(', ');
+        document.getElementById('arRuleTemplate').value = r.reply_template || '';
+        document.getElementById('arRuleFallback').value = r.fallback_reply || '';
+        document.getElementById('arRuleName').focus();
+    }
+
+    async function saveAutoReplyRuleFromModal() {
+        const rid = document.getElementById('arRuleId').value.trim();
+        const payload = {
+            name: document.getElementById('arRuleName').value.trim(),
+            category: document.getElementById('arRuleCategory').value,
+            match_mode: document.getElementById('arRuleMatchMode').value,
+            cooldown_sec: Number(document.getElementById('arRuleCooldown').value || 15),
+            keywords: document.getElementById('arRuleKeywords').value.split(',').map((s) => s.trim()).filter(Boolean),
+            exclude_keywords: document.getElementById('arRuleExcludes').value.split(',').map((s) => s.trim()).filter(Boolean),
+            reply_template: document.getElementById('arRuleTemplate').value.trim(),
+            fallback_reply: document.getElementById('arRuleFallback').value.trim(),
+        };
+        if (!payload.name || !payload.reply_template) {
+            alert('규칙 이름과 답변 문구를 모두 입력해 주세요.');
+            return;
+        }
+        const url = rid ? `/api/auto-reply/rules/${rid}` : '/api/auto-reply/rules';
+        const method = rid ? 'PUT' : 'POST';
+        const { ok, data } = await safeFetchJson(url, {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        if (ok && data.status === 'ok') {
+            autoReplyRulesCache = Array.isArray(data.rules) ? data.rules : autoReplyRulesCache;
+            renderAutoReplyQuickRulesList();
+            resetAutoReplyQuickForm();
+            if (typeof toast === 'function') toast(rid ? '✅ 자동 답변 규칙이 수정되었습니다.' : '✅ 새 자동 답변 규칙이 추가되었습니다.');
+        } else {
+            alert('저장 실패: ' + (data.message || '오류'));
+        }
+    }
+
+    async function toggleAutoReplyRuleEnabled(ruleId, enabled) {
+        const { ok, data } = await safeFetchJson(`/api/auto-reply/rules/${ruleId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ is_enabled: !!enabled }),
+        });
+        if (ok && data.status === 'ok') {
+            autoReplyRulesCache = Array.isArray(data.rules) ? data.rules : autoReplyRulesCache;
+            renderAutoReplyQuickRulesList();
+        }
+    }
+
+    async function deleteAutoReplyRuleFromModal(ruleId) {
+        if (!confirm('이 자동 답변 규칙을 삭제하시겠습니까?')) return;
+        const { ok, data } = await safeFetchJson(`/api/auto-reply/rules/${ruleId}`, { method: 'DELETE' });
+        if (ok && data.status === 'ok') {
+            autoReplyRulesCache = Array.isArray(data.rules) ? data.rules : autoReplyRulesCache;
+            renderAutoReplyQuickRulesList();
+            if (typeof toast === 'function') toast('🗑️ 규칙이 삭제되었습니다.');
+        }
+    }
+
+    async function resetAutoReplyPresets() {
+        if (!confirm('기본 프리셋 8종을 복원하시겠습니까? (직접 추가한 규칙은 유지됩니다)')) return;
+        const { ok, data } = await safeFetchJson('/api/auto-reply/rules/reset-presets', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ keep_custom: true }),
+        });
+        if (ok && data.status === 'ok') {
+            autoReplyRulesCache = Array.isArray(data.rules) ? data.rules : [];
+            renderAutoReplyQuickRulesList();
+            if (typeof toast === 'function') toast('↺ 기본 프리셋 8종이 복원되었습니다.');
+        }
+    }
+
+    async function approveSuggestedReply(chatId, replyText, user, msg, ruleId) {
+        const { ok, data } = await safeFetchJson('/api/auto-reply/suggestion/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                action: 'approve',
+                chat_id: chatId,
+                reply_text: replyText,
+                user,
+                message: msg,
+                matched_rule_id: ruleId ? Number(ruleId) : null,
+            }),
+        });
+        if (ok && data.status === 'ok') {
+            if (Array.isArray(data.recent_chats)) mergeChatsIntoCache(data.recent_chats);
+            renderChatStream(true);
+            if (typeof toast === 'function') toast('⚡ 추천 답변이 전송되었습니다.');
+        }
+    }
+
+    function editSuggestedReply(chatId, replyText) {
+        const box = document.getElementById(`replyBox_${chatId}`);
+        const input = document.getElementById(`replyInput_${chatId}`);
+        if (box) box.style.display = 'flex';
+        if (input) {
+            input.value = replyText || '';
+            setTimeout(() => input.focus(), 40);
+        }
+    }
+
+    async function dismissSuggestedReply(chatId) {
+        const { ok, data } = await safeFetchJson('/api/auto-reply/suggestion/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'dismiss', chat_id: chatId }),
+        });
+        if (ok && data.status === 'ok') {
+            if (Array.isArray(data.recent_chats)) mergeChatsIntoCache(data.recent_chats);
+            renderChatStream(true);
+        }
+    }
+
+    async function openLearnRuleFromChat(chatId, question) {
+        const input = document.getElementById(`replyInput_${chatId}`);
+        const draftReply = input ? input.value.trim() : '';
+        openAutoReplyQuickModal();
+        try {
+            const { ok, data } = await safeFetchJson('/api/auto-reply/learn-from-reply', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ question, preview_only: true }),
+            });
+            resetAutoReplyQuickForm();
+            if (ok && data.status === 'ok') {
+                document.getElementById('arRuleName').value = data.suggested_name || '';
+                document.getElementById('arRuleKeywords').value = (data.suggested_keywords || []).join(', ');
+            }
+            if (draftReply) {
+                document.getElementById('arRuleTemplate').value = draftReply;
+            }
+            document.getElementById('arFormTitle').innerText = '💾 질문·답변으로 새 규칙 저장';
+        } catch (e) {}
+    }
 
     document.addEventListener('DOMContentLoaded', () => {
         syncSoundToggleBtnUI();
@@ -2524,6 +2926,7 @@
             if (savedTab) switchBroadcastMainTab(savedTab);
         } catch (e) {}
         renderQuickChatPhrases();
+        loadAutoReplyState();
         fetchDashboardData();
         syncHostStudioMonitor();
         setInterval(fetchDashboardData, 1000);

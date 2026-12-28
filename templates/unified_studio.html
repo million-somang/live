@@ -215,50 +215,60 @@
                     <div class="bc-main-view active" data-bc-view="chat">
                         <div class="chat-center-panel">
                             <div class="chat-center-header">
-                                <div class="filter-tabs">
-                                    <button type="button" class="tab-btn active" data-filter="ALL" onclick="setChatFilter('ALL')">
-                                        전체 <span class="tab-badge" id="badgeAll">0</span>
-                                    </button>
-                                    <button type="button" class="tab-btn" data-filter="ORDER" onclick="setChatFilter('ORDER')">
-                                        🛒 주문 <span class="tab-badge" id="badgeOrder">0</span>
-                                    </button>
-                                    <button type="button" class="tab-btn" data-filter="QUESTION" onclick="setChatFilter('QUESTION')">
-                                        ❓ 문의 <span class="tab-badge" id="badgeQuestion">0</span>
-                                    </button>
-                                    <button type="button" class="tab-btn" data-filter="CHAT" onclick="setChatFilter('CHAT')">
-                                        💬 일반 <span class="tab-badge" id="badgeChat">0</span>
-                                    </button>
-                                </div>
-
-                                <div class="chat-controls">
-                                    <span id="bcSelectedUserFilterBadge" onclick="filterBroadcastChatByUser(null)" style="display:none; cursor:pointer; background:#eff6ff; border:1px solid #60a5fa; color:#1d4ed8; font-size:0.72rem; font-weight:800; padding:3px 8px; border-radius:999px;"></span>
-                                    <button type="button" class="btn-order-toggle" id="orderToggleBtn" onclick="toggleChatOrder()" title="채팅 정렬 순서 변경">
-                                        <span>⬇️ 최신 맨 위</span>
-                                    </button>
-                                    <div class="font-btn-group">
-                                        <button type="button" class="font-btn active" onclick="setFontSize('regular')">보통</button>
-                                        <button type="button" class="font-btn" onclick="setFontSize('large')">크게</button>
-                                        <button type="button" class="font-btn" onclick="setFontSize('xlarge')">특대</button>
-                                    </div>
-                                    <div class="chat-integrity-pill" title="실시간 채팅 수신 누락 여부를 자동 검증합니다">
-                                        <span id="chatIntegrityBadge">🟢 누락 0건</span>
-                                        <button type="button" class="btn-verify-sync" id="btnVerifyChatSync" onclick="verifyChatIntegrityNow()">🔄 점검</button>
-                                    </div>
-                                    <div class="chat-view-settings-wrap" id="chatViewSettingsWrap">
-                                        <button type="button" class="btn-order-toggle" onclick="toggleChatViewPopover()" title="스크롤 고정 및 주문 알림음 설정">
-                                            ⚙️ 보기
+                                <div class="chat-header-scroll-area">
+                                    <div class="filter-tabs">
+                                        <button type="button" class="tab-btn active" data-filter="ALL" onclick="setChatFilter('ALL')">
+                                            전체 <span class="tab-badge" id="badgeAll">0</span>
                                         </button>
-                                        <div class="chat-view-popover" id="chatViewPopover">
-                                            <span style="font-size:0.74rem; font-weight:800; color:#475569; border-bottom:1px solid #e2e8f0; padding-bottom:5px;">채팅창 보기 설정</span>
-                                            <label class="toggle-switch-label" style="justify-content:space-between; width:100%;">
-                                                <span>⚡ 상단 자동 고정</span>
-                                                <input type="checkbox" id="autoScrollCheck" checked>
-                                            </label>
-                                            <label class="toggle-switch-label" style="justify-content:space-between; width:100%;">
-                                                <span>🔔 주문 알림음</span>
-                                                <input type="checkbox" id="soundAlertCheck" checked>
-                                            </label>
+                                        <button type="button" class="tab-btn" data-filter="ORDER" onclick="setChatFilter('ORDER')">
+                                            🛒 주문 <span class="tab-badge" id="badgeOrder">0</span>
+                                        </button>
+                                        <button type="button" class="tab-btn" data-filter="QUESTION" onclick="setChatFilter('QUESTION')">
+                                            ❓ 문의 <span class="tab-badge" id="badgeQuestion">0</span>
+                                        </button>
+                                        <button type="button" class="tab-btn" data-filter="CHAT" onclick="setChatFilter('CHAT')">
+                                            💬 일반 <span class="tab-badge" id="badgeChat">0</span>
+                                        </button>
+                                    </div>
+
+                                    <div class="chat-controls">
+                                        <div class="auto-reply-toolbar" id="autoReplyModeControl" aria-label="문맥 자동 답변 모드">
+                                            <div class="auto-reply-mode-group" role="group" aria-label="자동 답변 동작 모드">
+                                                <button type="button" class="auto-reply-mode-btn" data-mode="OFF" onclick="setAutoReplyMode('OFF')" title="자동 답변을 생성하지 않습니다">⏸ 끔</button>
+                                                <button type="button" class="auto-reply-mode-btn" data-mode="ASSIST" onclick="setAutoReplyMode('ASSIST')" title="문맥 기반 추천 초안을 표시하고 클릭 시 전송합니다">💡 추천</button>
+                                                <button type="button" class="auto-reply-mode-btn is-active" data-mode="AUTO" onclick="setAutoReplyMode('AUTO')" title="규칙에 맞는 질문·주문에 자동으로 답변합니다 (비용 0원)">⚡ 자동</button>
+                                            </div>
+                                            <button type="button" class="btn-order-toggle" id="btnOpenAutoReplyRulesModal" onclick="openAutoReplyQuickModal()" title="자동 답변 규칙 추가·수정 및 토글 설정">⚙️ 규칙</button>
                                         </div>
+                                        <span id="bcSelectedUserFilterBadge" onclick="filterBroadcastChatByUser(null)" style="display:none; cursor:pointer; background:#eff6ff; border:1px solid #60a5fa; color:#1d4ed8; font-size:0.7rem; font-weight:800; padding:2px 7px; border-radius:999px; white-space:nowrap;"></span>
+                                        <button type="button" class="btn-order-toggle" id="orderToggleBtn" onclick="toggleChatOrder()" title="채팅 정렬 순서 변경 (최신 맨 위 / 과거순)">
+                                            <span>⬇️ 최신순</span>
+                                        </button>
+                                        <div class="font-btn-group">
+                                            <button type="button" class="font-btn active" onclick="setFontSize('regular')">보통</button>
+                                            <button type="button" class="font-btn" onclick="setFontSize('large')">크게</button>
+                                            <button type="button" class="font-btn" onclick="setFontSize('xlarge')">특대</button>
+                                        </div>
+                                        <div class="chat-integrity-pill" title="실시간 채팅 수신 누락 여부를 자동 검증합니다">
+                                            <span id="chatIntegrityBadge">🟢 누락 0건</span>
+                                            <button type="button" class="btn-verify-sync" id="btnVerifyChatSync" onclick="verifyChatIntegrityNow()" title="실시간 채팅 수신 누락 점검" aria-label="실시간 채팅 수신 누락 점검">🔄</button>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="chat-view-settings-wrap" id="chatViewSettingsWrap">
+                                    <button type="button" class="btn-order-toggle" onclick="toggleChatViewPopover()" title="스크롤 고정 및 주문 알림음 설정">
+                                        ⚙️ 보기
+                                    </button>
+                                    <div class="chat-view-popover" id="chatViewPopover">
+                                        <span style="font-size:0.74rem; font-weight:800; color:#475569; border-bottom:1px solid #e2e8f0; padding-bottom:5px;">채팅창 보기 설정</span>
+                                        <label class="toggle-switch-label" style="justify-content:space-between; width:100%;">
+                                            <span>⚡ 상단 자동 고정</span>
+                                            <input type="checkbox" id="autoScrollCheck" checked>
+                                        </label>
+                                        <label class="toggle-switch-label" style="justify-content:space-between; width:100%;">
+                                            <span>🔔 주문 알림음</span>
+                                            <input type="checkbox" id="soundAlertCheck" checked>
+                                        </label>
                                     </div>
                                 </div>
                             </div>
@@ -2613,6 +2623,94 @@
             <div class="quick-product-modal-footer">
                 <button type="button" class="btn-action" onclick="clearPinProduct(); closeQuickProductPicker();">✕ 상품 고정 해제</button>
                 <button type="button" class="btn-action" onclick="closeQuickProductPicker()">닫기</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 15. ⚡ 빠른 자동 답변 규칙 관리 모달 (#autoReplyQuickModal) -->
+    <div id="autoReplyQuickModal" class="unified-modal-backdrop" onclick="if(event.target===this) closeAutoReplyQuickModal()">
+        <div class="unified-modal-card auto-reply-modal-card" role="dialog" aria-modal="true" aria-labelledby="autoReplyQuickModalTitle">
+            <div class="quick-product-modal-header" style="border-bottom:1px solid #e2e8f0; padding-bottom:10px;">
+                <div>
+                    <strong id="autoReplyQuickModalTitle" style="font-size:1.02rem;">⚡ 문맥 기반 자동 답변 규칙 설정 (비용 0원)</strong>
+                    <div style="font-size:0.74rem; color:#64748b;">외부 AI 호출 없이 핀 상품·최근 60초 대화·실시간 재고/정책으로 자동 응답합니다.</div>
+                </div>
+                <div style="display:flex; gap:6px; align-items:center;">
+                    <a href="{{ (obs_base_url + '/cs#rules') if obs_base_url else '/cs#rules' }}" target="_blank" rel="noopener noreferrer" class="btn-header" style="text-decoration:none; font-size:0.72rem;">CS 상세·시뮬레이터 ↗</a>
+                    <button type="button" class="btn-header" onclick="closeAutoReplyQuickModal()">✕ 닫기</button>
+                </div>
+            </div>
+
+            <!-- 글로벌 모드 & 유형 토글 & 쿨다운 -->
+            <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px; display:flex; flex-direction:column; gap:10px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <div class="auto-reply-mode-group" role="group" aria-label="모달 자동 답변 모드">
+                        <button type="button" class="auto-reply-mode-btn" data-mode="OFF" onclick="setAutoReplyMode('OFF')">⏸ 끔</button>
+                        <button type="button" class="auto-reply-mode-btn" data-mode="ASSIST" onclick="setAutoReplyMode('ASSIST')">💡 추천 초안</button>
+                        <button type="button" class="auto-reply-mode-btn" data-mode="AUTO" onclick="setAutoReplyMode('AUTO')">⚡ 완전 자동</button>
+                    </div>
+                    <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:0.75rem; font-weight:700; color:#334155;">
+                        <label style="display:inline-flex; align-items:center; gap:5px;">질문
+                            <span class="switch"><input type="checkbox" role="switch" aria-label="질문 자동 답변 허용" id="arCfgQuestion" onchange="saveAutoReplyQuickConfig()"><span class="slider"></span></span>
+                        </label>
+                        <label style="display:inline-flex; align-items:center; gap:5px;">주문안내
+                            <span class="switch"><input type="checkbox" role="switch" aria-label="주문 안내 자동 답변 허용" id="arCfgOrder" onchange="saveAutoReplyQuickConfig()"><span class="slider"></span></span>
+                        </label>
+                        <label style="display:inline-flex; align-items:center; gap:5px;">첫 인사
+                            <span class="switch"><input type="checkbox" role="switch" aria-label="첫 인사 자동 답변 허용" id="arCfgGreeting" onchange="saveAutoReplyQuickConfig()"><span class="slider"></span></span>
+                        </label>
+                    </div>
+                </div>
+                <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; font-size:0.74rem; color:#475569; font-weight:700;">
+                    <label>규칙 쿨다운(초) <input type="number" id="arCfgCooldown" min="0" max="600" value="15" style="width:58px; padding:3px 6px; border:1px solid #cbd5e1; border-radius:6px;" onchange="saveAutoReplyQuickConfig()"></label>
+                    <label>시청자 쿨다운(초) <input type="number" id="arCfgUserCooldown" min="0" max="600" value="10" style="width:58px; padding:3px 6px; border:1px solid #cbd5e1; border-radius:6px;" onchange="saveAutoReplyQuickConfig()"></label>
+                    <label>대화 기억(초) <input type="number" id="arCfgMemorySec" min="0" max="600" value="60" style="width:58px; padding:3px 6px; border:1px solid #cbd5e1; border-radius:6px;" onchange="saveAutoReplyQuickConfig()"></label>
+                </div>
+            </div>
+
+            <!-- 빠른 규칙 추가/수정 폼 -->
+            <div style="background:#ffffff; border:1px solid #c7d2fe; border-radius:10px; padding:12px; display:flex; flex-direction:column; gap:8px;">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <strong id="arFormTitle" style="font-size:0.84rem; color:#3730a3;">➕ 새 자동 답변 규칙 추가</strong>
+                    <button type="button" class="btn-guide-mini" onclick="resetAutoReplyQuickForm()">초기화</button>
+                </div>
+                <input type="hidden" id="arRuleId" value="">
+                <div style="display:grid; grid-template-columns:1.2fr 0.8fr 0.7fr 0.6fr; gap:6px;">
+                    <input type="text" id="arRuleName" class="form-control" placeholder="규칙 이름 (예: 사은품 안내)">
+                    <select id="arRuleCategory" class="form-control">
+                        <option value="QUESTION">질문 (QUESTION)</option>
+                        <option value="ORDER">주문안내 (ORDER)</option>
+                        <option value="GREETING">인사 (GREETING)</option>
+                        <option value="CUSTOM">사용자 (CUSTOM)</option>
+                    </select>
+                    <select id="arRuleMatchMode" class="form-control">
+                        <option value="ANY">하나라도 포함</option>
+                        <option value="ALL">모두 포함</option>
+                        <option value="EXACT">정확히 일치</option>
+                    </select>
+                    <input type="number" id="arRuleCooldown" class="form-control" min="0" max="600" value="15" placeholder="쿨다운(초)">
+                </div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                    <input type="text" id="arRuleKeywords" class="form-control" placeholder="트리거 키워드 (쉼표 구분, 예: 사은품, 증정, 선물)">
+                    <input type="text" id="arRuleExcludes" class="form-control" placeholder="제외 키워드 (쉼표 구분, 선택)">
+                </div>
+                <div>
+                    <textarea id="arRuleTemplate" class="form-control" rows="2" placeholder="자동으로 나갈 답변 문구를 입력하세요... (아래 변수 칩 클릭 시 삽입)"></textarea>
+                    <div class="auto-reply-var-chips" id="arVarChipsBox"></div>
+                </div>
+                <input type="text" id="arRuleFallback" class="form-control" placeholder="상품 미지정 시 대체 답변 (선택)">
+                <div style="display:flex; justify-content:flex-end; gap:6px;">
+                    <button type="button" class="btn-action btn-primary" onclick="saveAutoReplyRuleFromModal()">💾 규칙 저장</button>
+                </div>
+            </div>
+
+            <!-- 규칙 목록 -->
+            <div style="display:flex; flex-direction:column; gap:8px;">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <strong style="font-size:0.84rem;">등록된 규칙 목록 (<span id="arRuleCount">0</span>개)</strong>
+                    <button type="button" class="btn-guide-mini" onclick="resetAutoReplyPresets()">↺ 기본 프리셋 8종 복원</button>
+                </div>
+                <div id="arQuickRulesList" style="display:flex; flex-direction:column; gap:6px;"></div>
             </div>
         </div>
     </div>
