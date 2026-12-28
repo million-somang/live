@@ -4057,38 +4057,126 @@ async function toggleAdminProductVisibility(productId, isVisible) {
     }
 }
 
+const HQ_CATALOG_PER_PAGE = 20;
+let hqCatalogPage = 0;
+let hqCatalogTotalCount = 0;
+let hqCatalogHasMore = false;
+let hqCatalogLoading = false;
+let hqCatalogRequestSeq = 0;
+let hqCatalogObserver = null;
+const hqCatalogDraftMap = new Map();
+
 let _hqCatalogSearchTimer = null;
 function debouncedLoadHqCatalog() {
     clearTimeout(_hqCatalogSearchTimer);
-    _hqCatalogSearchTimer = setTimeout(loadHqCatalog, 180);
+    _hqCatalogSearchTimer = setTimeout(() => loadHqCatalog({ reset: true }), 180);
+}
+
+function setupHqCatalogInfiniteScroll() {
+    const scrollRoot = document.getElementById('hqCatalogScrollContainer');
+    const sentinel = document.getElementById('hqCatalogScrollSentinel');
+    if (hqCatalogObserver) {
+        hqCatalogObserver.disconnect();
+        hqCatalogObserver = null;
+    }
+    if (!scrollRoot || !sentinel) return;
+    if (typeof IntersectionObserver === 'function') {
+        hqCatalogObserver = new IntersectionObserver((entries) => {
+            if (entries.some(e => e.isIntersecting) && hqCatalogHasMore && !hqCatalogLoading) {
+                loadHqCatalog({ reset: false });
+            }
+        }, { root: scrollRoot, rootMargin: '120px' });
+        hqCatalogObserver.observe(sentinel);
+    } else if (!scrollRoot.dataset.hqScrollBound) {
+        scrollRoot.dataset.hqScrollBound = '1';
+        scrollRoot.addEventListener('scroll', () => {
+            if (hqCatalogHasMore && !hqCatalogLoading && scrollRoot.scrollTop + scrollRoot.clientHeight >= scrollRoot.scrollHeight - 120) {
+                loadHqCatalog({ reset: false });
+            }
+        });
+    }
 }
 
 function openHqCatalogModal() {
     const modal = document.getElementById('hqCatalogModal');
     if (!modal) return;
+    hqCatalogDraftMap.clear();
     modal.classList.add('is-open');
-    loadHqCatalog();
+    setupHqCatalogInfiniteScroll();
+    loadHqCatalog({ reset: true });
 }
 
 function closeHqCatalogModal() {
     const modal = document.getElementById('hqCatalogModal');
     if (modal) modal.classList.remove('is-open');
+    if (hqCatalogObserver) {
+        hqCatalogObserver.disconnect();
+        hqCatalogObserver = null;
+    }
 }
 
-async function loadHqCatalog() {
+function _renderHqCatalogLoadStatus() {
+    const statusEl = document.getElementById('hqCatalogLoadStatus');
+    if (!statusEl) return;
+    if (hqCatalogLoading) {
+        statusEl.textContent = hqCatalogItems.length > 0
+            ? `다음 ${HQ_CATALOG_PER_PAGE}개 상품을 불러오는 중...`
+            : '본사 상품 목록을 불러오는 중...';
+        return;
+    }
+    if (hqCatalogHasMore) {
+        statusEl.innerHTML = `<button type="button" class="ax-btn ax-btn-secondary ax-btn-sm" onclick="loadHqCatalog({ reset: false })">${HQ_CATALOG_PER_PAGE}개 더 불러오기 (${hqCatalogItems.length} / ${hqCatalogTotalCount})</button>`;
+        return;
+    }
+    if (hqCatalogTotalCount > 0) {
+        statusEl.textContent = `전체 ${hqCatalogTotalCount}개 상품을 모두 불러왔습니다.`;
+        return;
+    }
+    statusEl.textContent = '';
+}
+
+async function loadHqCatalog(opts = { reset: true }) {
+    const reset = !(opts && opts.reset === false);
     const listEl = document.getElementById('hqCatalogList');
-    if (listEl) listEl.innerHTML = '<div class="ax-detail-empty-box">본사 상품 목록을 불러오는 중...</div>';
+    const scrollRoot = document.getElementById('hqCatalogScrollContainer');
+    if (!reset && (hqCatalogLoading || !hqCatalogHasMore)) return;
+
+    if (reset) {
+        hqCatalogPage = 0;
+        hqCatalogHasMore = true;
+        hqCatalogTotalCount = 0;
+        hqCatalogItems = [];
+        if (listEl) listEl.innerHTML = '';
+        if (scrollRoot) scrollRoot.scrollTop = 0;
+        updateHqCatalogSelectedCount();
+    }
+
+    const nextPage = hqCatalogPage + 1;
+    const reqSeq = ++hqCatalogRequestSeq;
+    hqCatalogLoading = true;
+    _renderHqCatalogLoadStatus();
+
     const q = String(document.getElementById('hqCatalogSearchInput')?.value || '').trim();
     const cat = String(document.getElementById('hqCatFilter')?.value || 'ALL');
     const onlyUn = document.getElementById('hqOnlyUnimportedCheck')?.checked ? '1' : '0';
-    const params = new URLSearchParams({ q, category: cat, only_unimported: onlyUn });
+    const params = new URLSearchParams({
+        q,
+        category: cat,
+        only_unimported: onlyUn,
+        page: String(nextPage),
+        per_page: String(HQ_CATALOG_PER_PAGE)
+    });
     try {
         const { ok, data } = await mallFetchJson(`/api/admin/hq-catalog?${params.toString()}`);
+        if (reqSeq !== hqCatalogRequestSeq) return;
         if (!ok || !data || data.status !== 'ok') {
-            if (listEl) listEl.innerHTML = `<div class="ax-detail-empty-box">${window.mallEscapeHtml((data && data.message) || '본사 상품 조회 실패')}</div>`;
+            if (reset && listEl) {
+                listEl.innerHTML = `<div class="ax-detail-empty-box">${window.mallEscapeHtml((data && data.message) || '본사 상품 조회 실패')}</div>`;
+            }
+            hqCatalogHasMore = false;
             return;
         }
-        hqCatalogItems = Array.isArray(data.products) ? data.products : [];
+        const incoming = Array.isArray(data.products) ? data.products : [];
         if (Array.isArray(data.categories) && data.categories.length > 0 && hqCatalogCategories.length === 0) {
             hqCatalogCategories = data.categories;
             const catSel = document.getElementById('hqCatFilter');
@@ -4098,10 +4186,61 @@ async function loadHqCatalog() {
                 ).join('');
             }
         }
-        renderHqCatalogList();
+        hqCatalogPage = Number(data.page || nextPage);
+        hqCatalogTotalCount = Number(data.total_count ?? (hqCatalogItems.length + incoming.length));
+        hqCatalogHasMore = Boolean(data.has_more);
+
+        const existingIds = new Set(hqCatalogItems.map(x => Number(x.hq_product_id)));
+        const newItems = incoming.filter(p => !existingIds.has(Number(p.hq_product_id)));
+        hqCatalogItems = hqCatalogItems.concat(newItems);
+        appendHqCatalogCards(newItems, reset);
+        updateHqCatalogSelectedCount();
     } catch (err) {
-        if (listEl) listEl.innerHTML = `<div class="ax-detail-empty-box">조회 오류: ${window.mallEscapeHtml(err.message)}</div>`;
+        if (reqSeq !== hqCatalogRequestSeq) return;
+        if (reset && listEl) {
+            listEl.innerHTML = `<div class="ax-detail-empty-box">조회 오류: ${window.mallEscapeHtml(err.message)}</div>`;
+        }
+        hqCatalogHasMore = false;
+    } finally {
+        if (reqSeq === hqCatalogRequestSeq) {
+            hqCatalogLoading = false;
+            _renderHqCatalogLoadStatus();
+        }
     }
+}
+
+function _ensureHqDraftEntry(hqPid, defaults = {}) {
+    const pid = Number(hqPid);
+    if (!hqCatalogDraftMap.has(pid)) {
+        hqCatalogDraftMap.set(pid, {
+            selected: false,
+            price: Number(defaults.price || 0),
+            live_price: Number(defaults.live_price || defaults.price || 0),
+            category: String(defaults.category || '').trim()
+        });
+    }
+    return hqCatalogDraftMap.get(pid);
+}
+
+function onHqCatalogCheckChange(hqPid, checked) {
+    const card = document.querySelector(`.ax-sourcing-cat-card[data-hq-pid="${Number(hqPid)}"]`);
+    const entry = _ensureHqDraftEntry(hqPid, {
+        price: card?.querySelector('.js-hq-price')?.value || 0,
+        live_price: card?.querySelector('.js-hq-live-price')?.value || 0,
+        category: card?.querySelector('.js-hq-category')?.value || ''
+    });
+    entry.selected = Boolean(checked);
+    updateHqCatalogSelectedCount();
+}
+
+function onHqCatalogInputChange(hqPid) {
+    const card = document.querySelector(`.ax-sourcing-cat-card[data-hq-pid="${Number(hqPid)}"]`);
+    if (!card) return;
+    const entry = _ensureHqDraftEntry(hqPid);
+    entry.price = Math.max(0, Number(card.querySelector('.js-hq-price')?.value || 0));
+    entry.live_price = Math.max(0, Number(card.querySelector('.js-hq-live-price')?.value || 0));
+    entry.category = String(card.querySelector('.js-hq-category')?.value || '').trim();
+    updateHqCatalogMargin(hqPid);
 }
 
 function updateHqCatalogMargin(hqPid) {
@@ -4118,24 +4257,27 @@ function updateHqCatalogMargin(hqPid) {
 }
 
 function updateHqCatalogSelectedCount() {
-    const checked = document.querySelectorAll('.js-hq-select-check:checked').length;
+    let selectedCnt = 0;
+    hqCatalogDraftMap.forEach((v) => {
+        if (v && v.selected) selectedCnt += 1;
+    });
     const el = document.getElementById('hqCatalogSelectedCount');
-    if (el) el.textContent = `선택 ${checked}개`;
+    if (el) el.textContent = `선택 ${selectedCnt}개`;
+    const loadedEl = document.getElementById('hqCatalogLoadedCount');
+    if (loadedEl) loadedEl.textContent = `표시 ${hqCatalogItems.length} / 전체 ${hqCatalogTotalCount}개`;
 }
 
-function renderHqCatalogList() {
+function appendHqCatalogCards(newItems, reset = false) {
     const listEl = document.getElementById('hqCatalogList');
     if (!listEl) return;
-    if (!hqCatalogItems.length) {
+    if (reset && !hqCatalogItems.length) {
         listEl.innerHTML = '<div class="ax-detail-empty-box">조건에 맞는 본사 상품이 없습니다.</div>';
-        updateHqCatalogSelectedCount();
         return;
     }
-    const catOptsHtml = adminCategories.map(c =>
-        `<option value="${window.mallEscapeHtml(c.code)}">${window.mallEscapeHtml(c.name)}</option>`
-    ).join('') || '<option value="TOP">상의/탑</option>';
+    if (!newItems || !newItems.length) return;
 
-    listEl.innerHTML = hqCatalogItems.map(p => {
+    const defaultCat = (adminCategories[0] && adminCategories[0].code) || 'TOP';
+    const html = newItems.map(p => {
         const pid = Number(p.hq_product_id);
         const already = Boolean(p.already_imported);
         const safeImg = window.mallSafeImageUrl(p.image_url);
@@ -4146,15 +4288,23 @@ function renderHqCatalogList() {
             ? p.options.map(o => `${o.color}/${o.size}: ${Number(o.stock || 0)}개`).join(', ')
             : '옵션 없음';
         const supply = Number(p.hq_supply_price || p.hq_cost_price || p.hq_price || 0);
-        const sellInit = Number(p.tenant_price || p.hq_price || 0);
-        const liveInit = Number(p.tenant_live_price || p.hq_live_price || sellInit);
+        const baseSell = Number(p.tenant_price || p.hq_price || 0);
+        const baseLive = Number(p.tenant_live_price || p.hq_live_price || baseSell);
+        const draft = (!already && hqCatalogDraftMap.has(pid)) ? hqCatalogDraftMap.get(pid) : null;
+        const isChecked = Boolean(draft && draft.selected);
+        const sellInit = draft ? Number(draft.price || 0) : baseSell;
+        const liveInit = draft ? Number(draft.live_price || 0) : baseLive;
+        const selectedCat = draft && draft.category ? draft.category : defaultCat;
+        const catOptsHtml = (adminCategories.length ? adminCategories : [{ code: 'TOP', name: '상의/탑' }]).map(c =>
+            `<option value="${window.mallEscapeHtml(c.code)}" ${c.code === selectedCat ? 'selected' : ''}>${window.mallEscapeHtml(c.name)}</option>`
+        ).join('');
         const stateBadge = already
             ? `<span class="ax-badge ax-badge-success">이미 가져옴 (#${Number(p.tenant_num || 0)})</span>`
             : (p.is_sold_out ? '<span class="ax-badge ax-badge-danger">품절</span>' : `<span class="ax-badge ax-badge-indigo ax-num">실시간 재고 ${Number(p.total_stock || 0)}개</span>`);
         return `
             <div class="ax-sourcing-cat-card ${already ? 'is-imported' : ''}" data-hq-pid="${pid}" data-supply-price="${supply}">
                 <div class="ax-sourcing-cat-top">
-                    <input type="checkbox" class="js-hq-select-check" value="${pid}" ${already ? 'disabled' : ''} onchange="updateHqCatalogSelectedCount()">
+                    <input type="checkbox" class="js-hq-select-check" value="${pid}" ${already ? 'disabled' : ''} ${isChecked ? 'checked' : ''} onchange="onHqCatalogCheckChange(${pid}, this.checked)">
                     ${thumb}
                     <div class="ax-sourcing-cat-meta">
                         <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:2px;">
@@ -4173,15 +4323,15 @@ function renderHqCatalogList() {
                 <div class="ax-sourcing-cat-inputs">
                     <div>
                         <label class="ax-label">내 쇼핑몰 판매가</label>
-                        <input type="number" class="ax-input ax-input-compact ax-num js-hq-price" min="0" value="${sellInit}" oninput="updateHqCatalogMargin(${pid})">
+                        <input type="number" class="ax-input ax-input-compact ax-num js-hq-price" min="0" value="${sellInit}" oninput="onHqCatalogInputChange(${pid})">
                     </div>
                     <div>
                         <label class="ax-label">내 라이브 특가</label>
-                        <input type="number" class="ax-input ax-input-compact ax-num js-hq-live-price" min="0" value="${liveInit}" oninput="updateHqCatalogMargin(${pid})">
+                        <input type="number" class="ax-input ax-input-compact ax-num js-hq-live-price" min="0" value="${liveInit}" oninput="onHqCatalogInputChange(${pid})">
                     </div>
                     <div>
                         <label class="ax-label">분양몰 카테고리</label>
-                        <select class="ax-select ax-select-compact js-hq-category">${catOptsHtml}</select>
+                        <select class="ax-select ax-select-compact js-hq-category" onchange="onHqCatalogInputChange(${pid})">${catOptsHtml}</select>
                     </div>
                     <div>
                         <div class="ax-sourcing-margin-pill ax-num js-hq-margin-preview">마진 ${(sellInit - supply).toLocaleString()}원 / LIVE ${(liveInit - supply).toLocaleString()}원</div>
@@ -4190,23 +4340,30 @@ function renderHqCatalogList() {
             </div>
         `;
     }).join('');
+    listEl.insertAdjacentHTML('beforeend', html);
+}
+
+function renderHqCatalogList() {
+    const listEl = document.getElementById('hqCatalogList');
+    if (listEl) listEl.innerHTML = '';
+    appendHqCatalogCards(hqCatalogItems, true);
     updateHqCatalogSelectedCount();
 }
 
 async function importSelectedHqProducts() {
-    const checks = Array.from(document.querySelectorAll('.js-hq-select-check:checked'));
-    if (!checks.length) {
+    const items = [];
+    hqCatalogDraftMap.forEach((draft, pid) => {
+        if (!draft || !draft.selected) return;
+        const card = document.querySelector(`.ax-sourcing-cat-card[data-hq-pid="${Number(pid)}"]`);
+        const price = Math.max(0, Number(card ? (card.querySelector('.js-hq-price')?.value || 0) : (draft.price || 0)));
+        const livePrice = Math.max(0, Number(card ? (card.querySelector('.js-hq-live-price')?.value || 0) : (draft.live_price || 0))) || price;
+        const category = String(card ? (card.querySelector('.js-hq-category')?.value || '') : (draft.category || '')).trim();
+        items.push({ hq_product_id: Number(pid), price, live_price: livePrice, category, is_visible: true });
+    });
+    if (!items.length) {
         alert('가져올 본사 상품을 1개 이상 선택해 주세요.');
         return;
     }
-    const items = checks.map(chk => {
-        const pid = Number(chk.value);
-        const card = document.querySelector(`.ax-sourcing-cat-card[data-hq-pid="${pid}"]`);
-        const price = Math.max(0, Number(card?.querySelector('.js-hq-price')?.value || 0));
-        const livePrice = Math.max(0, Number(card?.querySelector('.js-hq-live-price')?.value || 0)) || price;
-        const category = String(card?.querySelector('.js-hq-category')?.value || '').trim();
-        return { hq_product_id: pid, price, live_price: livePrice, category, is_visible: true };
-    });
     const btn = document.getElementById('btnImportSelectedHqProducts');
     if (btn) { btn.disabled = true; btn.innerText = '가져오는 중...'; }
     try {
@@ -4221,6 +4378,7 @@ async function importSelectedHqProducts() {
         }
         const imported = Array.isArray(data.imported) ? data.imported : [];
         imported.forEach(p => {
+            hqCatalogDraftMap.delete(Number(p.source_hq_product_id || 0));
             const idx = adminProducts.findIndex(x => Number(x.id) === Number(p.id));
             if (idx >= 0) adminProducts[idx] = p;
             else adminProducts.push(p);
@@ -4228,7 +4386,7 @@ async function importSelectedHqProducts() {
         adminProducts.sort((a, b) => Number(a.num) - Number(b.num));
         renderAdminProductsList();
         showMallToast(`${imported.length}개 본사 상품을 내 쇼핑몰·라이브몰·OBS로 가져왔습니다.`);
-        await loadHqCatalog();
+        await loadHqCatalog({ reset: true });
     } catch (err) {
         alert('가져오기 오류: ' + err.message);
     } finally {

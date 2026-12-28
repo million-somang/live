@@ -230,11 +230,21 @@ def list_hq_catalog_for_tenant(
     search: str = "",
     category: str = "ALL",
     only_unimported: bool = False,
+    page: int = 1,
+    per_page: int = 20,
 ) -> dict[str, Any]:
-    """본사 공개 상품 목록 + 실시간 재고 + 현재 테넌트 기가져오기 여부를 조회합니다."""
+    """본사 공개 상품 목록 + 실시간 재고 + 현재 테넌트 기가져오기 여부를 페이지네이션 조회합니다."""
     slug = str(tenant_slug or "").strip().lower()
     clean_search = str(search or "").strip().lower()
     clean_cat = str(category or "ALL").strip().upper() or "ALL"
+    try:
+        eff_page = max(1, int(page or 1))
+    except (TypeError, ValueError):
+        eff_page = 1
+    try:
+        eff_per_page = max(1, min(100, int(per_page or 20)))
+    except (TypeError, ValueError):
+        eff_per_page = 20
 
     # 1) 현재 테넌트에서 이미 소싱한 본사 상품 ID 매핑 조회
     imported_map: dict[int, dict[str, Any]] = {}
@@ -265,7 +275,7 @@ def list_hq_catalog_for_tenant(
         finally:
             t_conn.close()
 
-    # 2) 본사 DB에서 공개 상품 및 실시간 옵션 재고 조회
+    # 2) 본사 DB에서 공개 상품 필터링 후 해당 페이지 항목만 옵션 재고 조회
     hq_conn = _open_hq_conn()
     try:
         h_cur = hq_conn.cursor()
@@ -283,10 +293,9 @@ def list_hq_catalog_for_tenant(
 
         h_cur.execute("SELECT * FROM mall_products WHERE COALESCE(is_draft, 0) = 0 ORDER BY num ASC, id DESC")
         prows = h_cur.fetchall()
-        items: list[dict[str, Any]] = []
+        matched_rows: list[tuple[Any, Optional[dict[str, Any]]]] = []
         for pr in prows:
             pid = int(pr["id"])
-            keys = set(pr.keys())
             p_cat = str(pr["category"] or "TOP").strip().upper()
             p_name = str(pr["name"] or "")
             p_num = int(pr["num"] or 0)
@@ -300,9 +309,23 @@ def list_hq_catalog_for_tenant(
                     continue
 
             imp_info = imported_map.get(pid)
-            already = imp_info is not None
-            if only_unimported and already:
+            if only_unimported and imp_info is not None:
                 continue
+            matched_rows.append((pr, imp_info))
+
+        total_count = len(matched_rows)
+        offset = (eff_page - 1) * eff_per_page
+        page_rows = matched_rows[offset : offset + eff_per_page]
+
+        items: list[dict[str, Any]] = []
+        for pr, imp_info in page_rows:
+            pid = int(pr["id"])
+            keys = set(pr.keys())
+            p_cat = str(pr["category"] or "TOP").strip().upper()
+            p_name = str(pr["name"] or "")
+            p_num = int(pr["num"] or 0)
+            p_specs = str(pr["specs"] or "")
+            already = imp_info is not None
 
             h_cur.execute(
                 "SELECT color, size, stock FROM mall_product_options WHERE product_id = ? ORDER BY id ASC",
@@ -352,12 +375,17 @@ def list_hq_catalog_for_tenant(
                 "tenant_is_visible": imp_info["tenant_is_visible"] if imp_info else False,
             })
 
+        has_more = (offset + len(items)) < total_count
         return {
             "ok": True,
             "tenant_slug": slug,
             "products": items,
             "categories": categories,
-            "total_count": len(items),
+            "total_count": total_count,
+            "page": eff_page,
+            "per_page": eff_per_page,
+            "has_more": has_more,
+            "next_page": (eff_page + 1) if has_more else None,
         }
     finally:
         hq_conn.close()

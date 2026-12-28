@@ -1807,7 +1807,7 @@
 {% if is_tenant_mall %}
 <!-- 본사 메인 쇼핑몰 상품 가져오기 모달 -->
 <div class="ax-dialog-backdrop" id="hqCatalogModal" role="dialog" aria-modal="true" aria-labelledby="hqCatalogModalTitle" onpointerdown="handleDialogBackdropPointerDown(event, this)" onpointerup="handleDialogBackdropPointerUp(event, this)" onclick="handleDialogBackdropClick(event, this, closeHqCatalogModal)">
-    <div class="ax-dialog-card ax-dialog-wide">
+    <div class="ax-dialog-card ax-dialog-wide ax-sourcing-catalog-dialog">
         <div class="ax-dialog-header">
             <div class="ax-sourcing-head-group">
                 <h3 id="hqCatalogModalTitle" class="ax-sourcing-modal-title">본사 메인 쇼핑몰 상품 가져오기</h3>
@@ -1819,11 +1819,11 @@
         </div>
 
         <div class="ax-sourcing-toolbar">
-            <select id="hqCatFilter" class="ax-select ax-select-compact" onchange="loadHqCatalog()" aria-label="본사 카테고리 필터">
+            <select id="hqCatFilter" class="ax-select ax-select-compact" onchange="loadHqCatalog({ reset: true })" aria-label="본사 카테고리 필터">
                 <option value="ALL">전체 카테고리</option>
             </select>
             <label class="ax-sourcing-check-label">
-                <input type="checkbox" id="hqOnlyUnimportedCheck" onchange="loadHqCatalog()">
+                <input type="checkbox" id="hqOnlyUnimportedCheck" onchange="loadHqCatalog({ reset: true })">
                 <span>미가져오기만 보기</span>
             </label>
             <div class="ax-search-wrap" style="flex:1; min-width:180px;">
@@ -1832,14 +1832,21 @@
             </div>
         </div>
 
-        <div class="ax-dialog-body ax-sourcing-catalog-body" id="hqCatalogList"></div>
-
-        <div class="ax-sourcing-modal-footer">
-            <span class="ax-num ax-sourcing-selected-note" id="hqCatalogSelectedCount">선택 0개</span>
-            <div style="display:flex; gap:8px;">
-                <button type="button" class="ax-btn ax-btn-secondary" onclick="closeHqCatalogModal()">닫기</button>
-                <button type="button" id="btnImportSelectedHqProducts" class="ax-btn ax-btn-primary" onclick="importSelectedHqProducts()">선택 상품 내 쇼핑몰로 가져오기</button>
+        <div class="ax-sourcing-modal-topbar" id="hqCatalogActionBar">
+            <div class="ax-sourcing-topbar-stats ax-num">
+                <span class="ax-sourcing-selected-note" id="hqCatalogSelectedCount">선택 0개</span>
+                <span class="ax-sourcing-loaded-note" id="hqCatalogLoadedCount">표시 0 / 전체 0개</span>
             </div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <button type="button" class="ax-btn ax-btn-secondary ax-btn-sm" onclick="closeHqCatalogModal()">닫기</button>
+                <button type="button" id="btnImportSelectedHqProducts" class="ax-btn ax-btn-primary ax-btn-sm" onclick="importSelectedHqProducts()">선택 상품 내 쇼핑몰로 가져오기</button>
+            </div>
+        </div>
+
+        <div class="ax-dialog-body ax-sourcing-catalog-body" id="hqCatalogScrollContainer">
+            <div id="hqCatalogList" class="ax-sourcing-catalog-list"></div>
+            <div id="hqCatalogLoadStatus" class="ax-sourcing-load-status"></div>
+            <div id="hqCatalogScrollSentinel" class="ax-sourcing-scroll-sentinel" aria-hidden="true"></div>
         </div>
     </div>
 </div>
@@ -1859,5 +1866,5 @@
      data-is-tenant-mall="{{ (is_tenant_mall | default(false)) | tojson | forceescape }}"
      data-hq-bank="{{ (hq_bank_info or {}) | tojson | forceescape }}"
      data-current-user-id="{{ (current_mall_user.id if current_mall_user else 0) | tojson | forceescape }}"></div>
-<script src="{{ mall_base_url }}/static/js/mall_admin.js?v=20261228s1"></script>
+<script src="{{ mall_base_url }}/static/js/mall_admin.js?v=20261228s2"></script>
 {% endblock %}

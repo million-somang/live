@@ -3083,11 +3083,15 @@ def api_mall_admin_hq_catalog():
     search = str(request.args.get("q") or "").strip()
     category = str(request.args.get("category") or "ALL").strip()
     only_unimported = str(request.args.get("only_unimported") or "").strip().lower() in ("1", "true", "yes", "on")
+    page = mall_common.parse_clamped_query_int(request.args.get("page"), 1, 1, 100000)
+    per_page = mall_common.parse_clamped_query_int(request.args.get("per_page"), 20, 1, 100)
     res = mall_sourcing.list_hq_catalog_for_tenant(
         tenant_slug,
         search=search,
         category=category,
         only_unimported=only_unimported,
+        page=page,
+        per_page=per_page,
     )
     return jsonify({"status": "ok", **res}), 200
 

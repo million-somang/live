@@ -416,3 +416,67 @@ def test_full_hq_sourcing_stock_visibility_dispatch_and_settlement(sourcing_env)
     assert t1_prod_after["is_hq_discontinued"] is True
     assert t1_prod_after["total_stock"] == 0
     assert t1_prod_after["is_sold_out"] is True
+
+
+def test_hq_catalog_20_per_page_pagination_and_top_action_bar(sourcing_env):
+    for num in range(3, 46):
+        res = mall_database.create_mall_product({
+            "num": num,
+            "name": f"본사 페이징 상품 {num}",
+            "category": "TOP",
+            "price": 10000 + num * 100,
+            "live_price": 9000 + num * 100,
+            "cost_price": 5000,
+            "options": [{"color": "블랙", "size": "FREE", "stock": 5}],
+        })
+        assert res.get("ok"), res
+
+    s1 = sourcing_env["tenants"]["seller1"]
+    s1_client = live_commerce_server.app.test_client()
+    _login_tenant_studio(s1_client, "seller1", s1["user"])
+    s1_csrf = _make_mall_csrf_for_tenant(s1_client, "seller1")
+
+    # 1) HTML 구조 검증: 상단 액션 바가 리스트(#hqCatalogList)보다 앞에 있고 센티넬은 뒤에 위치
+    s1_html = s1_client.get("/seller1/mall/admin").get_data(as_text=True)
+    idx_bar = s1_html.index('id="hqCatalogActionBar"')
+    idx_btn = s1_html.index('id="btnImportSelectedHqProducts"')
+    idx_list = s1_html.index('id="hqCatalogList"')
+    idx_sentinel = s1_html.index('id="hqCatalogScrollSentinel"')
+    assert idx_bar < idx_btn < idx_list < idx_sentinel
+
+    # 2) 20개 단위 페이지네이션 (총 45건: 20 -> 20 -> 5)
+    p1 = s1_client.get("/seller1/mall/api/admin/hq-catalog?page=1&per_page=20").get_json()
+    assert p1["total_count"] == 45
+    assert p1["page"] == 1
+    assert p1["per_page"] == 20
+    assert len(p1["products"]) == 20
+    assert p1["has_more"] is True
+    assert p1["next_page"] == 2
+
+    p2 = s1_client.get("/seller1/mall/api/admin/hq-catalog?page=2&per_page=20").get_json()
+    assert len(p2["products"]) == 20
+    assert p2["has_more"] is True
+    assert p2["next_page"] == 3
+    ids1 = {x["hq_product_id"] for x in p1["products"]}
+    ids2 = {x["hq_product_id"] for x in p2["products"]}
+    assert ids1.isdisjoint(ids2)
+
+    p3 = s1_client.get("/seller1/mall/api/admin/hq-catalog?page=3&per_page=20").get_json()
+    assert len(p3["products"]) == 5
+    assert p3["has_more"] is False
+    assert p3["next_page"] is None
+    ids3 = {x["hq_product_id"] for x in p3["products"]}
+    assert ids3.isdisjoint(ids1 | ids2)
+
+    # 3) 1건 가져온 후 only_unimported=1 필터가 total_count에 정확히 반영됨
+    first_hq_id = p1["products"][0]["hq_product_id"]
+    rv_imp = s1_client.post(
+        "/seller1/mall/api/admin/hq-catalog/import",
+        json={"items": [{"hq_product_id": first_hq_id, "price": 25000, "live_price": 22000}]},
+        headers={"X-CSRF-Token": s1_csrf},
+    )
+    assert rv_imp.status_code == 200
+    p1_un = s1_client.get("/seller1/mall/api/admin/hq-catalog?page=1&per_page=20&only_unimported=1").get_json()
+    assert p1_un["total_count"] == 44
+    assert len(p1_un["products"]) == 20
+    assert first_hq_id not in {x["hq_product_id"] for x in p1_un["products"]}

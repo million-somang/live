@@ -8245,10 +8245,66 @@ body.ax-promo-page {
     accent-color: var(--ax-accent-primary);
 }
 
+.ax-sourcing-catalog-dialog {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    max-height: 90vh;
+}
+
+.ax-sourcing-modal-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    border-radius: var(--ax-radius-control);
+    border: 1px solid var(--ax-accent-border);
+    background: var(--ax-surface-secondary);
+    flex-shrink: 0;
+}
+
+.ax-sourcing-topbar-stats {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.ax-sourcing-loaded-note {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--ax-text-secondary);
+}
+
 .ax-sourcing-catalog-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 10px;
+    padding-right: 2px;
+}
+
+.ax-sourcing-catalog-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.ax-sourcing-load-status {
+    text-align: center;
+    padding: 10px 8px;
+    font-size: 0.82rem;
+    color: var(--ax-text-secondary);
+}
+
+.ax-sourcing-scroll-sentinel {
+    height: 1px;
+    flex-shrink: 0;
 }
 
 .ax-sourcing-cat-card {
