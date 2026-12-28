@@ -3666,18 +3666,25 @@ details.advanced-accordion > .advanced-accordion-body {
     box-shadow: 0 1px 3px rgba(79, 70, 229, 0.25);
 }
 
-/* R3: 관제탑 빠른 오디오 바 (#studioAudioQuickBar) & 효과음/BGM 카드 */
+/* R3: 관제탑 빠른 오디오 바 (#studioAudioQuickBar) & 효과음/BGM 카드 (단일 행 고정) */
 .studio-audio-quick-bar {
     background: var(--ax-surface-primary);
     border: 1px solid var(--ax-border-subtle);
     border-radius: 8px;
-    padding: 3px 7px;
+    padding: 3px 6px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 4px;
-    flex-wrap: wrap;
+    gap: 6px;
+    flex-wrap: nowrap;
     flex-shrink: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+}
+
+.studio-audio-quick-bar::-webkit-scrollbar {
+    display: none;
 }
 
 .audio-quick-left,
@@ -3685,7 +3692,8 @@ details.advanced-accordion > .advanced-accordion-body {
     display: flex;
     align-items: center;
     gap: 4px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
     min-width: 0;
 }
 
@@ -3694,13 +3702,15 @@ details.advanced-accordion > .advanced-accordion-body {
     font-weight: 900;
     color: var(--ax-text-secondary);
     white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .sfx-quick-pad-grid {
     display: flex;
     align-items: center;
     gap: 3px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
 }
 
 .sfx-quick-btn {
@@ -3708,12 +3718,13 @@ details.advanced-accordion > .advanced-accordion-body {
     border: 1px solid var(--ax-border-strong);
     color: var(--ax-text-primary);
     border-radius: 6px;
-    padding: 2px 6px;
-    font-size: 0.68rem;
-    line-height: 1.3;
+    padding: 2px 5px;
+    font-size: 0.67rem;
+    line-height: 1.25;
     font-weight: 800;
     cursor: pointer;
     white-space: nowrap;
+    flex-shrink: 0;
     transition: background 0.12s, border-color 0.12s;
 }
 
@@ -3723,10 +3734,12 @@ details.advanced-accordion > .advanced-accordion-body {
 .studio-audio-quick-bar .btn-guide-mini,
 .studio-audio-quick-bar .ax-pill-muted,
 .studio-audio-quick-bar .ax-ducking-badge {
-    padding: 2px 7px;
-    font-size: 0.68rem;
-    line-height: 1.3;
-    min-height: 24px;
+    padding: 2px 6px;
+    font-size: 0.67rem;
+    line-height: 1.25;
+    min-height: 22px;
+    white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .sfx-quick-btn:hover,
