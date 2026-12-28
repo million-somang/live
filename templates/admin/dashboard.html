@@ -297,6 +297,10 @@
                 <span>🛍️ 구매/주문 상품 내역</span>
                 <span class="count-pill" style="background:#e11d48;">{{ total_orders_count or 0 }}</span>
             </button>
+            <a id="sideBtn_hq_mall" href="/admin/mall-sso?next=/admin" target="_blank" rel="noopener" class="side-tab">
+                <span>🏪 본사 쇼핑몰 관리</span>
+                <span class="count-pill" style="background:#4f46e5;">↗</span>
+            </a>
             <button type="button" id="sideBtn_users" class="side-tab {% if initial_tab == 'users' %}active{% endif %}" onclick="switchAdminTab('users', this)">
                 <span>👥 방송자 회원 승인 관리</span>
                 {% if pending_count > 0 %}

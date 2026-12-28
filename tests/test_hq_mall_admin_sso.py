@@ -131,9 +131,11 @@ def test_hq_mall_admin_sso_flow_and_security(sso_env):
     )
     assert rv_login.status_code == 302
 
-    # 템플릿 내 /admin/mall-sso 링크 확인
+    # 템플릿 내 /admin/mall-sso 링크 및 사이드바 메뉴 확인
     dash_html = admin_client.get("/admin").get_data(as_text=True)
     assert "/admin/mall-sso?next=/admin" in dash_html
+    assert 'id="sideBtn_hq_mall"' in dash_html
+    assert '본사 쇼핑몰 관리' in dash_html
 
     rv_issue = admin_client.get("/admin/mall-sso?next=/admin", follow_redirects=False)
     assert rv_issue.status_code == 302
