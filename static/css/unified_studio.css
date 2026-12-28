@@ -1078,7 +1078,7 @@ body {
     background: #f8fafc;
     border: 1px solid #e2e8f0;
     border-radius: 7px;
-    padding: 3px 8px;
+    padding: 4px 8px;
 }
 
 .chat-row.order {
@@ -1100,17 +1100,85 @@ body {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 4px;
-    flex-wrap: wrap;
+    gap: 6px;
+    flex-wrap: nowrap;
+    white-space: nowrap;
     line-height: 1.15;
-    margin-bottom: 1px;
+    margin-bottom: 2px;
 }
 
 .chat-row-user {
     display: flex;
     align-items: center;
     gap: 4px;
+    flex-wrap: nowrap;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.chat-row-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    flex-wrap: nowrap;
+}
+
+.chat-row-body {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
     flex-wrap: wrap;
+}
+
+.chat-row-body .chat-row-message {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.chat-row-body .chat-outbound-badges {
+    margin-top: 0;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: nowrap;
+}
+
+/* 상단 SNS별 채팅 보기 필터 (1줄 컴팩트) */
+.platform-filter-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    flex-shrink: 0;
+}
+
+.platform-filter-btn {
+    border: none;
+    background: transparent;
+    color: #475569;
+    font-size: 0.68rem;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+    line-height: 1.25;
+}
+
+.platform-filter-btn:hover {
+    background: #e2e8f0;
+    color: #0f172a;
+}
+
+.platform-filter-btn.active {
+    background: #4f46e5;
+    color: #ffffff;
 }
 
 .platform-badge {
@@ -1295,10 +1363,13 @@ body {
 }
 
 .chat-row-reply {
+    display: flex;
+    align-items: baseline;
+    gap: 4px;
     margin-top: 2px;
     background: #f0f9ff;
     border-left: 3px solid #0284c7;
-    padding: 2px 6px;
+    padding: 1px 6px;
     border-radius: 0 5px 5px 0;
     font-size: calc(var(--chat-text-size) - 1px);
     line-height: 1.24;

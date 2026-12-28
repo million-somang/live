@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <link rel="stylesheet" href="/static/css/light_theme.css">
-    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261228a">
+    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261228b">
     <script src="/static/js/studio_common.js"></script>
     <script src="/static/js/local_agent_bridge.js?v=20261223b"></script>
 </head>
@@ -229,6 +229,13 @@
                                         <button type="button" class="tab-btn" data-filter="CHAT" onclick="setChatFilter('CHAT')">
                                             💬 일반 <span class="tab-badge" id="badgeChat">0</span>
                                         </button>
+                                    </div>
+
+                                    <div class="platform-filter-group" id="chatPlatformFilterGroup" role="group" aria-label="SNS별 채팅 보기 필터">
+                                        <button type="button" class="platform-filter-btn active" data-platform-filter="ALL" onclick="setChatPlatformFilter('ALL')" title="모든 SNS 채팅 보기">🌐</button>
+                                        <button type="button" class="platform-filter-btn" data-platform-filter="YOUTUBE" onclick="setChatPlatformFilter('YOUTUBE')" title="유튜브 채팅만 보기">▶️</button>
+                                        <button type="button" class="platform-filter-btn" data-platform-filter="TIKTOK" onclick="setChatPlatformFilter('TIKTOK')" title="틱톡 채팅만 보기">🎵</button>
+                                        <button type="button" class="platform-filter-btn" data-platform-filter="INSTAGRAM" onclick="setChatPlatformFilter('INSTAGRAM')" title="인스타그램 채팅만 보기">📸</button>
                                     </div>
 
                                     <div class="chat-controls">
@@ -2789,7 +2796,7 @@
 
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
-    <script src="/static/js/unified_studio_broadcast.js?v=20261228a"></script>
+    <script src="/static/js/unified_studio_broadcast.js?v=20261228b"></script>
     <script src="/static/js/unified_studio_obs.js?v=20261223b"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>

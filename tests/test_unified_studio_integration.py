@@ -899,8 +899,8 @@ def test_unified_studio_cache_busters_present(isolated_env):
     root_html = r_root.get_data(as_text=True)
     assert "/static/js/local_agent_bridge.js?v=20261223b" in root_html
     assert re.search(r"/static/js/studio_assist\.js\?v=[0-9a-zA-Z]+", root_html)
-    assert "/static/js/unified_studio_broadcast.js?v=20261228a" in root_html
-    assert "/static/css/unified_studio.css?v=20261228a" in root_html
+    assert "/static/js/unified_studio_broadcast.js?v=20261228b" in root_html
+    assert "/static/css/unified_studio.css?v=20261228b" in root_html
 
     tenant_user = _create_approved_tenant("guest1", "guest1_owner", isolated_env["tmp_dir"])
     t_client = live_commerce_server.app.test_client()
@@ -910,8 +910,8 @@ def test_unified_studio_cache_busters_present(isolated_env):
     tenant_html = r_tenant.get_data(as_text=True)
     assert "/static/js/local_agent_bridge.js?v=20261223b" in tenant_html
     assert re.search(r"/static/js/studio_assist\.js\?v=[0-9a-zA-Z]+", tenant_html)
-    assert "/static/js/unified_studio_broadcast.js?v=20261228a" in tenant_html
-    assert "/static/css/unified_studio.css?v=20261228a" in tenant_html
+    assert "/static/js/unified_studio_broadcast.js?v=20261228b" in tenant_html
+    assert "/static/css/unified_studio.css?v=20261228b" in tenant_html
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js runtime required for local_agent_bridge.js VM check")

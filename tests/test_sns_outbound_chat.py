@@ -450,5 +450,74 @@ def test_tenant_echo_isolation_connect_api_lazy_migration_and_studio_dom(isolate
         "dotChatTargetYoutube",
         "dotChatTargetTiktok",
         "dotChatTargetInstagram",
+        "chatPlatformFilterGroup",
+        "setChatPlatformFilter",
     ):
         assert token in html, f"missing DOM token: {token}"
+
+
+def test_two_line_chat_row_layout_and_platform_view_filter_via_node():
+    import subprocess
+    js_path = os.path.join(ROOT_DIR, "static", "js", "unified_studio_broadcast.js")
+    css_path = os.path.join(ROOT_DIR, "static", "css", "unified_studio.css")
+    with open(js_path, "r", encoding="utf-8") as f:
+        js_text = f.read()
+    with open(css_path, "r", encoding="utf-8") as f:
+        css_text = f.read()
+
+    assert 'class="chat-row-body"' in js_text
+    assert 'class="chat-row-actions"' in js_text
+    assert ".chat-row-body" in css_text
+    assert ".platform-filter-group" in css_text
+
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const code = fs.readFileSync(process.env.JS_PATH, 'utf8');
+const noop = () => {};
+const sandbox = {
+    console, Date, Math, Number, String, Boolean, Array, Object, Map, Set, JSON, Promise, Error, RegExp,
+    setTimeout, clearTimeout, setInterval: () => 0, clearInterval: noop,
+    BroadcastChannel: class { postMessage() {} addEventListener() {} },
+    localStorage: { getItem: () => null, setItem: noop },
+    navigator: {},
+    addEventListener: noop,
+    removeEventListener: noop,
+    document: {
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => ({ className: '', innerHTML: '', setAttribute: noop, style: {}, classList: { add: noop, remove: noop, toggle: noop, contains: () => false } }),
+        addEventListener: noop,
+    },
+};
+sandbox.window = sandbox;
+vm.runInNewContext(code, sandbox);
+const match = sandbox.matchesChatPlatformFilter;
+
+const ytViewer = { platform: 'YOUTUBE' };
+const ttViewer = { platform: 'TIKTOK' };
+const igViewer = { platform: 'INSTAGRAM' };
+const ttIgMulti = { platform: 'ALL', target_platforms: ['TIKTOK', 'INSTAGRAM'] };
+const legacyAll = { platform: 'ALL', target_platforms: [] };
+
+assert.strictEqual(match(ytViewer, 'ALL'), true);
+assert.strictEqual(match(ytViewer, 'YOUTUBE'), true);
+assert.strictEqual(match(ytViewer, 'TIKTOK'), false);
+assert.strictEqual(match(ttViewer, 'TIKTOK'), true);
+assert.strictEqual(match(ttViewer, 'INSTAGRAM'), false);
+assert.strictEqual(match(igViewer, 'INSTAGRAM'), true);
+assert.strictEqual(match(ttIgMulti, 'YOUTUBE'), false);
+assert.strictEqual(match(ttIgMulti, 'TIKTOK'), true);
+assert.strictEqual(match(ttIgMulti, 'INSTAGRAM'), true);
+assert.strictEqual(match(legacyAll, 'YOUTUBE'), true);
+assert.strictEqual(match(legacyAll, 'TIKTOK'), true);
+assert.strictEqual(match(legacyAll, 'INSTAGRAM'), true);
+console.log('OK');
+"""
+    env = dict(os.environ)
+    env["JS_PATH"] = js_path
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", env=env, timeout=15)
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "OK" in proc.stdout

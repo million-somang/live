@@ -66,6 +66,7 @@
 
     // 전역 상태 (인라인 핸들러 호환을 위해 window 프로퍼티와 동기화)
     let currentFilter = 'ALL';
+    let currentPlatformFilter = 'ALL';
     let orderDirection = 'NEWEST_FIRST';
     let allChatsCache = [];
     let previousTotalOrders = 0;
@@ -332,6 +333,35 @@
             out += escapeHtml(str.slice(lastIndex));
         }
         return out;
+    }
+
+    function matchesChatPlatformFilter(chat, platformFilter) {
+        const target = String(platformFilter || 'ALL').trim().toUpperCase();
+        if (!target || target === 'ALL') return true;
+        const p = String((chat && chat.platform) || '').trim().toUpperCase();
+        const targets = Array.isArray(chat && chat.target_platforms)
+            ? chat.target_platforms.map((x) => String(x || '').trim().toUpperCase()).filter(Boolean)
+            : [];
+        if (p === target) return true;
+        if (target === 'YOUTUBE' && p.includes('YOU')) return true;
+        if (target === 'INSTAGRAM' && p.includes('INSTA')) return true;
+        if (target === 'TIKTOK' && p.includes('TIK')) return true;
+        if (targets.includes(target)) return true;
+        if (p === 'ALL' && targets.length === 0) return true;
+        return false;
+    }
+
+    function setChatPlatformFilter(platform) {
+        const next = String(platform || 'ALL').trim().toUpperCase();
+        currentPlatformFilter = (next === 'YOUTUBE' || next === 'TIKTOK' || next === 'INSTAGRAM') ? next : 'ALL';
+        const group = document.getElementById('chatPlatformFilterGroup');
+        if (group) {
+            group.querySelectorAll('.platform-filter-btn').forEach((btn) => {
+                const bp = String(btn.getAttribute('data-platform-filter') || '').toUpperCase();
+                btn.classList.toggle('active', bp === currentPlatformFilter);
+            });
+        }
+        renderChatStream(true);
     }
 
     function setChatFilter(filter) {
@@ -1042,11 +1072,10 @@
                 <div class="chat-row-user">
                     <span class="platform-badge ${escapeHtml(badgeClass)}">${escapeHtml(formatPlatformLabel(chat))}</span>
                     <span class="chat-username">${escapeHtml(chat.user)}</span>
-                    ${officialBadge}
                     <span class="chat-time">${escapeHtml(chat.time)}</span>
                     ${newestTag}
                 </div>
-                <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                <div class="chat-row-actions">
                     <button type="button" class="btn-reply-trigger" style="background:#fdf2f8; border-color:#f9a8d4; color:#be185d;" data-user="${safeUserAttr}" data-msg="${safeMsgAttr}" data-platform="${escapeHtml(chat.platform || 'LIVE')}" onclick="pushQuestionToHost(this.dataset.user, this.dataset.msg, this.dataset.platform)" title="쇼호스트 화면에 이 질문 크게 띄우기">
                         📱 호스트 전달
                     </button>
@@ -1056,8 +1085,10 @@
                     <span class="cat-tag cat-${escapeHtml(catLower)}">${catLabel}</span>
                 </div>
             </div>
-            <div class="chat-row-message">${renderChatHtml(chat.message)}</div>
-            ${outboundBadgesBlock}
+            <div class="chat-row-body">
+                <div class="chat-row-message">${renderChatHtml(chat.message)}</div>
+                ${outboundBadgesBlock}
+            </div>
             ${replyBlock}
             ${suggestionBlock}
             ${orderActionBlock}
@@ -1113,7 +1144,7 @@
                         if (badgeContainer) {
                             const html = renderOutboundStatusBadgesHtml(c.outbound_status);
                             badgeContainer.innerHTML = html;
-                            badgeContainer.style.display = html ? 'flex' : 'none';
+                            badgeContainer.style.display = html ? 'inline-flex' : 'none';
                         } else {
                             changedExisting = true;
                         }
@@ -1153,20 +1184,22 @@
                 const uClean = String(chat.user || chat.sender || '').replace(/^@+/, '').trim().toLowerCase();
                 if (uClean !== currentBcUserFilter.toLowerCase()) return false;
             }
+            if (!matchesChatPlatformFilter(chat, currentPlatformFilter)) return false;
             if (currentFilter === 'ALL') return true;
             return chat.category === currentFilter;
         });
 
-        const filterStateKey = `${currentFilter}|${currentBcUserFilter || ''}`;
+        const filterStateKey = `${currentFilter}|${currentPlatformFilter}|${currentBcUserFilter || ''}`;
         const existingRows = listEl.querySelectorAll('.chat-row');
 
         if (filtered.length === 0) {
             if (forceFullReset || existingRows.length === 0 || lastRenderedFilter !== filterStateKey) {
                 const filterLabelMap = { ALL: '전체', ORDER: '주문', QUESTION: '문의', CHAT: '일반' };
+                const platLabelPart = currentPlatformFilter !== 'ALL' ? `${OUTBOUND_LABEL_MAP[currentPlatformFilter] || currentPlatformFilter} / ` : '';
                 listEl.innerHTML = `
                     <div class="empty-chat">
                         <div style="font-size: 2rem;">💬</div>
-                        <div>선택된 [${currentBcUserFilter ? '@' + escapeHtml(currentBcUserFilter) + ' / ' : ''}${filterLabelMap[currentFilter] || currentFilter}] 조건의 채팅이 아직 없습니다.</div>
+                        <div>선택된 [${currentBcUserFilter ? '@' + escapeHtml(currentBcUserFilter) + ' / ' : ''}${escapeHtml(platLabelPart)}${filterLabelMap[currentFilter] || currentFilter}] 조건의 채팅이 아직 없습니다.</div>
                     </div>
                 `;
                 lastRenderedFilter = filterStateKey;
@@ -1232,7 +1265,7 @@
         const dbCount = Number(info.db_total_count ?? totalChats ?? allChatsCache.length ?? 0);
         const domRows = document.querySelectorAll('#chatStreamList .chat-row').length;
         const pillEl = badgeEl.closest('.chat-integrity-pill');
-        if (currentFilter === 'ALL' && !currentBcUserFilter) {
+        if (currentFilter === 'ALL' && currentPlatformFilter === 'ALL' && !currentBcUserFilter) {
             const healedTotal = Number(info.healed_count ?? 0);
             const healSuffix = healedTotal > 0 ? ` · 복구 ${healedTotal}건` : '';
             const detailMsg = `실시간 채팅 무결성: DB ${dbCount} = 화면 ${domRows}${healSuffix}`;
@@ -2113,7 +2146,7 @@
                 if (badgeContainer && data.outbound_status) {
                     const bHtml = renderOutboundStatusBadgesHtml(data.outbound_status);
                     badgeContainer.innerHTML = bHtml;
-                    badgeContainer.style.display = bHtml ? 'flex' : 'none';
+                    badgeContainer.style.display = bHtml ? 'inline-flex' : 'none';
                 }
                 if (data.obs_reply) {
                     const obsBox = document.getElementById('obsBannerBox');
@@ -2785,6 +2818,8 @@
         toggleChatOrder,
         setFontSize,
         setChatFilter,
+        setChatPlatformFilter,
+        matchesChatPlatformFilter,
         verifyChatIntegrityNow,
         toggleChatViewPopover,
         toggleComposerOptions,
