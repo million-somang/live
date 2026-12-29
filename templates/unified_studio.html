@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <link rel="stylesheet" href="/static/css/light_theme.css">
-    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261229h">
+    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261229j">
     <script src="/static/js/studio_common.js"></script>
     <script src="/static/js/local_agent_bridge.js?v=20261229f"></script>
     <script src="/static/js/prism_white_balance.js?v=1"></script>
@@ -357,6 +357,9 @@
                                     </button>
                                     <button type="button" id="btnChatTargetConnectHint" class="sns-target-connect-btn" style="display:none;" onclick="connectUnconnectedChatTargets()" title="미연결 SNS 내장 브라우저를 열어 로그인 및 채팅방 연결">
                                         🔌 미연결 SNS 열기
+                                    </button>
+                                    <button type="button" id="btnChatNinjaConfig" class="sns-target-ninja-btn" onclick="openYoutubeOutboundConnectModal('NINJA')" title="Social Stream Ninja 세션 ID 설정 및 유튜브 채팅 연동">
+                                        🥷 Ninja 설정
                                     </button>
                                 </div>
 
@@ -2897,11 +2900,24 @@
                     <span id="ytModalConnStatusText" class="yt-modal-status-pill is-off">⚪ 미연결</span>
                     <span id="ytModalPendingCount" class="yt-modal-pending-pill" style="display:none;">⏳ 자동 재전송 대기 0건</span>
                 </div>
+                <div class="yt-modal-ninja-card" id="ytModalNinjaCard">
+                    <div class="yt-modal-ninja-title">🥷 Social Stream Ninja로 바로 전송 (임시 · 가장 빠름)</div>
+                    <div class="yt-modal-ninja-sub">
+                        현재 열려 있는 크롬의 <strong>Social Stream Ninja</strong> 확장을 통해 새 창 로그인 없이 유튜브 라이브 채팅으로 바로 전송합니다.<br>
+                        (Ninja 확장 설정 → <strong>Mechanics</strong> → <strong>Remote API Control</strong> 켜기 필수)
+                    </div>
+                    <input type="text" id="ytModalNinjaSessionInput" class="yt-modal-ninja-input" placeholder="Ninja 세션 ID 또는 Dock URL 붙여넣기 (예: bVkykgZGbH)">
+                    <label class="yt-modal-ninja-toggle">
+                        <input type="checkbox" id="chkYtModalNinjaEnabled" checked>
+                        <span>Social Stream Ninja 채팅 송출 사용</span>
+                    </label>
+                    <div class="yt-modal-ninja-actions">
+                        <button type="button" id="btnYtModalSaveNinja" class="btn-action btn-primary" onclick="saveNinjaOutboundFromModal(false)">🥷 저장 &amp; 즉시 연결</button>
+                        <button type="button" id="btnYtModalTestNinja" class="btn-action" onclick="saveNinjaOutboundFromModal(true)">⚡ 테스트 채팅 보내기</button>
+                    </div>
+                    <div id="ytModalNinjaFeedback" class="yt-modal-ninja-feedback" style="display:none;"></div>
+                </div>
                 <div class="yt-outbound-action-list">
-                    <button type="button" id="btnYtModalPcLogin" class="yt-modal-action-btn is-primary" onclick="triggerYoutubePcChromeLoginFromModal()">
-                        <span class="yt-modal-action-title">🖥️ 이 PC Chrome 유튜브 로그인 열기</span>
-                        <span class="yt-modal-action-sub">실제 Chrome으로 열어 구글 로그인 차단을 우회합니다. (로그인 완료 시 자동 재전송)</span>
-                    </button>
                     <button type="button" id="btnYtModalOAuth" class="yt-modal-action-btn is-oauth" onclick="triggerYoutubeOAuthFromModal()">
                         <span class="yt-modal-action-title">☁️ 클라우드 Google OAuth 1회 연동</span>
                         <span class="yt-modal-action-sub">어느 기기(다른 PC·모바일)에서 조작해도 클라우드에서 직접 유튜브 채팅을 보냅니다.</span>
@@ -2909,6 +2925,10 @@
                     <button type="button" id="btnYtModalPopout" class="yt-modal-action-btn is-popout" onclick="openYoutubeLiveChatPopout()">
                         <span class="yt-modal-action-title">↗ 유튜브 라이브 채팅 팝아웃 열기</span>
                         <span class="yt-modal-action-sub">긴급 시 유튜브 라이브 채팅창을 새 창으로 열어 직접 전송합니다.</span>
+                    </button>
+                    <button type="button" id="btnYtModalPcLogin" class="yt-modal-action-btn is-popout" onclick="triggerYoutubePcChromeLoginFromModal()">
+                        <span class="yt-modal-action-title">🖥️ 이 PC 로컬 Chrome 에이전트로 로그인</span>
+                        <span class="yt-modal-action-sub" id="ytModalPcLoginSub">현재 접속하신 PC에 로컬 에이전트가 실행 중일 때만 로그인 창을 엽니다.</span>
                     </button>
                 </div>
             </div>
@@ -2932,7 +2952,7 @@
 
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
-    <script src="/static/js/unified_studio_broadcast.js?v=20261229h"></script>
+    <script src="/static/js/unified_studio_broadcast.js?v=20261229j"></script>
     <script src="/static/js/unified_studio_obs.js?v=20261229g"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>

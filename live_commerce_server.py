@@ -2957,6 +2957,7 @@ _outbound_relay_lock = threading.RLock()
 _outbound_relay_state = {
     "agent_updated_at": 0.0,
     "agent_has_display": False,
+    "agent_client_ip": "",
     "outbound_channels": {},
     "pending_commands": [],
 }
@@ -3108,6 +3109,30 @@ def _flush_pending_outbound_retries(platform: str = "YOUTUBE", via: str = "auto"
 
 def _has_local_gui_display() -> bool:
     return (sys.platform == "win32") or (sys.platform == "darwin") or bool(os.environ.get("DISPLAY"))
+
+
+def _extract_outbound_client_ip() -> str:
+    try:
+        xff = str(request.headers.get("X-Forwarded-For") or "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+        return str(request.remote_addr or "").strip()
+    except Exception:
+        return ""
+
+
+def _is_requester_same_pc_as_agent() -> bool:
+    if _has_local_gui_display() and not _is_local_agent_relay_alive():
+        return True
+    try:
+        if _is_direct_loopback_request():
+            return True
+    except Exception:
+        pass
+    req_ip = _extract_outbound_client_ip()
+    with _outbound_relay_lock:
+        agent_ip = str(_outbound_relay_state.get("agent_client_ip") or "").strip()
+    return bool(req_ip and agent_ip and req_ip == agent_ip)
 
 
 def _is_local_agent_relay_alive(max_age_sec: float = 18.0) -> bool:
@@ -3268,8 +3293,10 @@ class YouTubeOAuthChatClient:
 
     def _get_creds(self) -> dict:
         return {
-            "client_id": str(database.get_overlay_state("youtube_oauth_client_id", "") or "").strip(),
-            "client_secret": str(database.get_overlay_state("youtube_oauth_client_secret", "") or "").strip(),
+            "client_id": str(database.get_overlay_state("youtube_oauth_client_id", "") or "").strip()
+            or str(os.getenv("YOUTUBE_OAUTH_CLIENT_ID", "") or "").strip(),
+            "client_secret": str(database.get_overlay_state("youtube_oauth_client_secret", "") or "").strip()
+            or str(os.getenv("YOUTUBE_OAUTH_CLIENT_SECRET", "") or "").strip(),
             "refresh_token": str(database.get_overlay_state("youtube_oauth_refresh_token", "") or "").strip(),
             "access_token": str(database.get_overlay_state("youtube_oauth_access_token", "") or "").strip(),
             "expires_at": float(database.get_overlay_state("youtube_oauth_token_expires_at", "0") or 0.0),
@@ -3476,6 +3503,108 @@ class YouTubeOAuthChatClient:
 youtube_oauth_client = YouTubeOAuthChatClient()
 
 
+class SocialStreamNinjaOutboundClient:
+    """Social Stream Ninja HTTP POST API(sendChat) 기반 실시간 채팅 송출 클라이언트."""
+
+    API_BASE = "https://io.socialstream.ninja"
+
+    @staticmethod
+    def extract_session_id(raw: str) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        if "://" in text or "session=" in text or "apiid=" in text:
+            try:
+                from urllib.parse import parse_qs, urlparse
+                parsed = urlparse(text if "://" in text else f"https://dummy/{text.lstrip('/')}")
+                qs = parse_qs(parsed.query)
+                for key in ("session", "apiid", "id"):
+                    vals = qs.get(key)
+                    if vals and str(vals[0]).strip():
+                        return re.sub(r"[^A-Za-z0-9_-]", "", str(vals[0]).strip())
+                if "io.socialstream.ninja" in (parsed.netloc or "").lower():
+                    segs = [s for s in (parsed.path or "").split("/") if s]
+                    if segs:
+                        cand = segs[1] if segs[0] in ("join", "sendChat") and len(segs) > 1 else segs[0]
+                        return re.sub(r"[^A-Za-z0-9_-]", "", cand)
+            except Exception:
+                pass
+        return re.sub(r"[^A-Za-z0-9_-]", "", text)
+
+    def get_config(self) -> dict:
+        raw_en = database.get_overlay_state("ninja_outbound_enabled", "")
+        if raw_en in (None, ""):
+            enabled = str(os.getenv("ENABLE_NINJA_OUTBOUND", "0") or "").strip() in ("1", "true", "True", "yes")
+        else:
+            enabled = str(raw_en).strip() in ("1", "true", "True", "yes")
+        raw_sid = str(database.get_overlay_state("ninja_outbound_session_id", "") or "").strip()
+        if not raw_sid:
+            raw_sid = str(os.getenv("NINJA_SESSION_ID", "") or "").strip()
+        session_id = self.extract_session_id(raw_sid)
+        return {
+            "enabled": enabled,
+            "session_id": session_id,
+            "connected": bool(enabled and session_id),
+        }
+
+    def get_public_config(self) -> dict:
+        return self.get_config()
+
+    def is_connected(self) -> bool:
+        try:
+            return bool(self.get_config()["connected"])
+        except Exception:
+            return False
+
+    def save_config(self, enabled=None, session_id=None) -> dict:
+        if session_id is not None:
+            cleaned = self.extract_session_id(session_id)
+            database.set_overlay_state("ninja_outbound_session_id", cleaned)
+        if enabled is not None:
+            database.set_overlay_state("ninja_outbound_enabled", "1" if bool(enabled) else "0")
+        return self.get_public_config()
+
+    def send_chat(self, platform: str, message: str) -> tuple:
+        import urllib.error as _uerr
+        import urllib.request as _ureq
+        clean_msg = str(message or "").strip()
+        if not clean_msg:
+            return False, "빈 메시지"
+        cfg = self.get_config()
+        sid = cfg["session_id"]
+        if not cfg["enabled"] or not sid:
+            return False, "Social Stream Ninja 미연동"
+        target_low = str(platform or "").strip().lower()
+        body = {
+            "action": "sendChat",
+            "value": clean_msg,
+            "apiid": sid,
+            "out": 1,
+        }
+        if target_low in ("youtube", "tiktok", "instagram"):
+            body["target"] = target_low
+        url = f"{self.API_BASE}/{sid}"
+        req_obj = _ureq.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": "GolabangLive/1.0"},
+            method="POST",
+        )
+        try:
+            with _ureq.urlopen(req_obj, timeout=4.0) as resp:
+                status = int(getattr(resp, "status", 200))
+                if 200 <= status < 300:
+                    return True, "Social Stream Ninja 전송 완료"
+                return False, f"Ninja 전송 오류({status})"
+        except _uerr.HTTPError as exc:
+            return False, f"Ninja 전송 오류({exc.code})"
+        except Exception as exc:
+            return False, f"Ninja 전송 실패: {str(exc)[:100]}"
+
+
+ninja_outbound_client = SocialStreamNinjaOutboundClient()
+
+
 def _safe_get_outbound_channel_status() -> dict:
     base = {
         p: {
@@ -3525,6 +3654,31 @@ def _safe_get_outbound_channel_status() -> dict:
     except Exception:
         pass
 
+    try:
+        if ninja_outbound_client.is_connected():
+            for p in _OUTBOUND_SNS_PLATFORMS:
+                if not base.get(p, {}).get("connected"):
+                    base[p] = {
+                        "platform": p,
+                        "connected": True,
+                        "browser_running": True,
+                        "logged_in": True,
+                        "state": "READY",
+                        "label": "Ninja 연동됨",
+                        "via": "social_stream_ninja",
+                        "current_url": "",
+                    }
+    except Exception:
+        pass
+
+    if isinstance(base.get("YOUTUBE"), dict):
+        base["YOUTUBE"]["ninja_connected"] = ninja_outbound_client.is_connected()
+        base["YOUTUBE"]["same_pc_agent"] = _is_requester_same_pc_as_agent()
+        try:
+            base["YOUTUBE"]["oauth_configured"] = bool(youtube_oauth_client.get_public_config().get("configured"))
+        except Exception:
+            base["YOUTUBE"]["oauth_configured"] = False
+
     for p in _OUTBOUND_SNS_PLATFORMS:
         if isinstance(base.get(p), dict):
             base[p]["pending_retry_count"] = _get_pending_outbound_retry_count(p)
@@ -3553,8 +3707,31 @@ def _safe_dispatch_outbound_chat(
     with _outbound_relay_lock:
         relayed_channels = dict(_outbound_relay_state.get("outbound_channels") or {})
 
-    # 1순위: YouTube Data API v3 (OAuth 2.0) 공식 직송
+    # 0순위: Social Stream Ninja 명시 활성화 시 HTTP POST sendChat 즉시 발송
+    after_ninja = []
+    ninja_ready = ninja_outbound_client.is_connected()
     for p_up in targets:
+        if ninja_ready:
+            try:
+                ok_nj, nj_detail = ninja_outbound_client.send_chat(p_up, clean_msg)
+            except Exception as exc:
+                ok_nj, nj_detail = False, str(exc)[:120]
+            if ok_nj:
+                register_outbound_chat_fingerprint(p_up, clean_msg)
+                outbound_status[p_up] = {
+                    "status": "SENT",
+                    "detail": nj_detail or "Social Stream Ninja 전송 완료",
+                    "source": source,
+                    "via": "social_stream_ninja",
+                    "updated_at": datetime.now().strftime("%H:%M:%S"),
+                }
+                queued.append(p_up)
+                continue
+            _logger.warning("Social Stream Ninja send failed (%s), falling back: %s", p_up, nj_detail)
+        after_ninja.append(p_up)
+
+    # 1순위: YouTube Data API v3 (OAuth 2.0) 공식 직송
+    for p_up in after_ninja:
         if p_up == "YOUTUBE" and yt_video_id and youtube_oauth_client.is_connected():
             try:
                 ok_api, api_detail = youtube_oauth_client.send_live_chat_message(yt_video_id, clean_msg)
@@ -4973,6 +5150,13 @@ def api_chat_outbound_connect():
 
     yt_video_id = _resolve_active_youtube_video_id()
     if (not _has_local_gui_display()) and _is_local_agent_relay_alive():
+        if not _is_requester_same_pc_as_agent():
+            return jsonify({
+                "status": "remote_agent_mismatch",
+                "same_pc_agent": False,
+                "outbound_channels": _safe_get_outbound_channel_status(),
+                "message": "현재 접속하신 PC에는 로컬 에이전트가 실행 중이지 않아 다른 PC에 창을 열지 않았습니다. Social Stream Ninja 또는 Google OAuth를 사용해 주세요.",
+            }), 200
         started = []
         for p in targets:
             _enqueue_agent_outbound_command(
@@ -5004,6 +5188,51 @@ def api_chat_outbound_connect():
         "outbound_channels": _safe_get_outbound_channel_status(),
         "message": f"{', '.join(started)} 내장 브라우저를 실행했습니다. 로그인 후 채팅방이 열리면 자동 전송됩니다.",
     }), 200
+
+
+@app.route('/api/chat/outbound/ninja', methods=['GET', 'POST'])
+def api_chat_outbound_ninja():
+    """Social Stream Ninja HTTP POST API(sendChat) 임시/즉시 채팅 송출 설정 및 테스트."""
+    if request.method == 'GET':
+        return jsonify({
+            "status": "ok",
+            **ninja_outbound_client.get_public_config(),
+            "outbound_channels": _safe_get_outbound_channel_status(),
+        }), 200
+
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    raw_sid = data.get("session_id") if "session_id" in data else None
+    raw_enabled = data.get("enabled") if "enabled" in data else None
+    if raw_sid is not None and raw_enabled is None:
+        raw_enabled = bool(SocialStreamNinjaOutboundClient.extract_session_id(raw_sid))
+    cfg = ninja_outbound_client.save_config(enabled=raw_enabled, session_id=raw_sid)
+
+    flushed = 0
+    if cfg.get("connected"):
+        try:
+            flush_info = _flush_pending_outbound_retries("YOUTUBE", via="social_stream_ninja")
+            flushed = int(flush_info.get("flushed") or 0)
+        except Exception as exc:
+            _logger.warning("Auto-flush pending YouTube retries after Ninja config failed: %s", exc)
+
+    resp_payload = {
+        "status": "ok",
+        **cfg,
+        "flushed": flushed,
+        "outbound_channels": _safe_get_outbound_channel_status(),
+        "recent_chats": platform_tracker.get_recent_chats(100),
+    }
+
+    test_msg = str(data.get("test_message") or "").strip()
+    if test_msg:
+        target = str(data.get("target") or "YOUTUBE").strip().upper()
+        ok_t, detail_t = ninja_outbound_client.send_chat(target, test_msg)
+        resp_payload["test_ok"] = ok_t
+        resp_payload["test_detail"] = detail_t
+
+    return jsonify(resp_payload), 200
 
 
 @app.route('/api/chat/outbound/retry', methods=['POST'])
@@ -7173,9 +7402,12 @@ def api_agent_bridge_sync():
     relayed_channels = data.get("outbound_channels")
     relayed_results = data.get("outbound_results")
     agent_has_display = bool(data.get("agent_has_display", False))
+    agent_client_ip = _extract_outbound_client_ip()
     with _outbound_relay_lock:
         _outbound_relay_state["agent_updated_at"] = now_t
         _outbound_relay_state["agent_has_display"] = agent_has_display
+        if agent_client_ip:
+            _outbound_relay_state["agent_client_ip"] = agent_client_ip
         if isinstance(relayed_channels, dict):
             _outbound_relay_state["outbound_channels"] = dict(relayed_channels)
     applied_results = _apply_agent_outbound_results(relayed_results)

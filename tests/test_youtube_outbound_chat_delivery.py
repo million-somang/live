@@ -67,6 +67,7 @@ def isolated_app(monkeypatch):
     with live_commerce_server._outbound_relay_lock:
         live_commerce_server._outbound_relay_state["agent_updated_at"] = 0.0
         live_commerce_server._outbound_relay_state["agent_has_display"] = False
+        live_commerce_server._outbound_relay_state["agent_client_ip"] = ""
         live_commerce_server._outbound_relay_state["outbound_channels"] = {}
         live_commerce_server._outbound_relay_state["pending_commands"].clear()
     with live_commerce_server._pending_outbound_retry_lock:
@@ -75,6 +76,8 @@ def isolated_app(monkeypatch):
     live_commerce_server.youtube_chat_poller.video_id = ""
     live_commerce_server.youtube_oauth_client._live_chat_id_cache.clear()
     live_commerce_server.platform_tracker.clear_mock_chats()
+    database.set_overlay_state("ninja_outbound_enabled", "0")
+    database.set_overlay_state("ninja_outbound_session_id", "")
 
     live_commerce_server.app.config["TESTING"] = True
     try:
@@ -334,6 +337,9 @@ def test_studio_modal_markup_and_js_hooks():
         html = fp.read()
     for marker in (
         'id="ytOutboundConnectModal"',
+        'id="ytModalNinjaCard"',
+        'id="ytModalNinjaSessionInput"',
+        'id="btnChatNinjaConfig"',
         'id="btnYtModalPcLogin"',
         'id="btnYtModalOAuth"',
         'id="btnYtModalPopout"',
@@ -356,6 +362,124 @@ def test_studio_modal_markup_and_js_hooks():
         "triggerYoutubeOAuthFromModal",
         "retryOutboundChat",
         "toggleYtModalSuppressAuto",
+        "saveNinjaOutboundFromModal",
+        "loadNinjaOutboundConfigForModal",
+        "remote_agent_mismatch",
+        "data.configured",
         "YT_OAUTH_CONNECTED",
     ):
         assert marker in js, f"JS 핸들러/라벨 누락: {marker}"
+    assert "client_id_configured" not in js
+
+
+def test_ninja_outbound_extract_session_id_and_send_chat(isolated_app, monkeypatch):
+    app, admin_user = isolated_app
+    client = _auth_client(app, admin_user)
+    monkeypatch.setattr(live_commerce_server, "_has_local_gui_display", lambda: False)
+
+    # 1) 세션 ID 파싱 (raw ID / Dock URL / io.socialstream.ninja URL)
+    ext = live_commerce_server.SocialStreamNinjaOutboundClient.extract_session_id
+    assert ext("bVkykgZGbH") == "bVkykgZGbH"
+    assert ext("https://socialstream.ninja/dock.html?session=ABC_123-xy&server") == "ABC_123-xy"
+    assert ext("https://io.socialstream.ninja/Z9y8X7/sendChat/youtube/hi") == "Z9y8X7"
+
+    # 2) 미연결 상태에서 보낸 채팅이 대기 큐에 적재됨
+    r_pre = client.post(
+        "/api/chat/send",
+        json={"mode": "ADMIN", "platform": "YOUTUBE", "target_platforms": ["YOUTUBE"], "message": "Ninja 대기 채팅"},
+        headers=_csrf_headers(),
+    )
+    assert r_pre.status_code == 200
+    assert r_pre.get_json()["auto_retry_queued"] is True
+
+    # 3) urllib POST 호출 모킹
+    captured = []
+
+    class FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"ok":true}'
+
+    def fake_urlopen(req_obj, timeout=4.0):
+        captured.append((req_obj.full_url, json.loads(req_obj.data.decode("utf-8"))))
+        return FakeResp()
+
+    import urllib.request as _ureq
+    monkeypatch.setattr(_ureq, "urlopen", fake_urlopen)
+
+    # 4) Ninja Dock URL 저장 & 활성화 → 대기 채팅 자동 플러시!
+    r_nj = client.post(
+        "/api/chat/outbound/ninja",
+        json={"session_id": "https://socialstream.ninja/dock.html?session=MY_NINJA_99&server", "enabled": True},
+        headers=_csrf_headers(),
+    )
+    assert r_nj.status_code == 200
+    nd = r_nj.get_json()
+    assert nd["connected"] is True
+    assert nd["session_id"] == "MY_NINJA_99"
+    assert nd["flushed"] == 1
+    assert nd["outbound_channels"]["YOUTUBE"]["via"] == "social_stream_ninja"
+    assert captured[-1] == (
+        "https://io.socialstream.ninja/MY_NINJA_99",
+        {"action": "sendChat", "value": "Ninja 대기 채팅", "apiid": "MY_NINJA_99", "out": 1, "target": "youtube"},
+    )
+
+    # 5) 이후 일반 관리자 채팅도 즉시 SENT (via social_stream_ninja)
+    r_send = client.post(
+        "/api/chat/send",
+        json={"mode": "ADMIN", "platform": "YOUTUBE", "target_platforms": ["YOUTUBE"], "message": "즉시 전송!"},
+        headers=_csrf_headers(),
+    )
+    assert r_send.status_code == 200
+    sd = r_send.get_json()
+    assert sd["outbound_status"]["YOUTUBE"]["status"] == "SENT"
+    assert sd["outbound_status"]["YOUTUBE"]["via"] == "social_stream_ninja"
+    assert captured[-1][1]["value"] == "즉시 전송!"
+
+
+def test_outbound_connect_blocks_cross_pc_agent_hijack(isolated_app, monkeypatch):
+    app, admin_user = isolated_app
+    client = _auth_client(app, admin_user)
+    monkeypatch.setattr(live_commerce_server, "_has_local_gui_display", lambda: False)
+    monkeypatch.setattr(live_commerce_server, "_is_direct_loopback_request", lambda: False)
+
+    # 개발 PC 에이전트(221.149.225.78)가 bridge-sync 중
+    r_sync = client.post(
+        "/api/agent/bridge-sync?agent_bridge=1",
+        json={
+            "local_ip": "172.30.1.22",
+            "pc_ip": "172.30.1.22",
+            "agent_has_display": True,
+            "outbound_channels": {"YOUTUBE": {"platform": "YOUTUBE", "connected": False, "state": "NOT_CONNECTED"}},
+        },
+        headers={"X-Local-Agent-Bridge": "1", "X-Test-Bridge-Sync": "1", "X-Forwarded-For": "221.149.225.78"},
+    )
+    assert r_sync.status_code == 200
+
+    # 다른 PC(211.227.100.205)에서 로그인 창 요청 → 차단되어 다른 PC로 OPEN_LOGIN 안 감!
+    r_conn = client.post(
+        "/api/chat/outbound/connect",
+        json={"platforms": ["YOUTUBE"]},
+        headers={**_csrf_headers(), "X-Forwarded-For": "211.227.100.205"},
+    )
+    assert r_conn.status_code == 200
+    cd = r_conn.get_json()
+    assert cd["status"] == "remote_agent_mismatch"
+    assert cd["same_pc_agent"] is False
+    with live_commerce_server._outbound_relay_lock:
+        assert len(live_commerce_server._outbound_relay_state["pending_commands"]) == 0
+
+
+def test_youtube_oauth_env_fallback(isolated_app, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_OAUTH_CLIENT_ID", "env-cid.apps.googleusercontent.com")
+    monkeypatch.setenv("YOUTUBE_OAUTH_CLIENT_SECRET", "env-secret")
+    cfg = live_commerce_server.youtube_oauth_client.get_public_config()
+    assert cfg["configured"] is True
+    assert cfg["client_id"] == "env-cid.apps.googleusercontent.com"

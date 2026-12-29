@@ -834,16 +834,36 @@
             stEl.classList.remove('is-off', 'is-login', 'is-ready');
             if (isConn) {
                 stEl.classList.add('is-ready');
-                stEl.innerText = ytInfo.via === 'youtube_oauth_api'
-                    ? '✅ YouTube API 연동됨'
-                    : '✅ 이 PC Chrome 연결됨';
+                if (ytInfo.via === 'social_stream_ninja') {
+                    stEl.innerText = '✅ Social Stream Ninja 연동됨 (즉시 전송)';
+                } else if (ytInfo.via === 'youtube_oauth_api') {
+                    stEl.innerText = '✅ YouTube API 연동됨';
+                } else {
+                    stEl.innerText = '✅ 이 PC Chrome 연결됨';
+                }
             } else if (st === 'LOGIN_REQUIRED') {
                 stEl.classList.add('is-login');
-                stEl.innerText = '🟡 로그인 대기 중 (PC Chrome에서 로그인 완료해 주세요)';
+                stEl.innerText = '🟡 로그인 대기 중 (Ninja 설정 또는 로그인 완료해 주세요)';
             } else {
                 stEl.classList.add('is-off');
                 stEl.innerText = '⚪ 미연결 (관리자 채팅이 유튜브에 전송되지 않음)';
             }
+        }
+
+        const pcSub = document.getElementById('ytModalPcLoginSub');
+        if (pcSub) {
+            if (ytInfo.same_pc_agent === false) {
+                pcSub.innerText = '⚠️ 현재 접속하신 PC에는 로컬 에이전트가 없어 다른 PC에 창을 열지 않습니다. 위의 Ninja를 사용해 주세요.';
+            } else {
+                pcSub.innerText = '현재 접속하신 PC에 로컬 에이전트가 실행 중일 때만 로그인 창을 엽니다.';
+            }
+        }
+
+        const ninjaBtn = document.getElementById('btnChatNinjaConfig');
+        if (ninjaBtn) {
+            const ninjaOn = !!(ytInfo.ninja_connected || ytInfo.via === 'social_stream_ninja');
+            ninjaBtn.classList.toggle('is-active', ninjaOn);
+            ninjaBtn.innerText = ninjaOn ? '🥷 Ninja 연결됨' : '🥷 Ninja 설정';
         }
 
         const pendEl = document.getElementById('ytModalPendingCount');
@@ -872,6 +892,94 @@
         ytModalPrevConnected = isConn;
     }
 
+    async function loadNinjaOutboundConfigForModal() {
+        const inp = document.getElementById('ytModalNinjaSessionInput');
+        const chk = document.getElementById('chkYtModalNinjaEnabled');
+        const fb = document.getElementById('ytModalNinjaFeedback');
+        if (fb) fb.style.display = 'none';
+        try {
+            const { ok, data } = await safeFetchJson('/api/chat/outbound/ninja');
+            if (ok && data && data.status === 'ok') {
+                if (inp && !inp.value.trim()) inp.value = data.session_id || '';
+                if (chk) chk.checked = data.session_id ? !!data.enabled : true;
+                if (data.outbound_channels) updateChatOutboundChannelDots(data.outbound_channels);
+            }
+        } catch (e) {}
+    }
+
+    async function saveNinjaOutboundFromModal(sendTest) {
+        const inp = document.getElementById('ytModalNinjaSessionInput');
+        const chk = document.getElementById('chkYtModalNinjaEnabled');
+        const fb = document.getElementById('ytModalNinjaFeedback');
+        const saveBtn = document.getElementById('btnYtModalSaveNinja');
+        const testBtn = document.getElementById('btnYtModalTestNinja');
+        const rawSid = inp ? inp.value.trim() : '';
+        const enabled = sendTest ? true : (chk ? !!chk.checked : true);
+        if (enabled && !rawSid) {
+            if (fb) {
+                fb.style.display = 'block';
+                fb.innerText = '⚠️ Social Stream Ninja 세션 ID 또는 Dock URL을 입력해 주세요.';
+            }
+            if (inp) inp.focus();
+            return;
+        }
+        if (saveBtn) saveBtn.disabled = true;
+        if (testBtn) testBtn.disabled = true;
+        try {
+            const payload = { session_id: rawSid, enabled: enabled };
+            if (sendTest) {
+                payload.test_message = '📢 [테스트] Social Stream Ninja 채팅 연동 확인!';
+                payload.target = 'YOUTUBE';
+            }
+            const { ok, data } = await safeFetchJson('/api/chat/outbound/ninja', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            if (!ok || !data || data.status !== 'ok') {
+                const msg = (data && data.message) || 'Ninja 설정 저장에 실패했습니다.';
+                if (fb) { fb.style.display = 'block'; fb.innerText = '⚠️ ' + msg; }
+                toast(msg);
+                return;
+            }
+            if (inp) inp.value = data.session_id || '';
+            if (chk) chk.checked = !!data.enabled;
+            if (data.outbound_channels) updateChatOutboundChannelDots(data.outbound_channels);
+            if (Array.isArray(data.recent_chats)) {
+                mergeChatsIntoCache(data.recent_chats);
+                renderChatStream(true);
+            }
+            const flushedN = Number(data.flushed || 0);
+            if (sendTest) {
+                if (data.test_ok) {
+                    const msg = '✅ 테스트 메시지를 유튜브로 전송했습니다!' + (flushedN > 0 ? ` (대기 ${flushedN}건 자동 전송)` : '');
+                    if (fb) { fb.style.display = 'block'; fb.innerText = msg; }
+                    toast(msg);
+                } else {
+                    const errMsg = '⚠️ ' + (data.test_detail || '테스트 전송 실패 (확장에서 Remote API Control을 켜 주세요)');
+                    if (fb) { fb.style.display = 'block'; fb.innerText = errMsg; }
+                    toast(errMsg);
+                }
+            } else if (data.connected) {
+                const msg = flushedN > 0
+                    ? `✅ Social Stream Ninja 연동 완료! 대기 채팅 ${flushedN}건을 자동 전송했습니다.`
+                    : '✅ Social Stream Ninja 연동 완료! 이제 관리자 채팅이 바로 전송됩니다.';
+                if (fb) { fb.style.display = 'block'; fb.innerText = msg; }
+                toast(msg);
+                closeYoutubeOutboundConnectModal();
+            } else {
+                if (fb) { fb.style.display = 'block'; fb.innerText = 'Social Stream Ninja 송출이 비활성화되었습니다.'; }
+                toast('Social Stream Ninja 송출이 비활성화되었습니다.');
+            }
+        } catch (err) {
+            if (fb) { fb.style.display = 'block'; fb.innerText = '오류: ' + err.message; }
+            toast('Ninja 연결 오류: ' + err.message);
+        } finally {
+            if (saveBtn) saveBtn.disabled = false;
+            if (testBtn) testBtn.disabled = false;
+        }
+    }
+
     function openYoutubeOutboundConnectModal(reason) {
         const modal = document.getElementById('ytOutboundConnectModal');
         if (!modal) return;
@@ -879,6 +987,7 @@
         ytModalPrevConnected = !!(ytInfo.connected || String(ytInfo.state || '').toUpperCase() === 'READY');
         if (reason === 'LOGIN_REQUIRED') ytModalAwaitingConnect = true;
         syncYoutubeOutboundModalStatusUI();
+        loadNinjaOutboundConfigForModal();
         modal.classList.add('active');
         modal.style.display = 'flex';
         if (ytModalPollTimer) {
@@ -918,7 +1027,13 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ platforms: ['YOUTUBE'] }),
             });
-            if (ok && data.status === 'ok') {
+            if (ok && data.status === 'remote_agent_mismatch') {
+                ytModalAwaitingConnect = false;
+                if (data.outbound_channels) updateChatOutboundChannelDots(data.outbound_channels);
+                toast(data.message || '현재 PC에는 로컬 에이전트가 없어 다른 PC에 창을 열지 않았습니다. 위의 Social Stream Ninja를 사용해 주세요.');
+                const nInp = document.getElementById('ytModalNinjaSessionInput');
+                if (nInp) nInp.focus();
+            } else if (ok && data.status === 'ok') {
                 if (data.outbound_channels) updateChatOutboundChannelDots(data.outbound_channels);
                 toast(data.message || '🖥️ 이 PC Chrome 유튜브 로그인 창을 열었습니다. 로그인 완료 시 대기 채팅이 자동 전송됩니다.');
             } else {
@@ -936,7 +1051,7 @@
         if (btn) btn.disabled = true;
         try {
             const { ok, data } = await safeFetchJson('/api/youtube/oauth/config');
-            if (ok && data && data.status === 'ok' && data.client_id_configured && data.client_secret_configured) {
+            if (ok && data && data.status === 'ok' && data.configured) {
                 ytModalAwaitingConnect = true;
                 if (typeof global.startYouTubeOAuthFlow === 'function') {
                     global.startYouTubeOAuthFlow();
@@ -3102,6 +3217,8 @@
         triggerYoutubeOAuthFromModal,
         retryOutboundChat,
         toggleYtModalSuppressAuto,
+        loadNinjaOutboundConfigForModal,
+        saveNinjaOutboundFromModal,
         onLiveChatRoleChange,
         handleLiveChatInputKey,
         setQuickLiveChat,

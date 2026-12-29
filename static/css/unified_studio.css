@@ -1286,6 +1286,83 @@ body {
 .sns-target-connect-btn:hover {
     background: #fef3c7;
 }
+.sns-target-ninja-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #334155;
+    font-size: 0.69rem;
+    font-weight: 800;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+.sns-target-ninja-btn:hover {
+    background: #eef2ff;
+    border-color: #818cf8;
+    color: #3730a3;
+}
+.sns-target-ninja-btn.is-active {
+    background: #ecfdf5;
+    border-color: #34d399;
+    color: #047857;
+}
+.yt-modal-ninja-card {
+    border: 1.5px solid #4f46e5;
+    background: #eef2ff;
+    border-radius: 12px;
+    padding: 13px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.yt-modal-ninja-title {
+    font-size: 0.9rem;
+    font-weight: 800;
+    color: #312e81;
+}
+.yt-modal-ninja-sub {
+    font-size: 0.75rem;
+    line-height: 1.45;
+    color: #3730a3;
+}
+.yt-modal-ninja-input {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid #a5b4fc;
+    background: #ffffff;
+    font-size: 0.84rem;
+    color: #0f172a;
+    box-sizing: border-box;
+}
+.yt-modal-ninja-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: #312e81;
+    cursor: pointer;
+}
+.yt-modal-ninja-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.yt-modal-ninja-feedback {
+    font-size: 0.78rem;
+    font-weight: 700;
+    padding: 6px 9px;
+    border-radius: 7px;
+    background: #ffffff;
+    border: 1px solid #c7d2fe;
+    color: #1e293b;
+}
 
 /* 채팅 카드 플랫폼별 Outbound 전송 상태 필 */
 .chat-outbound-badges {
