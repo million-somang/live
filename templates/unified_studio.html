@@ -12,7 +12,7 @@
     <link rel="stylesheet" href="/static/css/light_theme.css">
     <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261228d">
     <script src="/static/js/studio_common.js"></script>
-    <script src="/static/js/local_agent_bridge.js?v=20261228d"></script>
+    <script src="/static/js/local_agent_bridge.js?v=20261229c"></script>
 </head>
 <body class="font-regular">
     <div id="unifiedStudioShell" class="unified-studio-shell" data-entry-mode="{{ entry_mode|default('unified') }}">
@@ -1380,7 +1380,7 @@
                                             <a href="https://studio.youtube.com" target="_blank" style="font-size:0.73rem; color:#2563eb; text-decoration:none; font-weight:700;">↗ 유튜브 스튜디오</a>
                                         </div>
                                         <div style="display:flex; gap:6px;">
-                                            <input type="text" class="form-control" id="ytChannelInput" placeholder="예: @채널명 또는 라이브 URL" onkeypress="if(event.key==='Enter') connectYouTubeDirectChat()">
+                                            <input type="text" class="form-control" id="ytChannelInput" placeholder="예: @채널명 또는 라이브 URL" onkeypress="if(event.key==='Enter') connectYouTubeDirectChat()" onchange="saveYouTubeDirectConfig()">
                                             <button type="button" class="btn-action" id="btnYtChatConnect" onclick="connectYouTubeDirectChat()" style="white-space:nowrap;">💬 채팅 연결</button>
                                             <button type="button" class="btn-action btn-danger" id="btnYtChatDisconnect" onclick="disconnectYouTubeDirectChat()" style="display:none; white-space:nowrap;">해제</button>
                                         </div>
@@ -1439,7 +1439,7 @@
                                             <a href="https://livecenter.tiktok.com" target="_blank" style="font-size:0.73rem; color:#0284c7; text-decoration:none; font-weight:700;">↗ 틱톡 라이브 센터</a>
                                         </div>
                                         <div style="display:flex; gap:6px;">
-                                            <input type="text" class="form-control" id="ttChannelInput" placeholder="예: @틱톡아이디" onkeypress="if(event.key==='Enter') connectTikTokDirectChat()">
+                                            <input type="text" class="form-control" id="ttChannelInput" placeholder="예: @틱톡아이디" onkeypress="if(event.key==='Enter') connectTikTokDirectChat()" onchange="saveTikTokDirectConfig()">
                                             <button type="button" class="btn-action" id="btnTtChatConnect" onclick="connectTikTokDirectChat()" style="white-space:nowrap;">💬 채팅 연결</button>
                                             <button type="button" class="btn-action btn-danger" id="btnTtChatDisconnect" onclick="disconnectTikTokDirectChat()" style="display:none; white-space:nowrap;">해제</button>
                                         </div>
@@ -2837,7 +2837,7 @@
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
     <script src="/static/js/unified_studio_broadcast.js?v=20261228b"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261228d"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261229a"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

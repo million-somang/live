@@ -903,15 +903,15 @@ def test_unified_studio_cache_busters_present(isolated_env):
     r_root = admin_client.get("/live-studio")
     assert r_root.status_code == 200
     root_html = r_root.get_data(as_text=True)
-    assert "/static/js/local_agent_bridge.js?v=20261228d" in root_html
-    assert "/static/js/unified_studio_obs.js?v=20261228d" in root_html
+    assert "/static/js/local_agent_bridge.js?v=20261229c" in root_html
+    assert "/static/js/unified_studio_obs.js?v=20261229a" in root_html
     assert re.search(r"/static/js/studio_assist\.js\?v=[0-9a-zA-Z]+", root_html)
     assert "/static/js/unified_studio_broadcast.js?v=20261228b" in root_html
     assert "/static/css/unified_studio.css?v=20261228d" in root_html
 
     r_root_host = admin_client.get("/host")
     assert r_root_host.status_code == 200
-    assert "/static/js/local_agent_bridge.js?v=20261228d" in r_root_host.get_data(as_text=True)
+    assert "/static/js/local_agent_bridge.js?v=20261229c" in r_root_host.get_data(as_text=True)
 
     tenant_user = _create_approved_tenant("guest1", "guest1_owner", isolated_env["tmp_dir"])
     t_client = live_commerce_server.app.test_client()
@@ -919,15 +919,15 @@ def test_unified_studio_cache_busters_present(isolated_env):
     r_tenant = t_client.get("/guest1/obs/live-studio")
     assert r_tenant.status_code == 200
     tenant_html = r_tenant.get_data(as_text=True)
-    assert "/static/js/local_agent_bridge.js?v=20261228d" in tenant_html
-    assert "/static/js/unified_studio_obs.js?v=20261228d" in tenant_html
+    assert "/static/js/local_agent_bridge.js?v=20261229c" in tenant_html
+    assert "/static/js/unified_studio_obs.js?v=20261229a" in tenant_html
     assert re.search(r"/static/js/studio_assist\.js\?v=[0-9a-zA-Z]+", tenant_html)
     assert "/static/js/unified_studio_broadcast.js?v=20261228b" in tenant_html
     assert "/static/css/unified_studio.css?v=20261228d" in tenant_html
 
     r_tenant_host = t_client.get("/guest1/obs/host")
     assert r_tenant_host.status_code == 200
-    assert "/static/js/local_agent_bridge.js?v=20261228d" in r_tenant_host.get_data(as_text=True)
+    assert "/static/js/local_agent_bridge.js?v=20261229c" in r_tenant_host.get_data(as_text=True)
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js runtime required for local_agent_bridge.js VM check")
@@ -1022,7 +1022,7 @@ remoteDisconnected.__ZERO_TRAFFIC_AGENT_BRIDGE__.camSourceServer[1] = 'local';
 remoteDisconnected.__ZERO_TRAFFIC_AGENT_BRIDGE__.camSourceServer[2] = 'cloud';
 assert.equal(
     remoteDisconnected.resolveStudioCameraUrl('/api/camera/latest-frame?cam=1&t=789', 1),
-    'http://127.0.0.1:5000/api/camera/latest-frame?cam=1&t=789&agent_bridge=1'
+    'http://127.0.0.1:5000/api/camera/latest-frame?cam=1&t=789&agent_bridge=1&slot=guest1'
 );
 assert.equal(
     remoteDisconnected.resolveStudioCameraUrl('/api/camera/latest-frame?cam=2&t=789', 2),
@@ -1464,14 +1464,15 @@ sandbox.__ZERO_TRAFFIC_AGENT_BRIDGE__.camSourceServer[1] = 'local';
 fetchCalls.length = 0;
 await sandbox.fetch('/guest1/obs/api/camera/audio/pull?after_seq=5&v=2');
 assert.equal(fetchCalls.length, 1);
-assert.equal(fetchCalls[0].url, 'http://127.0.0.1:5000/api/camera/audio/pull?after_seq=5&v=2&agent_bridge=1&cam_token=tok123');
+assert.equal(fetchCalls[0].url, 'http://127.0.0.1:5000/api/camera/audio/pull?after_seq=5&v=2&agent_bridge=1&cam_token=tok123&slot=guest1');
 assert.equal(fetchCalls[0].init.headers.get('x-local-agent-bridge'), '1');
+assert.equal(fetchCalls[0].init.headers.get('x-broadcast-slot'), 'guest1');
 
 // 3) 테넌트 프리픽스가 붙은 POST /guest1/obs/api/overlay/data -> 클라우드 + 로컬 에이전트 이중 미러링
 fetchCalls.length = 0;
 await sandbox.fetch('/guest1/obs/api/overlay/data', { method: 'POST', body: '{}' });
 const urls = fetchCalls.map(c => c.url);
-assert.ok(urls.includes('http://127.0.0.1:5000/api/overlay/data?agent_bridge=1'), `로컬 에이전트 미러링 누락: ${urls}`);
+assert.ok(urls.includes('http://127.0.0.1:5000/api/overlay/data?agent_bridge=1&slot=guest1'), `로컬 에이전트 미러링 누락: ${urls}`);
 assert.ok(urls.includes('/guest1/obs/api/overlay/data'), `클라우드 전송 누락: ${urls}`);
 
 // 4) 테넌트 프리픽스가 붙은 GET /guest1/obs/api/camera/host-info (상대/절대 URL) -> 클라우드 + 로컬 에이전트 병합 조회
@@ -1479,7 +1480,7 @@ fetchCalls.length = 0;
 await sandbox.fetch('https://live.example.com/guest1/obs/api/camera/host-info');
 const hostInfoUrls = fetchCalls.map(c => c.url);
 assert.ok(hostInfoUrls.includes('/guest1/obs/api/camera/host-info'), `클라우드 host-info 누락: ${hostInfoUrls}`);
-assert.ok(hostInfoUrls.includes('http://127.0.0.1:5000/api/camera/host-info?agent_bridge=1&cam_token=tok123'), `로컬 host-info 누락: ${hostInfoUrls}`);
+assert.ok(hostInfoUrls.includes('http://127.0.0.1:5000/api/camera/host-info?agent_bridge=1&cam_token=tok123&slot=guest1'), `로컬 host-info 누락: ${hostInfoUrls}`);
 
 console.log('BRIDGE_TENANT_STRIP_OK');
 """
@@ -2115,9 +2116,12 @@ function createHarness({ protocol = 'http:', hostname = 'live.example.com', obsB
             return Promise.resolve({ ok: false, status: 503, json: async () => ({}) });
         }
         agentProbeCalls += 1;
-        return new Promise((resolve) => {
-            resolveFetch = () => resolve({ ok: false, status: 503, json: async () => ({}) });
-        });
+        if (agentProbeCalls === 1) {
+            return new Promise((resolve) => {
+                resolveFetch = () => resolve({ ok: false, status: 503, json: async () => ({}) });
+            });
+        }
+        return Promise.resolve({ ok: false, status: 503, json: async () => ({}) });
     });
 
     const p1 = h.sandbox.checkLocalAgentHealthNow();

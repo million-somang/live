@@ -852,7 +852,7 @@
                 applyDualCameraSwitcherUI(data.switcher, data.cameras || null);
                 syncMainMonitorVideoSource(true);
                 syncChannel.postMessage({ type: 'CAMERA_SWITCHER_UPDATE', switcher: data.switcher });
-                if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+                if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
                 toast(targetCam === 1 ? '🎥 [카메라 1]로 송출 화면이 전환되었습니다.' : '🔎 [카메라 2]로 송출 화면이 전환되었습니다.');
             }
         } catch (e) {
@@ -878,7 +878,7 @@
                 applyDualCameraSwitcherUI(data.switcher, data.cameras || null);
                 syncMainMonitorVideoSource();
                 syncChannel.postMessage({ type: 'CAMERA_SWITCHER_UPDATE', switcher: data.switcher });
-                if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+                if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
                 const labels = {
                     single: '단독 화면',
                     pip: '작은창(PIP) 동시 보기',
@@ -1698,6 +1698,7 @@
                     btn.classList.add('active');
                     btn.innerHTML = `<span>📌 ${escapeStudioHtml(num)}번 송출 중</span>`;
                 }
+                if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
             }
         } catch (e) {
             toast('상품 화면 고정 실패: ' + e.message);
@@ -1739,6 +1740,7 @@
                     btn.classList.remove('active');
                     btn.innerHTML = '<span>📌 상품 화면에 고정</span>';
                 }
+                if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
                 if (!isAuto) toast('상품 화면 고정이 해제되었습니다.');
             }
         } catch (e) {}
@@ -1767,7 +1769,7 @@
                         if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
                     } catch (e) {}
                 }
-                if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+                if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
             } else {
                 toast(data.message || '특가 타이머 시작에 실패했습니다.');
             }
@@ -1793,7 +1795,7 @@
                         if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
                     } catch (e) {}
                 }
-                if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+                if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
             } else {
                 toast(data.message || '특가 타이머 종료에 실패했습니다.');
             }
@@ -1834,7 +1836,7 @@
                         if (typeof iframe.contentWindow.fetchOverlayData === 'function') await iframe.contentWindow.fetchOverlayData();
                     } catch (e) {}
                 }
-                if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+                if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
             } else {
                 toast(data.message || '상단 안내 자막 적용에 실패했습니다.');
             }
@@ -2144,7 +2146,52 @@
         });
         updatePinnedVisStatusUI(!!checked);
         await saveWidgetSettings(true);
-        if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+        if (checked) {
+            const sel = document.getElementById('productSelect');
+            let targetNum = sel && sel.value ? String(sel.value).trim() : '';
+            if (!targetNum && Array.isArray(cachedProducts) && cachedProducts.length > 0) {
+                const firstProd = cachedProducts[0];
+                targetNum = String(firstProd.num !== undefined && firstProd.num !== null ? firstProd.num : (firstProd.db_id || '')).trim();
+                if (targetNum && sel) {
+                    sel.value = targetNum;
+                    onProductSelectChange(targetNum, false);
+                }
+            }
+            if (targetNum) {
+                try {
+                    const res = await fetch('/api/overlay/pin-product', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ product_num: targetNum })
+                    });
+                    if (res.ok) {
+                        syncChannel.postMessage({ type: 'PIN_PRODUCT', product_num: targetNum });
+                        const iframe = document.getElementById('overlayIframe');
+                        if (iframe && iframe.contentWindow) {
+                            try {
+                                iframe.contentWindow.postMessage({ type: 'PIN_PRODUCT', product_num: targetNum }, '*');
+                                if (typeof iframe.contentWindow.fetchOverlayData === 'function') {
+                                    await iframe.contentWindow.fetchOverlayData();
+                                }
+                            } catch (err) {}
+                        }
+                        const badge = document.getElementById('pinStatusBadge');
+                        if (badge) {
+                            badge.innerHTML = `🔴 송출 중: ${escapeStudioHtml(targetNum)}번`;
+                            badge.style.color = '#b91c1c';
+                            badge.style.background = '#fef2f2';
+                            badge.style.border = '1px solid #fca5a5';
+                        }
+                        const btn = document.getElementById('btnPinProduct');
+                        if (btn) {
+                            btn.classList.add('active');
+                            btn.innerHTML = `<span>📌 ${escapeStudioHtml(targetNum)}번 송출 중</span>`;
+                        }
+                    }
+                } catch (e) {}
+            }
+        }
+        if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
         if (showNotice) toast(checked ? '👁️ 방송 화면에 상품 카드를 표시합니다.' : '🙈 방송 화면에서 상품 카드를 숨겼습니다.');
     }
 
@@ -2159,7 +2206,7 @@
             if (el) el.checked = !!checked;
         });
         await saveWidgetSettings(true);
-        if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+        if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
     }
 
     function updateTickerStatusBadgeUI(checked) {
@@ -2186,7 +2233,7 @@
         });
         updateTickerStatusBadgeUI(!!checked);
         await saveWidgetSettings(true);
-        if (isYouTubeRtmpActive) captureAndSendCompositeFrame();
+        if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
     }
 
     async function hideTickerBanner() {
@@ -2308,6 +2355,7 @@
                 body: JSON.stringify(settings)
             });
         } catch (e) {}
+        if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
     }
 
     async function loadInitialSettings() {
@@ -3643,9 +3691,16 @@
     let ytUploadingFrame = false;
     let ytLastOverlaySyncTs = 0;
     let ytUploadingOverlay = false;
+    let ytPendingOverlayResync = false;
+    let ytPinnedImgCache = null;
+    let ytPinnedImgSrc = '';
     let ytLoopWorker = null;
     const ytWorkerCbs = new Map();
     let ytWorkerSeq = 0;
+
+    function isAnyDirectRtmpActive() {
+        return Boolean(isYouTubeRtmpActive || isTikTokRtmpActive || isInstagramRtmpActive);
+    }
 
     function ytWorkerSleep(ms) {
         try {
@@ -3734,8 +3789,11 @@
         return lines;
     }
 
-    async function captureAndSendCompositeFrame() {
-        if (ytUploadingFrame) return;
+    async function captureAndSendCompositeFrame(forceOverlayUpload = false) {
+        if (ytUploadingFrame) {
+            if (forceOverlayUpload) ytPendingOverlayResync = true;
+            return;
+        }
         ytUploadingFrame = true;
         try {
             const isVert = currentResW < currentResH;
@@ -3760,7 +3818,7 @@
             const iframeWin = iframeEl ? iframeEl.contentWindow : null;
             let iframeDoc = null;
             try { iframeDoc = iframeEl ? iframeEl.contentDocument : null; } catch (e) {}
-            const ovData = (iframeWin && iframeWin.lastOverlayData) ? iframeWin.lastOverlayData : null;
+            const ovData = (iframeWin && (iframeWin.lastOverlayData || iframeWin.__lastOverlayData)) ? (iframeWin.lastOverlayData || iframeWin.__lastOverlayData) : null;
             const theme = document.getElementById('themeSelect')?.value || 'neon-dark';
             const isWhiteTheme = (theme === 'modern-white');
             const isPinkTheme = (theme === 'vivid-pink');
@@ -3887,8 +3945,9 @@
                 }
             }
 
-            // 상단 자막 배너
-            const showTicker = document.getElementById('toggleTicker')?.checked !== false;
+            // 상단 자막 배너 (토글 ON일 때만 엄격하게 표시)
+            let topUsedY = Math.round((isVert ? 24 : 20) * resScale);
+            const showTicker = Boolean(document.getElementById('toggleTicker')?.checked);
             if (showTicker) {
                 const tScaleRaw = parseInt(document.getElementById('tickerScaleSlider')?.value || '120', 10) || 120;
                 const tScale = Math.max(0.8, Math.min(1.8, tScaleRaw / 100)) * resScale;
@@ -3914,7 +3973,205 @@
                         ctx.fillText(lines[1], tkX + 20, tkY + tkH / 2 + 12 * tScale);
                     }
                     ctx.textBaseline = 'alphabetic';
+                    topUsedY = tkY + tkH + Math.round(12 * resScale);
                 }
+            }
+
+            // 특가 타이머 배너 (토글 ON && 활성 타이머일 때만 표시)
+            const showTimer = Boolean(document.getElementById('toggleTimerShow')?.checked);
+            const timerObj = ovData && ovData.timer;
+            if (showTimer && timerObj && timerObj.active) {
+                const endMs = timerObj.end_time ? new Date(timerObj.end_time).getTime() : NaN;
+                const isExpiredLong = Number.isFinite(endMs) && (Date.now() - endMs) > 10000;
+                if (!isExpiredLong) {
+                    const remainingSec = Number.isFinite(endMs) ? Math.max(0, Math.floor((endMs - Date.now()) / 1000)) : 0;
+                    const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
+                    const ss = String(remainingSec % 60).padStart(2, '0');
+                    const tmLabel = String(timerObj.label || '특가 마감까지').trim();
+                    const tmDigits = `${mm}:${ss}`;
+                    const tmBorder = (remainingSec > 0 && remainingSec <= 60) ? '#fde047' : (remainingSec === 0 ? '#94a3b8' : '#ff4d4f');
+                    const tmBg = (remainingSec > 0 && remainingSec <= 60) ? 'rgba(153, 27, 27, 0.94)' : 'rgba(15, 23, 42, 0.92)';
+                    const tmH = Math.round((isVert ? 52 : 48) * resScale);
+                    const tmPadX = Math.round(22 * resScale);
+                    const tmLabelFont = `800 ${Math.round((isVert ? 19 : 17) * resScale)}px Pretendard, sans-serif`;
+                    const tmDigitFont = `900 ${Math.round((isVert ? 24 : 21) * resScale)}px monospace`;
+                    ctx.save();
+                    ctx.font = tmLabelFont;
+                    const lblW = ctx.measureText(tmLabel).width;
+                    ctx.font = tmDigitFont;
+                    const digW = ctx.measureText(tmDigits).width;
+                    const tmW = Math.min(targetW - Math.round(40 * resScale), Math.round(lblW + digW + tmPadX * 2 + 18 * resScale));
+                    const tmX = Math.round((targetW - tmW) / 2);
+                    const tmY = topUsedY;
+                    fillAndStrokeRoundRect(ctx, tmX, tmY, tmW, tmH, Math.round(tmH / 2), tmBg, tmBorder, Math.max(2, Math.round(2.5 * resScale)));
+                    ctx.textBaseline = 'middle';
+                    ctx.font = tmLabelFont;
+                    ctx.fillStyle = '#f8fafc';
+                    ctx.fillText(tmLabel, tmX + tmPadX, tmY + tmH / 2 + 1);
+                    ctx.font = tmDigitFont;
+                    ctx.fillStyle = (remainingSec > 0 && remainingSec <= 60) ? '#fde047' : '#ff8a80';
+                    ctx.fillText(tmDigits, tmX + tmW - tmPadX - digW, tmY + tmH / 2 + 1);
+                    ctx.restore();
+                    topUsedY = tmY + tmH + Math.round(12 * resScale);
+                }
+            }
+
+            // 고정 상품 카드 (토글 ON일 때만 엄격하게 표시)
+            const showPinned = Boolean(document.getElementById('togglePinnedShow')?.checked);
+            let activePinnedProduct = (ovData && ovData.pinned_product && ovData.pinned_product.name) ? ovData.pinned_product : null;
+            if (!activePinnedProduct && showPinned) {
+                const selVal = document.getElementById('productSelect')?.value || '';
+                if (selVal) {
+                    activePinnedProduct = cachedProducts.find((p) => String(p.num) === String(selVal) || String(p.num || p.db_id) === String(selVal)) || null;
+                }
+            }
+            if (showPinned && activePinnedProduct) {
+                const pPos = document.getElementById('productPosSelect')?.value || 'top-left';
+                const pScaleRaw = parseInt(document.getElementById('productScaleSlider')?.value || '125', 10) || 125;
+                const pScale = Math.max(0.8, Math.min(1.8, pScaleRaw / 100)) * resScale;
+                const opts = Array.isArray(activePinnedProduct.options) ? activePinnedProduct.options : [];
+                const sizeEntries = [];
+                const sizeSeen = new Map();
+                opts.forEach((o) => {
+                    const sz = String(o.size || '').trim();
+                    if (!sz || sz === '-') return;
+                    const stk = Number(o.stock || 0);
+                    sizeSeen.set(sz, (sizeSeen.get(sz) || 0) + stk);
+                });
+                sizeSeen.forEach((stk, sz) => { if (sizeEntries.length < 4) sizeEntries.push({ sz, stk }); });
+
+                const pad = Math.round(14 * pScale);
+                const thumbSize = Math.round(92 * pScale);
+                const cardW = Math.min(targetW - Math.round(36 * resScale), Math.round((isVert ? 330 : 390) * pScale));
+                const cardH = Math.round((sizeEntries.length > 0 ? 168 : 138) * pScale);
+                const marginX = Math.round(20 * resScale);
+                let cardX = marginX;
+                if (pPos.includes('right')) cardX = targetW - cardW - marginX;
+                let cardY = pPos.includes('bottom')
+                    ? (targetH - cardH - Math.round(28 * resScale))
+                    : Math.max(Math.round(24 * resScale), topUsedY);
+                cardX = Math.max(8, Math.min(targetW - cardW - 8, cardX));
+                cardY = Math.max(8, Math.min(targetH - cardH - 8, cardY));
+
+                const cardBg = isWhiteTheme ? 'rgba(255, 255, 255, 0.96)' : 'rgba(15, 23, 42, 0.93)';
+                const cardBorder = isPinkTheme ? 'rgba(236, 72, 153, 0.85)' : (isWhiteTheme ? 'rgba(99, 102, 241, 0.45)' : 'rgba(56, 189, 248, 0.82)');
+                ctx.save();
+                fillAndStrokeRoundRect(ctx, cardX, cardY, cardW, cardH, Math.round(16 * pScale), cardBg, cardBorder, 2);
+
+                // 좌측 상품 썸네일
+                const imgX = cardX + pad;
+                const imgY = cardY + Math.round((cardH - thumbSize) / 2);
+                const imgUrl = String(activePinnedProduct.image_url || '').trim();
+                let drewThumb = false;
+                if (imgUrl) {
+                    if (ytPinnedImgSrc !== imgUrl) {
+                        ytPinnedImgSrc = imgUrl;
+                        ytPinnedImgCache = new Image();
+                        ytPinnedImgCache.crossOrigin = 'anonymous';
+                        ytPinnedImgCache.onload = () => {
+                            if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
+                        };
+                        ytPinnedImgCache.src = imgUrl;
+                    }
+                    if (ytPinnedImgCache && ytPinnedImgCache.complete && ytPinnedImgCache.naturalWidth > 0) {
+                        ctx.save();
+                        drawRoundRectPath(ctx, imgX, imgY, thumbSize, thumbSize, Math.round(10 * pScale));
+                        ctx.clip();
+                        const iw = ytPinnedImgCache.naturalWidth;
+                        const ih = ytPinnedImgCache.naturalHeight;
+                        const isc = Math.max(thumbSize / iw, thumbSize / ih);
+                        const rw = iw * isc;
+                        const rh = ih * isc;
+                        ctx.drawImage(ytPinnedImgCache, imgX + (thumbSize - rw) / 2, imgY + (thumbSize - rh) / 2, rw, rh);
+                        ctx.restore();
+                        drewThumb = true;
+                    }
+                }
+                if (!drewThumb) {
+                    fillAndStrokeRoundRect(ctx, imgX, imgY, thumbSize, thumbSize, Math.round(10 * pScale), isWhiteTheme ? '#f1f5f9' : '#1e293b', 'rgba(148, 163, 184, 0.35)', 1);
+                    ctx.font = `${Math.round(34 * pScale)}px sans-serif`;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('🛍️', imgX + thumbSize / 2, imgY + thumbSize / 2);
+                    ctx.textAlign = 'left';
+                }
+
+                // 우측 정보 영역
+                const tx = imgX + thumbSize + Math.round(12 * pScale);
+                const maxTw = cardX + cardW - pad - tx;
+                const pNum = activePinnedProduct.num || activePinnedProduct.db_id || 1;
+                const pName = `${pNum}번. ${activePinnedProduct.name || ''}`;
+                ctx.textBaseline = 'top';
+                ctx.fillStyle = isWhiteTheme ? '#0f172a' : '#f8fafc';
+                ctx.font = `800 ${Math.round(15 * pScale)}px Pretendard, sans-serif`;
+                const nameLines = wrapCanvasLines(ctx, pName, maxTw, 2);
+                let curY = cardY + pad;
+                nameLines.forEach((ln) => {
+                    ctx.fillText(ln, tx, curY);
+                    curY += Math.round(18 * pScale);
+                });
+
+                const sellPrice = Number(activePinnedProduct.live_price || activePinnedProduct.price || 0);
+                const consPrice = Number(activePinnedProduct.consumer_price || activePinnedProduct.price || 0);
+                curY += Math.round(4 * pScale);
+                if (consPrice > sellPrice && sellPrice > 0) {
+                    const discPct = Math.round(((consPrice - sellPrice) / consPrice) * 100);
+                    ctx.font = `700 ${Math.round(11 * pScale)}px Pretendard, sans-serif`;
+                    const consText = `정가 ${consPrice.toLocaleString()}원`;
+                    ctx.fillStyle = '#94a3b8';
+                    ctx.fillText(consText, tx, curY);
+                    const consW = ctx.measureText(consText).width;
+                    ctx.strokeStyle = '#94a3b8';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(tx, curY + Math.round(6 * pScale));
+                    ctx.lineTo(tx + consW, curY + Math.round(6 * pScale));
+                    ctx.stroke();
+                    const discTxt = `${discPct}% OFF`;
+                    const discX = tx + consW + Math.round(6 * pScale);
+                    const discW = ctx.measureText(discTxt).width + Math.round(10 * pScale);
+                    fillAndStrokeRoundRect(ctx, discX, curY - Math.round(2 * pScale), discW, Math.round(16 * pScale), Math.round(4 * pScale), '#ef4444', null, 0);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillText(discTxt, discX + Math.round(5 * pScale), curY + Math.round(1 * pScale));
+                    curY += Math.round(18 * pScale);
+                }
+
+                ctx.font = `900 ${Math.round(19 * pScale)}px Pretendard, sans-serif`;
+                ctx.fillStyle = isPinkTheme ? '#f472b6' : (isWhiteTheme ? '#dc2626' : '#fde047');
+                ctx.fillText(`${sellPrice.toLocaleString()}원`, tx, curY);
+                curY += Math.round(25 * pScale);
+
+                const totalStock = Number(activePinnedProduct.total_stock || 0);
+                const stockLabel = totalStock === 0 ? '⚠️ 전량 품절' : (totalStock <= 5 ? `🔥 품절임박 (${totalStock}개)` : `잔여 ${totalStock}개`);
+                ctx.font = `800 ${Math.round(11 * pScale)}px Pretendard, sans-serif`;
+                const stW = ctx.measureText(stockLabel).width + Math.round(12 * pScale);
+                const stBg = totalStock <= 5 ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.22)';
+                const stBorder = totalStock <= 5 ? '#ef4444' : '#10b981';
+                const stColor = totalStock <= 5 ? (isWhiteTheme ? '#b91c1c' : '#fca5a5') : (isWhiteTheme ? '#047857' : '#6ee7b7');
+                fillAndStrokeRoundRect(ctx, tx, curY, stW, Math.round(19 * pScale), Math.round(6 * pScale), stBg, stBorder, 1);
+                ctx.fillStyle = stColor;
+                ctx.fillText(stockLabel, tx + Math.round(6 * pScale), curY + Math.round(4 * pScale));
+                curY += Math.round(25 * pScale);
+
+                if (sizeEntries.length > 0) {
+                    let sx = tx;
+                    ctx.font = `700 ${Math.round(10 * pScale)}px Pretendard, sans-serif`;
+                    sizeEntries.forEach(({ sz, stk }) => {
+                        const chipTxt = stk > 0 ? sz : `${sz}(품절)`;
+                        const cw = ctx.measureText(chipTxt).width + Math.round(10 * pScale);
+                        if (sx + cw > cardX + cardW - pad) return;
+                        fillAndStrokeRoundRect(
+                            ctx, sx, curY, cw, Math.round(18 * pScale), Math.round(4 * pScale),
+                            stk > 0 ? (isWhiteTheme ? '#eef2ff' : 'rgba(51, 65, 85, 0.9)') : 'rgba(100, 116, 139, 0.28)',
+                            stk > 0 ? (isWhiteTheme ? '#c7d2fe' : 'rgba(148, 163, 184, 0.45)') : 'rgba(148, 163, 184, 0.25)',
+                            1
+                        );
+                        ctx.fillStyle = stk > 0 ? (isWhiteTheme ? '#3730a3' : '#f1f5f9') : '#94a3b8';
+                        ctx.fillText(chipTxt, sx + Math.round(5 * pScale), curY + Math.round(4 * pScale));
+                        sx += cw + Math.round(4 * pScale);
+                    });
+                }
+                ctx.restore();
             }
 
             // 브랜드 로고
@@ -3990,17 +4247,34 @@
             );
 
             const nowMs = Date.now();
-            if (!ytUploadingOverlay && (nowMs - ytLastOverlaySyncTs >= 700)) {
+            const shouldUploadOverlay = forceOverlayUpload || ytPendingOverlayResync || (nowMs - ytLastOverlaySyncTs >= 700);
+            if (shouldUploadOverlay && !ytUploadingOverlay) {
+                ytPendingOverlayResync = false;
                 ytUploadingOverlay = true;
                 ytLastOverlaySyncTs = nowMs;
                 ytOverlayOnlyCanvas.toBlob((ovBlob) => {
-                    if (!ovBlob) { ytUploadingOverlay = false; return; }
+                    if (!ovBlob) {
+                        ytUploadingOverlay = false;
+                        if (ytPendingOverlayResync) {
+                            ytPendingOverlayResync = false;
+                            setTimeout(() => captureAndSendCompositeFrame(true), 30);
+                        }
+                        return;
+                    }
                     fetch('/api/youtube/rtmp/overlay', {
                         method: 'POST',
                         headers: { 'Content-Type': 'image/png' },
                         body: ovBlob
-                    }).catch(() => {}).finally(() => { ytUploadingOverlay = false; });
+                    }).catch(() => {}).finally(() => {
+                        ytUploadingOverlay = false;
+                        if (ytPendingOverlayResync) {
+                            ytPendingOverlayResync = false;
+                            setTimeout(() => captureAndSendCompositeFrame(true), 30);
+                        }
+                    });
                 }, 'image/png');
+            } else if (shouldUploadOverlay && ytUploadingOverlay) {
+                ytPendingOverlayResync = true;
             }
 
             if (hasLocalBrowserVideo) {
@@ -4016,6 +4290,9 @@
         } catch (e) {
         } finally {
             ytUploadingFrame = false;
+            if (ytPendingOverlayResync && !ytUploadingOverlay) {
+                setTimeout(() => captureAndSendCompositeFrame(true), 30);
+            }
         }
     }
 
@@ -4352,10 +4629,11 @@
             const isTtVerifiedLive = Boolean(ttRtmp.active && ttRtmp.is_verified_live);
             const isIgVerifiedLive = Boolean(igRtmp.active && igRtmp.is_verified_live);
 
+            const wasAnyRtmpActive = Boolean(isYouTubeRtmpActive || isTikTokRtmpActive || isInstagramRtmpActive);
             isYouTubeRtmpActive = !!rtmp.active;
             isTikTokRtmpActive = !!ttRtmp.active;
             isInstagramRtmpActive = !!igRtmp.active;
-            if (anyRtmpActive) runYouTubeCompositeCanvasLoop(false);
+            if (anyRtmpActive) runYouTubeCompositeCanvasLoop(!wasAnyRtmpActive);
 
             const rtmpBadge = document.getElementById('ytRtmpStatusBadge');
             const ttRtmpBadge = document.getElementById('ttRtmpStatusBadge');
@@ -4567,7 +4845,18 @@
             const { ok, data } = await safeFetchJson('/api/simulcast/bridge/start', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ title, enable_yt: enableYt, enable_tt: enableTt, enable_ig: enableIg, width: dim.w, height: dim.h, fps: 30 })
+                body: JSON.stringify({
+                    title,
+                    enable_yt: enableYt,
+                    enable_tt: enableTt,
+                    enable_ig: enableIg,
+                    width: dim.w,
+                    height: dim.h,
+                    fps: 30,
+                    yt_channel_input: document.getElementById('ytChannelInput')?.value.trim() || '',
+                    tt_channel_input: document.getElementById('ttChannelInput')?.value.trim() || '',
+                    ig_channel_input: document.getElementById('igChannelInput')?.value.trim() || ''
+                })
             });
             if (ok && data.status === 'ok') {
                 runYouTubeCompositeCanvasLoop(true);

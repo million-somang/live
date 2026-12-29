@@ -1237,6 +1237,7 @@
         const processedOrderIds = new Set();
         let lastLotteryId = null;
         let lastOverlayData = null;
+        window.lastOverlayData = null;
         let lastOverlayResetSeq = null;
         const overlayWidgetVisibility = {
             show_timer: false,
@@ -1361,6 +1362,7 @@
                 if (!res.ok) return;
                 const data = await res.json();
                 lastOverlayData = data;
+                window.lastOverlayData = data;
 
                 if (data.broadcast_reset_seq !== undefined) {
                     if (lastOverlayResetSeq !== null && data.broadcast_reset_seq !== lastOverlayResetSeq) {
@@ -1800,6 +1802,7 @@
                     if (data.message) {
                         const msgEl = document.getElementById('tickerMessage');
                         if (msgEl) msgEl.innerText = data.message;
+                        updateTopWidgetsLayout();
                     }
                     break;
                 case 'SETTINGS_UPDATE':
@@ -1862,6 +1865,7 @@
                 if (data.message) {
                     const msgEl = document.getElementById('tickerMessage');
                     if (msgEl) msgEl.innerText = data.message;
+                    updateTopWidgetsLayout();
                 }
             } else if (data.type === 'TIMER_CHANGE') {
                 fetchOverlayData();

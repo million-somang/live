@@ -6,6 +6,8 @@
 """
 
 import logging
+import os
+import re
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -16,6 +18,10 @@ import tenant_core
 _logger = logging.getLogger(__name__)
 
 _runtime_lock = threading.RLock()
+
+MAX_CONCURRENT_BROADCAST_SLOTS = int(os.getenv("MAX_CONCURRENT_BROADCAST_SLOTS", "128"))
+_SLOT_IDLE_TTL_SEC = 1800
+_BROADCAST_SLOT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 
 # tenant_slug -> token_epoch (상태 전환 시 +1 하여 기존 cam_token / ov_token / 세션 무효화)
 _tenant_token_epochs: Dict[str, int] = {}
@@ -87,26 +93,101 @@ def _new_remote_bridged_local_host_info() -> Dict[str, Any]:
     }
 
 
+def normalize_broadcast_slot(raw_slot: Optional[str]) -> str:
+    """방송 슬롯 식별자를 안전한 소문자 슬러그로 정규화합니다 (부적합 시 빈 문자열)."""
+    s = str(raw_slot or "").strip().lower()
+    if not s or not _BROADCAST_SLOT_RE.match(s):
+        return ""
+    return s
+
+
 def _runtime_key(tenant_slug: Optional[str]) -> str:
     norm = tenant_core.normalize_tenant_slug(tenant_slug)
-    return norm or "__hq__"
+    return norm or normalize_broadcast_slot(tenant_slug) or "__hq__"
+
+
+def _is_slot_idle(state: Dict[str, Any]) -> bool:
+    services = state.get("services") or {}
+    for svc in services.values():
+        if svc is None:
+            continue
+        if bool(getattr(svc, "active", False)):
+            return False
+    return True
+
+
+def prune_idle_ephemeral_slots(
+    max_slots: Optional[int] = None,
+    idle_sec: float = _SLOT_IDLE_TTL_SEC,
+) -> int:
+    """비활성 임시 방송 슬롯을 정리해 100개+ 동시 방송 환경에서도 메모리 누수를 방지합니다."""
+    now_t = time.time()
+    limit = MAX_CONCURRENT_BROADCAST_SLOTS if max_slots is None else int(max_slots)
+    removed = 0
+    with _runtime_lock:
+        if len(_tenant_runtime_states) <= limit and idle_sec <= 0:
+            return 0
+        candidates = []
+        for k, st in list(_tenant_runtime_states.items()):
+            if k == "__hq__":
+                continue
+            if not _is_slot_idle(st):
+                continue
+            age = now_t - float(st.get("last_access_ts") or 0.0)
+            if age >= float(idle_sec):
+                candidates.append((float(st.get("last_access_ts") or 0.0), k))
+        candidates.sort(key=lambda item: item[0])
+        for _, k in candidates:
+            # 등록된 DB 테넌트는 과다 슬롯 초과 시에도 강제 제거하지 않음
+            try:
+                if database.get_tenant_by_slug(k):
+                    continue
+            except Exception:
+                pass
+            _tenant_runtime_states.pop(k, None)
+            removed += 1
+    return removed
+
+
+def get_active_broadcast_slots_summary() -> Dict[str, Any]:
+    """현재 등록된 방송 슬롯 수와 송출 중인 활성 슬롯 목록 요약을 반환합니다."""
+    with _runtime_lock:
+        total = len(_tenant_runtime_states)
+        active_slots: List[str] = []
+        for k, st in _tenant_runtime_states.items():
+            services = st.get("services") or {}
+            if any(
+                bool(getattr(services.get(name), "active", False))
+                for name in ("youtube_direct_streamer", "tiktok_direct_streamer", "instagram_direct_streamer")
+            ):
+                active_slots.append(k)
+    return {
+        "registered_slots": total,
+        "active_count": len(active_slots),
+        "active_slots": sorted(active_slots)[:50],
+        "max_slots": MAX_CONCURRENT_BROADCAST_SLOTS,
+    }
 
 
 def get_tenant_runtime_state(tenant_slug: Optional[str] = None) -> Dict[str, Any]:
     """테넌트별 격리된 인메모리 런타임 상태(카메라/WebRTC/오버레이/중복캐시/시퀀스/서비스)를 반환합니다."""
     key = _runtime_key(tenant_slug)
+    now_t = time.time()
     with _runtime_lock:
         state = _tenant_runtime_states.get(key)
         if state is None:
+            if len(_tenant_runtime_states) >= MAX_CONCURRENT_BROADCAST_SLOTS:
+                prune_idle_ephemeral_slots(max_slots=MAX_CONCURRENT_BROADCAST_SLOTS)
             state = {
                 "tenant_key": key,
+                "last_access_ts": now_t,
                 "camera_channels": _new_camera_channels(),
                 "camera_switcher_state": _new_camera_switcher_state(),
                 "camera_switcher_loaded": False,
                 "webrtc_sessions": {},
                 "remote_cam_signals": {},
                 "host_preview_frame": {"frame": None, "ts": 0.0},
-                "broadcast_reset_seq": int(time.time()),
+                "broadcast_reset_seq": int(now_t),
                 "pending_orders": [],
                 "recent_chat_fingerprints": {},
                 "recent_outbound_fingerprints": {},
@@ -116,6 +197,8 @@ def get_tenant_runtime_state(tenant_slug: Optional[str] = None) -> Dict[str, Any
                 "services": {},
             }
             _tenant_runtime_states[key] = state
+        else:
+            state["last_access_ts"] = now_t
         return state
 
 

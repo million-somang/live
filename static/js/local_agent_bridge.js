@@ -81,12 +81,43 @@
         }
     }
 
+    function getBroadcastSlotId() {
+        try {
+            const sp = new URLSearchParams(window.location.search || '');
+            const qSlot = String(sp.get('slot') || '').trim().toLowerCase();
+            if (/^[a-z0-9][a-z0-9_-]{0,47}$/.test(qSlot)) return qSlot;
+        } catch (e) {}
+        if (typeof window.__OBS_TENANT_SLUG__ === 'string' && window.__OBS_TENANT_SLUG__.trim()) {
+            const tSlug = window.__OBS_TENANT_SLUG__.trim().toLowerCase();
+            if (/^[a-z0-9][a-z0-9_-]{0,47}$/.test(tSlug)) return tSlug;
+        }
+        const m = String(window.location.pathname || '').match(/^\/([^/]+)\/obs(?:\/|$)/i);
+        if (m && m[1]) {
+            const pSlug = m[1].toLowerCase();
+            if (/^[a-z0-9][a-z0-9_-]{0,47}$/.test(pSlug)) return pSlug;
+        }
+        return '';
+    }
+
+    function applyLocalBridgeHeaders(hdrs) {
+        hdrs.set('X-Local-Agent-Bridge', '1');
+        const slotId = getBroadcastSlotId();
+        if (slotId) hdrs.set('X-Broadcast-Slot', slotId);
+        if (bridgeState.health && bridgeState.health.cam_token) {
+            hdrs.set('X-Cam-Token', bridgeState.health.cam_token);
+        }
+    }
+
     function buildLocalAgentUrl(relPath) {
         const sep = relPath.includes('?') ? '&' : '?';
         const tokParam = (bridgeState.health && bridgeState.health.cam_token && relPath.startsWith('/api/camera/'))
             ? `&cam_token=${encodeURIComponent(bridgeState.health.cam_token)}`
             : '';
-        return `${bridgeState.agentBaseUrl}${relPath}${sep}agent_bridge=1${tokParam}`;
+        const slotId = getBroadcastSlotId();
+        const slotParam = (slotId && !/[?&]slot=/.test(relPath))
+            ? `&slot=${encodeURIComponent(slotId)}`
+            : '';
+        return `${bridgeState.agentBaseUrl}${relPath}${sep}agent_bridge=1${tokParam}${slotParam}`;
     }
 
     // 스튜디오 프리뷰(new Image 및 <img>)가 호출하는 통합 카메라 URL 해석기
@@ -127,6 +158,7 @@
             pathStr.startsWith('/api/youtube/rtmp/') ||
             pathStr.startsWith('/api/tiktok/rtmp/') ||
             pathStr.startsWith('/api/instagram/rtmp/') ||
+            pathStr.startsWith('/api/simulcast/rtmp/') ||
             pathStr.startsWith('/api/youtube/video-diagnostics') ||
             pathStr.startsWith('/api/youtube/audio-diagnostics') ||
             pathStr.startsWith('/api/youtube/audio-gain')
@@ -194,9 +226,12 @@
         }
 
         const localUrl = buildLocalAgentUrl(relPath);
+        const hostHdrs = new Headers();
+        applyLocalBridgeHeaders(hostHdrs);
         const localPromise = nativeFetch(localUrl, {
             method: 'GET',
             mode: 'cors',
+            headers: hostHdrs,
         }).then(r => r.ok ? r.json() : null).catch(() => null);
 
         const [cloudData, localData] = await Promise.all([cloudPromise, localPromise]);
@@ -282,6 +317,198 @@
         });
     }
 
+    function getBridgeCsrfToken(initHeaders) {
+        try {
+            if (initHeaders) {
+                const h = new Headers(initHeaders);
+                const tok = h.get('X-CSRF-Token') || h.get('x-csrf-token');
+                if (tok) return tok.trim();
+            }
+        } catch (e) {}
+        if (window.StudioCommon && typeof window.StudioCommon.getCsrfToken === 'function') {
+            const tok = window.StudioCommon.getCsrfToken();
+            if (tok) return String(tok).trim();
+        }
+        if (typeof window.__CSRF_TOKEN__ === 'string' && window.__CSRF_TOKEN__) {
+            return window.__CSRF_TOKEN__.trim();
+        }
+        const meta = document.querySelector('meta[name="csrf-token"]');
+        if (meta) return String(meta.getAttribute('content') || '').trim();
+        return '';
+    }
+
+    function postCloudChatSync(cloudPath, payload, initHeaders) {
+        const hdrs = { 'Content-Type': 'application/json' };
+        const csrf = getBridgeCsrfToken(initHeaders);
+        if (csrf) hdrs['X-CSRF-Token'] = csrf;
+        const opts = { method: 'POST', headers: hdrs };
+        if (payload !== undefined) opts.body = JSON.stringify(payload);
+        nativeFetch(withObsBase(cloudPath), opts).catch(() => {});
+    }
+
+    function parseJsonBodyObject(init) {
+        if (!init || typeof init.body !== 'string' || !init.body.trim()) return null;
+        try {
+            const obj = JSON.parse(init.body);
+            if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+                return obj;
+            }
+        } catch (e) {}
+        return null;
+    }
+
+    function buildLocalRtmpInit(relPath, init) {
+        const methodUpper = String((init && init.method) || 'GET').toUpperCase();
+        if (methodUpper !== 'POST') return init;
+        const cleanPath = String(relPath || '').split('?')[0];
+        if (!cleanPath.endsWith('/rtmp/start')) return init;
+        const parsedBody = parseJsonBodyObject(init);
+        if (!parsedBody) return init;
+        const nextBody = Object.assign({}, parsedBody, { skip_chat_poller: true });
+        return Object.assign({}, init || {}, { body: JSON.stringify(nextBody) });
+    }
+
+    function triggerCloudChatSyncForLocalRtmp(relPath, init) {
+        const methodUpper = String((init && init.method) || 'GET').toUpperCase();
+        if (methodUpper !== 'POST') return;
+
+        const cleanPath = String(relPath || '').split('?')[0];
+        const initHeaders = init && init.headers;
+        const parsedBody = parseJsonBodyObject(init);
+
+        if (cleanPath === '/api/youtube/rtmp/start') {
+            const ytCh = String((parsedBody && parsedBody.channel_input) || '').trim();
+            if (ytCh) {
+                postCloudChatSync('/api/youtube/config', { channel_input: ytCh }, initHeaders);
+                postCloudChatSync('/api/youtube/chat/connect', { channel_input: ytCh }, initHeaders);
+            }
+        } else if (cleanPath === '/api/tiktok/rtmp/start') {
+            const ttCh = String((parsedBody && parsedBody.channel_input) || '').trim();
+            if (ttCh) {
+                postCloudChatSync('/api/tiktok/chat/connect', { channel_input: ttCh }, initHeaders);
+            }
+        } else if (cleanPath === '/api/instagram/rtmp/start') {
+            const igCh = String((parsedBody && parsedBody.channel_input) || '').trim();
+            if (igCh) {
+                postCloudChatSync('/api/instagram/chat/connect', { channel_input: igCh }, initHeaders);
+            }
+        } else if (cleanPath === '/api/simulcast/rtmp/start') {
+            const ytCh = String((parsedBody && parsedBody.yt_channel_input) || '').trim();
+            const ttCh = String((parsedBody && parsedBody.tt_channel_input) || '').trim();
+            const igCh = String((parsedBody && parsedBody.ig_channel_input) || '').trim();
+            if (ytCh) {
+                postCloudChatSync('/api/youtube/config', { channel_input: ytCh }, initHeaders);
+                postCloudChatSync('/api/youtube/chat/connect', { channel_input: ytCh }, initHeaders);
+            }
+            if (ttCh) {
+                postCloudChatSync('/api/tiktok/chat/connect', { channel_input: ttCh }, initHeaders);
+            }
+            if (igCh) {
+                postCloudChatSync('/api/instagram/chat/connect', { channel_input: igCh }, initHeaders);
+            }
+        } else if (cleanPath === '/api/youtube/rtmp/stop') {
+            postCloudChatSync('/api/youtube/chat/disconnect', {}, initHeaders);
+        } else if (cleanPath === '/api/tiktok/rtmp/stop') {
+            postCloudChatSync('/api/tiktok/chat/disconnect', {}, initHeaders);
+        } else if (cleanPath === '/api/instagram/rtmp/stop') {
+            postCloudChatSync('/api/instagram/chat/disconnect', {}, initHeaders);
+        } else if (cleanPath === '/api/simulcast/rtmp/stop') {
+            postCloudChatSync('/api/youtube/chat/disconnect', {}, initHeaders);
+            postCloudChatSync('/api/tiktok/chat/disconnect', {}, initHeaders);
+            postCloudChatSync('/api/instagram/chat/disconnect', {}, initHeaders);
+        }
+    }
+
+    async function fetchMergedYouTubeStatus(relPath, init) {
+        const cloudPromise = nativeFetch(withObsBase(relPath), init).then(r => r.ok ? r.json() : null).catch(() => null);
+        if (!bridgeState.connected) {
+            const cloudData = await cloudPromise;
+            return new Response(JSON.stringify(cloudData || { status: 'error' }), {
+                status: cloudData ? 200 : 502,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        }
+
+        const localUrl = buildLocalAgentUrl(relPath);
+        const statusHdrs = new Headers();
+        applyLocalBridgeHeaders(statusHdrs);
+        const localPromise = nativeFetch(localUrl, {
+            method: 'GET',
+            mode: 'cors',
+            headers: statusHdrs,
+        }).then(r => r.ok ? r.json() : null).catch(() => null);
+
+        const [cloudData, localData] = await Promise.all([cloudPromise, localPromise]);
+        if (localData && !cloudData) {
+            return new Response(JSON.stringify(localData), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        }
+        if (cloudData && !localData) {
+            return new Response(JSON.stringify(cloudData), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        }
+        if (!localData && !cloudData) {
+            return new Response(JSON.stringify({ status: 'error' }), {
+                status: 502,
+                headers: { 'Content-Type': 'application/json' },
+            });
+        }
+
+        const pickRtmp = (key) => {
+            const l = localData[key];
+            const c = cloudData[key];
+            if ((l && l.active) || !(c && c.active)) return l || c;
+            return c;
+        };
+        const pickChat = (key) => {
+            const c = cloudData[key];
+            const l = localData[key];
+            if ((c && c.active) || !(l && l.active)) return c || l;
+            return l;
+        };
+
+        const mergedRtmp = pickRtmp('rtmp');
+        const mergedTtRtmp = pickRtmp('tiktok_rtmp');
+        const mergedIgRtmp = pickRtmp('instagram_rtmp');
+        const rawMergedChat = pickChat('chat');
+        const mergedChat = rawMergedChat ? Object.assign({}, rawMergedChat) : rawMergedChat;
+        const localVid = (localData.chat && localData.chat.video_id)
+            || (localData.video_diagnostics && localData.video_diagnostics.stage5_youtube_server && localData.video_diagnostics.stage5_youtube_server.video_id)
+            || '';
+        if (mergedChat && !mergedChat.video_id && localVid) {
+            mergedChat.video_id = localVid;
+        }
+
+        const merged = Object.assign({}, cloudData, {
+            rtmp: mergedRtmp,
+            tiktok_rtmp: mergedTtRtmp,
+            instagram_rtmp: mergedIgRtmp,
+            video_diagnostics: localData.video_diagnostics || cloudData.video_diagnostics,
+            audio_diagnostics: localData.audio_diagnostics || cloudData.audio_diagnostics,
+            chat: mergedChat,
+            tiktok_chat: pickChat('tiktok_chat'),
+            instagram_chat: pickChat('instagram_chat'),
+            simulcast_bridge: cloudData.simulcast_bridge || localData.simulcast_bridge,
+            broadcast_reset_seq: (cloudData.broadcast_reset_seq !== undefined) ? cloudData.broadcast_reset_seq : localData.broadcast_reset_seq,
+        });
+        merged.broadcast_active = Boolean(
+            (localData && localData.broadcast_active)
+            || (cloudData && cloudData.broadcast_active)
+            || (merged.rtmp && merged.rtmp.active)
+            || (merged.tiktok_rtmp && merged.tiktok_rtmp.active)
+            || (merged.instagram_rtmp && merged.instagram_rtmp.active)
+        );
+
+        return new Response(JSON.stringify(merged), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+        });
+    }
+
     // 4. window.fetch 인터셉터
     window.fetch = async function (input, init) {
         const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
@@ -294,19 +521,37 @@
                 return fetchMergedCameraHostInfo(relPath, init);
             }
 
+            // (0-b) /api/youtube/status 는 RTMP/진단은 로컬 에이전트 우선, 채팅/브릿지는 클라우드 서버 우선으로 병합
+            if (relPath.startsWith('/api/youtube/status') && String(method).toUpperCase() === 'GET') {
+                return fetchMergedYouTubeStatus(relPath, init);
+            }
+
             // (A) 오디오·FFmpeg RTMP 요청은 로컬 에이전트 연결 시 127.0.0.1:5000으로 직결
+            //     로컬 에이전트가 401/403/404 또는 네트워크 오류를 반환하면 클라우드 서버로 자동 폴백
             if (isLocalAgentExclusivePath(relPath)) {
                 if (bridgeState.connected) {
+                    const effectiveInit = buildLocalRtmpInit(relPath, init);
                     const targetLocalUrl = buildLocalAgentUrl(relPath);
-                    const nextInit = Object.assign({}, init || {});
+                    const nextInit = Object.assign({}, effectiveInit || {});
                     const hdrs = new Headers(nextInit.headers || {});
-                    hdrs.set('X-Local-Agent-Bridge', '1');
-                    if (bridgeState.health && bridgeState.health.cam_token) {
-                        hdrs.set('X-Cam-Token', bridgeState.health.cam_token);
-                    }
+                    applyLocalBridgeHeaders(hdrs);
                     nextInit.headers = hdrs;
                     nextInit.mode = 'cors';
-                    return nativeFetch(targetLocalUrl, nextInit);
+                    try {
+                        const localRes = await nativeFetch(targetLocalUrl, nextInit);
+                        if (localRes && localRes.ok) {
+                            triggerCloudChatSyncForLocalRtmp(relPath, init);
+                            return localRes;
+                        }
+                        if (localRes && (localRes.status === 401 || localRes.status === 403 || localRes.status === 404)) {
+                            const fallbackInput = (typeof input === 'string') ? withObsBase(input) : input;
+                            return nativeFetch(fallbackInput, init);
+                        }
+                        return localRes;
+                    } catch (err) {
+                        const fallbackInput = (typeof input === 'string') ? withObsBase(input) : input;
+                        return nativeFetch(fallbackInput, init);
+                    }
                 }
             }
 
@@ -395,11 +640,36 @@
             bridgeState.cloudBridgeActive = false;
         }
 
-        const candidates = window.location.protocol === 'http:' ? [LOCAL_AGENT_HTTP] : [LOCAL_AGENT_HTTP, LOCAL_AGENT_HTTPS];
+        const baseCandidates = window.location.protocol === 'http:'
+            ? [
+                LOCAL_AGENT_HTTP,
+                'http://127.0.0.1:5150',
+                'http://127.0.0.1:5151',
+                'http://127.0.0.1:5152',
+                'http://127.0.0.1:5153',
+                'http://127.0.0.1:5154',
+            ]
+            : [
+                LOCAL_AGENT_HTTP,
+                'http://127.0.0.1:5150',
+                'http://127.0.0.1:5151',
+                'http://127.0.0.1:5152',
+                'http://127.0.0.1:5153',
+                'http://127.0.0.1:5154',
+                LOCAL_AGENT_HTTPS,
+                'https://127.0.0.1:5543',
+            ];
+        const candidates = [];
+        if (bridgeState.agentBaseUrl && baseCandidates.includes(bridgeState.agentBaseUrl)) {
+            candidates.push(bridgeState.agentBaseUrl);
+        }
+        for (const c of baseCandidates) {
+            if (!candidates.includes(c)) candidates.push(c);
+        }
         for (const base of candidates) {
             try {
                 const ctrl = new AbortController();
-                const timer = setTimeout(() => ctrl.abort(), 1600);
+                const timer = setTimeout(() => ctrl.abort(), 1200);
                 const res = await nativeFetch(`${base}/api/agent/health?agent_bridge=1`, {
                     method: 'GET',
                     mode: 'cors',
@@ -408,7 +678,8 @@
                 clearTimeout(timer);
                 if (res.ok) {
                     const data = await res.json();
-                    if (data && data.status === 'ok') {
+                    const isRealAgent = Boolean(data && (data.service === 'live_bridge_agent' || (data.status === 'ok' && data.local_ip)));
+                    if (isRealAgent) {
                         bridgeState.connected = true;
                         bridgeState.cloudBridgeActive = false;
                         bridgeState.agentBaseUrl = base;

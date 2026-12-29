@@ -176,7 +176,25 @@ def _current_runtime_slug() -> str:
         slug = _current_tenant_slug()
         if slug:
             return slug
+        b_slot = str(getattr(g, "broadcast_slot", "") or "").strip().lower()
+        if b_slot:
+            return b_slot
     return database.get_tenant_slug_context()
+
+
+def _resolve_obs_text_file() -> str:
+    slug = _current_runtime_slug()
+    if not slug:
+        return OBS_TEXT_FILE
+    safe_slug = tenant_runtime.normalize_broadcast_slot(slug)
+    if not safe_slug:
+        return OBS_TEXT_FILE
+    slot_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "slots", safe_slug)
+    try:
+        os.makedirs(slot_dir, exist_ok=True)
+    except OSError:
+        return OBS_TEXT_FILE
+    return os.path.join(slot_dir, "obs_ai_reply.txt")
 
 
 class _TenantScopedProxy:
@@ -683,10 +701,17 @@ def _studio_security_gateway():
                 "/api/youtube/",
                 "/api/tiktok/",
                 "/api/instagram/",
+                "/api/simulcast/",
                 "/api/overlay/",
                 "/api/broadcast/",
             )
         ):
+            raw_slot = request.headers.get("X-Broadcast-Slot") or request.args.get("slot") or ""
+            norm_slot = tenant_runtime.normalize_broadcast_slot(raw_slot)
+            if norm_slot:
+                g.broadcast_slot = norm_slot
+                if getattr(g, "_obs_slug_ctx_tok", None) is None:
+                    g._obs_slug_ctx_tok = database.set_tenant_slug_context(norm_slot)
             return None
 
     # 4. 채팅/쇼핑몰 인입 웹훅 경로 (/chat, /webhook, /api/chat, /api/mall/order-webhook)
@@ -897,7 +922,7 @@ def _add_private_network_cors_headers(response):
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, PATCH, OPTIONS"
     response.headers["Access-Control-Allow-Headers"] = (
         "Content-Type, Authorization, X-CSRF-Token, X-Requested-With, "
-        "X-Local-Agent-Bridge, X-Cam-Token, X-Overlay-Token, If-None-Match"
+        "X-Local-Agent-Bridge, X-Broadcast-Slot, X-Cam-Token, X-Overlay-Token, If-None-Match"
     )
 
     allow_frame = request.path.startswith("/overlay/") or request.path.startswith("/cam")
@@ -2236,9 +2261,10 @@ def calculate_analytics():
 def get_dashboard_context():
     """웹 대시보드에 전달할 기본 컨텍스트"""
     obs_content = ""
-    if os.path.exists(OBS_TEXT_FILE):
+    obs_file = _resolve_obs_text_file()
+    if os.path.exists(obs_file):
         try:
-            with open(OBS_TEXT_FILE, "r", encoding="utf-8") as f:
+            with open(obs_file, "r", encoding="utf-8") as f:
                 obs_content = f.read()
         except Exception:
             pass
@@ -3928,20 +3954,22 @@ def get_custom_live_ticker_message():
         setting_msg = str(saved_settings.get('ticker_message') or '').strip()
         if setting_msg and not _is_chat_polluted_ticker(setting_msg):
             database.set_overlay_state('obs_ticker_custom', setting_msg)
+            obs_file = _resolve_obs_text_file()
             try:
-                with open(OBS_TEXT_FILE, "w", encoding="utf-8") as f:
+                with open(obs_file, "w", encoding="utf-8") as f:
                     f.write(setting_msg)
             except OSError as exc:
-                _logger.warning("Failed to write OBS ticker file %s: %s", OBS_TEXT_FILE, exc)
+                _logger.warning("Failed to write OBS ticker file %s: %s", obs_file, exc)
             return setting_msg
 
     # 만약 기존 obs_ticker_custom이나 OBS_TEXT_FILE이 채팅으로 오염되어 있었다면 기본 안내 문구로 깨끗하게 정화
     database.set_overlay_state('obs_ticker_custom', DEFAULT_LIVE_TICKER_MESSAGE)
+    obs_file = _resolve_obs_text_file()
     try:
-        with open(OBS_TEXT_FILE, "w", encoding="utf-8") as f:
+        with open(obs_file, "w", encoding="utf-8") as f:
             f.write(DEFAULT_LIVE_TICKER_MESSAGE)
     except OSError as exc:
-        _logger.warning("Failed to write default OBS ticker file %s: %s", OBS_TEXT_FILE, exc)
+        _logger.warning("Failed to write default OBS ticker file %s: %s", obs_file, exc)
     return DEFAULT_LIVE_TICKER_MESSAGE
 
 
@@ -3957,11 +3985,12 @@ def set_custom_live_ticker_message(message):
         saved_settings['ticker_message'] = clean_msg
         database.set_overlay_state('overlay_settings', saved_settings)
 
+    obs_file = _resolve_obs_text_file()
     try:
-        with open(OBS_TEXT_FILE, "w", encoding="utf-8") as f:
+        with open(obs_file, "w", encoding="utf-8") as f:
             f.write(clean_msg)
     except OSError as exc:
-        _logger.warning("Failed to write custom OBS ticker file %s: %s", OBS_TEXT_FILE, exc)
+        _logger.warning("Failed to write custom OBS ticker file %s: %s", obs_file, exc)
     return clean_msg
 
 
@@ -4764,11 +4793,12 @@ def api_clear_all():
     with _dedup_lock:
         _recent_chat_fingerprints.clear()
     # OBS 자막도 기본 대기 상태로 초기화
+    obs_file = _resolve_obs_text_file()
     try:
-        with open(OBS_TEXT_FILE, "w", encoding="utf-8") as f:
+        with open(obs_file, "w", encoding="utf-8") as f:
             f.write("대기 중: 주문 또는 질문이 들어오면 AI 안내 자막이 즉시 송출됩니다.")
     except OSError as exc:
-        _logger.warning("Failed to reset OBS text file %s: %s", OBS_TEXT_FILE, exc)
+        _logger.warning("Failed to reset OBS text file %s: %s", obs_file, exc)
     return jsonify({
         "status": "ok",
         "broadcast_reset_seq": _get_broadcast_reset_seq(),
@@ -4890,11 +4920,12 @@ def finalize_and_archive_broadcast_session(title=None, save_empty=True, force_sa
 
     # OBS 자막 텍스트 파일 및 기본 환영 자막 초기화
     welcome_msg = "잠시 후 라이브 커머스 방송이 시작됩니다! 채팅창에 번호와 수량을 입력하여 간편하게 주문해 보세요."
+    obs_file = _resolve_obs_text_file()
     try:
-        with open(OBS_TEXT_FILE, "w", encoding="utf-8") as f:
+        with open(obs_file, "w", encoding="utf-8") as f:
             f.write(welcome_msg)
     except OSError as exc:
-        _logger.warning("Failed to reset welcome OBS text file %s: %s", OBS_TEXT_FILE, exc)
+        _logger.warning("Failed to reset welcome OBS text file %s: %s", obs_file, exc)
 
     sessions = database.get_broadcast_sessions(limit=50)
     try:
@@ -5599,7 +5630,8 @@ def api_agent_health():
     ig_rtmp_active = bool("instagram_direct_streamer" in globals() and instagram_direct_streamer is not None and instagram_direct_streamer.active)
     return jsonify({
         "status": "ok",
-        "agent_version": "2.0.0",
+        "service": "live_bridge_agent",
+        "agent_version": "2.1.0",
         "zero_traffic_mode": True,
         "server_video_traffic_bytes": 0,
         "agent_only_mode": bool(cfg.get("agent_only_mode") or os.getenv("AGENT_ONLY_MODE") == "1"),
@@ -5618,6 +5650,7 @@ def api_agent_health():
             "tiktok": tt_rtmp_active,
             "instagram": ig_rtmp_active,
         },
+        "slots_summary": tenant_runtime.get_active_broadcast_slots_summary(),
         "mall_url": cfg.get("mall_url", ""),
     }), 200
 
@@ -9109,7 +9142,7 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
             return s, ""
         return f"https://www.youtube.com/@{s}/live", ""
 
-    def connect(self, raw_input):
+    def connect(self, raw_input, persist_channel_input=True):
         clean_input = (raw_input or "").strip()
         if "???" in clean_input:
             clean_input = "@더바인-0313"
@@ -9123,16 +9156,20 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
         )
         with self.lock:
             self.video_id = explicit_vid
-        try:
-            database.set_overlay_state("youtube_channel_input", self.channel_input)
-        except Exception:
-            pass
+        if persist_channel_input:
+            try:
+                database.set_overlay_state("youtube_channel_input", self.channel_input)
+            except Exception:
+                pass
 
         self._spawn_worker(self._poll_loop, args=(target_url, explicit_vid, my_gen))
         return {"ok": True, "message": "유튜브 채널 실시간 채팅 연결을 시작했습니다.", "state": self.get_state()}
 
     def disconnect(self):
         self._disconnect_base()
+        with self.lock:
+            self.video_id = ""
+            self._initialized_video_id = ""
         return {"ok": True, "message": "유튜브 채널 채팅 연결이 해제되었습니다.", "state": self.get_state()}
 
     def get_state(self):
@@ -9210,7 +9247,9 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
         try:
             while not self._stop_flag and self.active and self._worker_gen == my_gen:
                 try:
-                    vid = explicit_vid
+                    with self.lock:
+                        known_vid = (self.video_id or "").strip()
+                    vid = explicit_vid or known_vid
                     title = ""
                     initial_viewers = None
                     if not vid:
@@ -9276,6 +9315,8 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
                     )
 
                     m_key = re.search(r'"INNERTUBE_API_KEY":"([^"]+)"', chat_html)
+                    m_ver = re.search(r'"INNERTUBE_CLIENT_VERSION":"([^"]+)"', chat_html)
+                    client_ver = m_ver.group(1) if m_ver else "2.20240726.00.00"
                     # 중요: 유튜브 기본값인 '주요 채팅(Top Chat - 일부 댓글 필터링됨)'이 아닌
                     # 모든 댓글을 100% 수신하는 '실시간 채팅(All Chat / Live Chat)' continuation 토큰을 우선 선택!
                     all_conts = re.findall(r'"continuation":"([^"]+)"', chat_html)
@@ -9319,7 +9360,7 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
                         context_obj = {
                             "client": {
                                 "clientName": "WEB",
-                                "clientVersion": "2.20240726.00.00",
+                                "clientVersion": client_ver,
                                 "hl": "ko",
                                 "gl": "KR"
                             }
@@ -10524,6 +10565,11 @@ class YouTubeDirectStreamer:
             if not main_bytes:
                 main_bytes = sub_bytes or fallback_bytes
 
+            with self.lock:
+                last_comp_ts = float(self.latest_composite_ts or 0.0)
+            if not main_bytes and last_comp is not None and (time.time() - last_comp_ts) <= 2.5:
+                return last_comp
+
             fb_w = int(self.width or 720)
             fb_h = int(self.height or 1280)
 
@@ -11715,10 +11761,14 @@ class YouTubeDirectStreamer:
         별도 스레드에서 미리 720p/1080p 합성 JPEG를 빌드하여 _latest_server_built_frame에 캐싱합니다.
         """
         with _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path):
+            is_root_rt = not _current_runtime_slug()
             while not self._stop_flag and self.active and proc.poll() is None:
                 try:
                     with latest_camera_lock:
-                        cur_cam_seq = latest_camera_seq
+                        if is_root_rt:
+                            cur_cam_seq = latest_camera_seq
+                        else:
+                            cur_cam_seq = int(camera_channels[1].get("seq") or 0) + int(camera_channels[2].get("seq") or 0)
                     with self.lock:
                         cur_ov_ts = self.latest_overlay_ts
                         has_built = (self._latest_server_built_frame is not None)
@@ -11926,9 +11976,19 @@ class YouTubeDirectStreamer:
             self._proc = None
             audio_srv = self._audio_srv_sock
             self._audio_srv_sock = None
+            threads_to_join = [
+                getattr(self, "_feeder_thread", None),
+                getattr(self, "_audio_feeder_thread", None),
+                getattr(self, "_compositor_thread", None),
+            ]
             if user_initiated:
                 self.status_text = "대기 중"
                 self.started_at = None
+                self.last_error = ""
+                self._latest_server_built_frame = None
+                self.latest_composite_frame = None
+                self._last_comp_cam_seq = -1
+                self._last_comp_ov_ts = -1.0
 
         if audio_srv is not None:
             try:
@@ -11947,9 +12007,25 @@ class YouTubeDirectStreamer:
             except Exception:
                 pass
             try:
-                proc.kill()
+                proc.wait(timeout=2.0)
             except Exception:
-                pass
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+
+        cur_th = threading.current_thread()
+        for th in threads_to_join:
+            if th is not None and th is not cur_th and th.is_alive():
+                try:
+                    th.join(timeout=1.2)
+                except Exception:
+                    pass
+
         return {"ok": True, "message": "유튜브 실시간 방송 송출이 중지되었습니다.", "state": self.get_state()}
 
     def set_burnin_timecode(self, enabled: bool):
@@ -14735,6 +14811,7 @@ def api_simulcast_rtmp_start():
 
     started_platforms = []
     errors = []
+    skip_chat_poller = bool(data.get("skip_chat_poller", False))
 
     if yt_key:
         yt_res = youtube_direct_streamer.start(
@@ -14749,7 +14826,7 @@ def api_simulcast_rtmp_start():
         )
         if yt_res.get("ok"):
             started_platforms.append("유튜브(YouTube)")
-            if yt_ch and not youtube_chat_poller.active:
+            if not skip_chat_poller and yt_ch and not youtube_chat_poller.active:
                 youtube_chat_poller.connect(yt_ch)
             _trigger_youtube_background_onair()
         else:
@@ -14768,7 +14845,7 @@ def api_simulcast_rtmp_start():
         )
         if tt_res.get("ok"):
             started_platforms.append("틱톡(TikTok)")
-            if tt_ch and not tiktok_chat_poller.active:
+            if not skip_chat_poller and tt_ch and not tiktok_chat_poller.active:
                 tiktok_chat_poller.connect(tt_ch)
         else:
             errors.append(f"틱톡: {tt_res.get('message')}")
@@ -14786,7 +14863,7 @@ def api_simulcast_rtmp_start():
         )
         if ig_res.get("ok"):
             started_platforms.append("인스타그램(Instagram)")
-            if ig_ch and not instagram_chat_poller.active:
+            if not skip_chat_poller and ig_ch and not instagram_chat_poller.active:
                 instagram_chat_poller.connect(ig_ch)
         else:
             errors.append(f"인스타그램: {ig_res.get('message')}")
@@ -15081,6 +15158,9 @@ class SimulcastAutomationBridge:
 
     def enqueue_platform_cmd(self, platform, action, payload=None, priority=False):
         platform = platform.lower().strip()
+        if action in ("YT_CHECK_AND_GO_LIVE", "CREATE_LIVE", "PREFLIGHT", "IG_WAIT_AND_GO_LIVE"):
+            with self.lock:
+                self._stop_requested = False
         self.ensure_platform_worker(platform, visible_window=True)
         item = {"action": action, "payload": payload or {}}
         with self.lock:
@@ -15831,7 +15911,16 @@ class SimulcastAutomationBridge:
         cfg = self.load_selectors().get("youtube", {})
         home_url = cfg.get("home_url") or "https://studio.youtube.com/"
         try:
-            if "studio.youtube.com" not in (page.url or ""):
+            cur_url = page.url or ""
+            should_goto_home = "studio.youtube.com" not in cur_url
+            if not should_goto_home and "/video/" in cur_url:
+                try:
+                    finished_txt = page.evaluate("() => (document.body && document.body.innerText ? document.body.innerText.slice(0, 1600) : '')") or ""
+                    if ("스트림이 종료됨" in finished_txt) or ("Stream finished" in finished_txt) or ("스트리밍이 종료되었습니다" in finished_txt):
+                        should_goto_home = True
+                except Exception:
+                    pass
+            if should_goto_home:
                 page.goto(home_url, wait_until="domcontentloaded", timeout=20000)
         except Exception:
             pass
@@ -15876,9 +15965,17 @@ class SimulcastAutomationBridge:
                         with youtube_direct_streamer.lock:
                             youtube_direct_streamer._yt_manifest_cache["video_id"] = vid
                     if "youtube_chat_poller" in globals() and youtube_chat_poller is not None:
+                        should_connect_chat = False
                         with youtube_chat_poller.lock:
                             if not youtube_chat_poller.video_id:
                                 youtube_chat_poller.video_id = vid
+                            if not youtube_chat_poller.active:
+                                should_connect_chat = True
+                        if should_connect_chat:
+                            try:
+                                youtube_chat_poller.connect(vid, persist_channel_input=False)
+                            except Exception:
+                                pass
             except Exception:
                 pass
 
@@ -16026,6 +16123,63 @@ class SimulcastAutomationBridge:
                     )
                 with self.lock:
                     self.platforms["tiktok"]["chat_collected_count"] = tiktok_chat_poller.collected_count
+
+            elif platform == "youtube":
+                if "youtube_chat_poller" not in globals() or youtube_chat_poller is None:
+                    return
+                for frame in getattr(page, "frames", []) or []:
+                    f_url = str(getattr(frame, "url", "") or "").lower()
+                    if "live_chat" not in f_url:
+                        continue
+                    try:
+                        dom_data = frame.evaluate("""() => {
+                            const results = [];
+                            const nodes = document.querySelectorAll('yt-live-chat-text-message-renderer');
+                            nodes.forEach((node) => {
+                                const msgId = (node.getAttribute('id') || '').trim();
+                                const authorEl = node.querySelector('#author-name');
+                                const msgEl = node.querySelector('#message');
+                                const author = (authorEl && authorEl.innerText ? authorEl.innerText : '').trim();
+                                const text = (msgEl && msgEl.innerText ? msgEl.innerText : '').trim();
+                                if (author && text && text.length <= 300) {
+                                    results.push({ id: msgId || ('yt_bridge_' + author + '_' + text), author, text });
+                                }
+                            });
+                            return results.slice(-40);
+                        }""")
+                    except Exception:
+                        dom_data = []
+                    for item in (dom_data or []):
+                        msg_id = str(item.get("id") or "").strip()
+                        author = str(item.get("author") or "유튜브시청자").strip()
+                        msg_text = str(item.get("text") or "").strip()
+                        if not msg_text:
+                            continue
+                        with youtube_chat_poller.lock:
+                            if msg_id and msg_id in youtube_chat_poller.seen_ids:
+                                continue
+                            if msg_id:
+                                youtube_chat_poller.seen_ids.append(msg_id)
+                            youtube_chat_poller.collected_count += 1
+                            youtube_chat_poller.last_chat_at = datetime.now().strftime("%H:%M:%S")
+                        try:
+                            process_chat_payload({
+                                "id": msg_id or f"yt_dom_{int(time.time()*1000)}_{author}",
+                                "chatname": author,
+                                "chatmessage": msg_text,
+                                "type": "youtube",
+                                "source": "youtube_studio_dom"
+                            })
+                            platform_tracker.record_user_presence(
+                                platform_raw="YOUTUBE",
+                                user=author,
+                                message=msg_text,
+                                increment_chat=False
+                            )
+                        except Exception:
+                            pass
+                with self.lock:
+                    self.platforms["youtube"]["chat_collected_count"] = youtube_chat_poller.collected_count
         except Exception:
             pass
 
@@ -16556,8 +16710,20 @@ def api_simulcast_bridge_start():
     if err:
         return err
     title, ok_title = studio_common.parse_optional_str(data, "title", default="")
-    if not ok_title:
-        return jsonify({"status": "error", "message": "title 값은 문자열이어야 합니다."}), 400
+    yt_ch_in, ok_ych = studio_common.parse_optional_str(data, "yt_channel_input", default="")
+    tt_ch_in, ok_tch = studio_common.parse_optional_str(data, "tt_channel_input", default="")
+    ig_ch_in, ok_ich = studio_common.parse_optional_str(data, "ig_channel_input", default="")
+    if not (ok_title and ok_ych and ok_tch and ok_ich):
+        return jsonify({"status": "error", "message": "문자열 파라미터 형식이 올바르지 않습니다."}), 400
+    if yt_ch_in:
+        database.set_overlay_state("youtube_channel_input", yt_ch_in)
+        youtube_chat_poller.channel_input = yt_ch_in
+    if tt_ch_in:
+        database.set_overlay_state("tiktok_channel_input", tt_ch_in)
+        tiktok_chat_poller.channel_input = tt_ch_in
+    if ig_ch_in:
+        database.set_overlay_state("instagram_channel_input", ig_ch_in)
+        instagram_chat_poller.channel_input = ig_ch_in
     enable_yt = bool(data.get("enable_yt", True))
     enable_tt = bool(data.get("enable_tt", True))
     enable_ig = bool(data.get("enable_ig", True))
@@ -16952,6 +17118,8 @@ def _trigger_youtube_background_onair():
     """유튜브 스튜디오를 수동으로 열지 않아도 백그라운드 워커가 제어실에 접속해 자동 온에어를 시도합니다."""
     try:
         if "simulcast_automation_bridge" in globals() and simulcast_automation_bridge is not None:
+            with simulcast_automation_bridge.lock:
+                simulcast_automation_bridge._stop_requested = False
             simulcast_automation_bridge.ensure_platform_worker("youtube", headless=True)
             simulcast_automation_bridge.enqueue_platform_cmd("youtube", "YT_CHECK_AND_GO_LIVE", {"timeout": 45.0})
     except Exception as e:
@@ -16991,11 +17159,12 @@ def api_youtube_rtmp_start():
         keyframe_interval_sec=keyframe_interval_sec
     )
     # 채널 URL이 입력되어 있고 아직 채팅 연결 전이라면 자동으로 채팅 수집도 함께 시작
+    skip_chat_poller = bool(data.get("skip_chat_poller", False))
     if res.get("ok"):
         _trigger_youtube_background_onair()
         if is_any_platform_verified_live():
             mark_live_broadcast_started(title=title or None)
-        if ch_input and not youtube_chat_poller.active:
+        if not skip_chat_poller and ch_input and not youtube_chat_poller.active:
             youtube_chat_poller.connect(ch_input)
 
     code = 200 if res.get("ok") else 400
@@ -18885,20 +19054,78 @@ class TenantGatewayMiddleware:
 app.wsgi_app = TenantGatewayMiddleware(app.wsgi_app)
 
 
+def is_live_bridge_agent_running(port: int, timeout: float = 0.8) -> bool:
+    """해당 로컬 포트에 실제 Live Bridge 에이전트가 실행 중인지 신원(/api/agent/health)을 검증합니다."""
+    import urllib.request
+    try:
+        url = f"http://127.0.0.1:{int(port)}/api/agent/health?agent_bridge=1"
+        req = urllib.request.Request(url, headers={"X-Local-Agent-Bridge": "1"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8", errors="ignore") or "{}")
+            if not isinstance(data, dict):
+                return False
+            return bool(
+                data.get("service") == "live_bridge_agent"
+                or (data.get("status") == "ok" and "local_ip" in data)
+            )
+    except Exception:
+        return False
+
+
+def _is_local_port_open(port: int, timeout: float = 0.35) -> bool:
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s_chk:
+        s_chk.settimeout(timeout)
+        return s_chk.connect_ex(("127.0.0.1", int(port))) == 0
+
+
+def resolve_available_server_ports(
+    preferred_http: int = 5000,
+    preferred_https: int = 5443,
+    fallback_http_range=range(5150, 5170),
+    fallback_https_base: int = 5543,
+):
+    """
+    기본 포트가 비어 있으면 그대로 반환하고, 이미 실제 Live Bridge 에이전트가 기동 중이면 already_running=True 반환.
+    다른 애플리케이션이 기본 포트를 점유 중이면 예비 전용 포트(5150~5169, HTTPS 5543~5562)로 자동 회피합니다.
+    """
+    if not _is_local_port_open(preferred_http):
+        return int(preferred_http), int(preferred_https), False
+    if is_live_bridge_agent_running(preferred_http):
+        return int(preferred_http), int(preferred_https), True
+
+    for offset, cand_http in enumerate(fallback_http_range):
+        cand_https = int(fallback_https_base) + offset
+        if _is_local_port_open(cand_http):
+            if is_live_bridge_agent_running(cand_http):
+                return int(cand_http), int(cand_https), True
+            continue
+        if _is_local_port_open(cand_https):
+            continue
+        return int(cand_http), int(cand_https), False
+
+    return int(preferred_http), int(preferred_https), False
+
+
 if __name__ == '__main__':
     port = int(os.getenv("SERVER_PORT", 5000))
     https_port = int(os.getenv("HTTPS_PORT", 5443))
     host = os.getenv("SERVER_HOST", "0.0.0.0")
 
-    # 이미 기존 서버 프로세스가 메인 포트(5000)를 점유 중인 경우 백그라운드 채팅 폴러가 중복 기동되어
-    # 동일 채팅을 여러 프로세스가 중복 수집·DB 저장하는 현상을 원천 방지합니다.
+    # 이미 기존 서버 프로세스가 진짜 Live Bridge 에이전트로 실행 중인 경우만 중복 기동을 차단하고,
+    # 다른 앱이 포트(예: 5000)를 점유 중인 경우에는 예비 전용 포트(5150+)로 자동 회피 기동합니다.
     if os.environ.get("WERKZEUG_RUN_MAIN") != "true":
-        import socket
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s_port_chk:
-            _s_port_chk.settimeout(0.4)
-            if _s_port_chk.connect_ex(("127.0.0.1", port)) == 0:
-                print(f"⚠️ [중복 실행 차단] 이미 포트 {port}에서 라이브 커머스 서버가 실행 중입니다. 중복 채팅 수집 방지를 위해 추가 프로세스를 종료합니다.", flush=True)
-                sys.exit(0)
+        orig_port, orig_https = port, https_port
+        port, https_port, already_running = resolve_available_server_ports(port, https_port)
+        if already_running:
+            print(f"⚠️ [중복 실행 차단] 이미 포트 {port}에서 Live Bridge 에이전트가 실행 중입니다. 중복 채팅 수집 방지를 위해 추가 프로세스를 종료합니다.", flush=True)
+            sys.exit(0)
+        if port != orig_port:
+            print(f"🔀 [포트 충돌 자동 회피] 기본 포트 {orig_port}가 다른 프로그램에 의해 사용 중입니다. 전용 예비 포트 {port} (HTTPS {https_port})로 기동합니다.", flush=True)
+        os.environ["SERVER_PORT"] = str(port)
+        os.environ["HTTPS_PORT"] = str(https_port)
 
     init_excel()
 
