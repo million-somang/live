@@ -1036,6 +1036,7 @@
         }
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
+    <script src="/static/js/prism_white_balance.js?v=1"></script>
 </head>
 <body>
     <div id="mobileHostShell">
@@ -1063,6 +1064,7 @@
                     <a href="{{ obs_base_url or '/portal' }}" target="_blank" rel="noopener noreferrer" id="btnMobileHostPortalLink" class="mh-cam-pill" data-no-panel-toggle="true" aria-label="포털 메인 새 탭에서 열기" style="text-decoration:none;">🏠 포털</a>
                     <button type="button" id="btnMobileHostMicToggle" class="mh-cam-pill" aria-label="🎤 마이크 켜기/끄기" title="🎤 마이크 켜기/끄기" aria-pressed="true">🎤 마이크 켜기/끄기</button>
                     <button type="button" id="btnMobileHostCamFlip" class="mh-cam-pill">🔄 전환</button>
+                    <button type="button" id="btnMobileHostWbToggle" class="mh-cam-pill" data-no-panel-toggle="true" aria-pressed="true" title="프리즘 자동 화이트 보정 켜기/끄기">✨ 화사 ON</button>
                     <button type="button" id="btnMobileHostCamToggle" class="mh-cam-pill">📷 카메라 켜기</button>
                 </div>
                 <div id="mobileHostCamHint" role="status" aria-live="polite">
@@ -2432,6 +2434,10 @@
             } else {
                 ctx.drawImage(camVideoEl, sx, sy, sw, sh, 0, 0, cw, ch);
             }
+            if (hostColorProcessor) {
+                hostColorProcessor.applyToCanvas(ctx, cw, ch, camVideoEl);
+                hostColorProcessor.applyPreviewFilter(camVideoEl);
+            }
 
             cameraUploadInFlight = true;
             captureCanvasEl.toBlob(async (blob) => {
@@ -3556,6 +3562,10 @@
         function cleanupAllResources() {
             if (isPageUnloading) return;
             isPageUnloading = true;
+            if (hostColorSync) {
+                try { hostColorSync.stop(); } catch (e) {}
+                hostColorSync = null;
+            }
             if (window.MobileScreenWakeLock) {
                 window.MobileScreenWakeLock.disable();
             }
@@ -3583,6 +3593,58 @@
 
         window.addEventListener('pagehide', cleanupAllResources);
         window.addEventListener('beforeunload', cleanupAllResources);
+
+        // 프리즘 스타일 실시간 자동 화이트 보정 (기본 ON: bright)
+        const btnMobileHostWbEl = document.getElementById('btnMobileHostWbToggle');
+        const hostColorProcessor = (window.PrismWhiteBalance && typeof window.PrismWhiteBalance.createProcessor === 'function')
+            ? window.PrismWhiteBalance.createProcessor({ initialProfile: window.PrismWhiteBalance.DEFAULT_PROFILE })
+            : null;
+        let hostColorSync = null;
+
+        function updateMobileHostWbButtonUI() {
+            if (!btnMobileHostWbEl || !hostColorProcessor) return;
+            const prof = hostColorProcessor.getProfile();
+            const isOn = hostColorProcessor.isActive();
+            const shortMap = { natural: '자연', bright: '화사', vivid: '강함', off: '끔' };
+            btnMobileHostWbEl.textContent = isOn ? `✨ ${shortMap[prof.preset] || '화사'} ON` : '✨ 보정 끔';
+            btnMobileHostWbEl.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+            btnMobileHostWbEl.classList.toggle('active', isOn);
+            hostColorProcessor.applyPreviewFilter(camVideoEl);
+        }
+
+        if (btnMobileHostWbEl && hostColorProcessor) {
+            btnMobileHostWbEl.addEventListener('click', async () => {
+                const cur = hostColorProcessor.getProfile();
+                const nextEnabled = !hostColorProcessor.isActive();
+                const nextPreset = nextEnabled ? (cur.preset === 'off' ? 'bright' : cur.preset) : cur.preset;
+                hostColorProcessor.setProfile({ enabled: nextEnabled, preset: nextPreset, auto_wb: true });
+                updateMobileHostWbButtonUI();
+                try {
+                    const hdrs = { 'Content-Type': 'application/json' };
+                    const tok = getCameraCsrfToken();
+                    if (tok) hdrs['X-CSRF-Token'] = tok;
+                    await fetch(obsUrl('/api/camera/color-profile'), {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: hdrs,
+                        body: JSON.stringify({ enabled: nextEnabled, preset: nextPreset, auto_wb: true }),
+                    });
+                } catch (e) {}
+            });
+            updateMobileHostWbButtonUI();
+            if (window.PrismWhiteBalance && typeof window.PrismWhiteBalance.createRemoteProfileSync === 'function') {
+                hostColorSync = window.PrismWhiteBalance.createRemoteProfileSync({
+                    url: obsUrl('/api/camera/color-profile'),
+                    intervalMs: 2500,
+                    initialProfile: hostColorProcessor.getProfile(),
+                    onProfile: (nextProf) => {
+                        hostColorProcessor.setProfile(nextProf);
+                        updateMobileHostWbButtonUI();
+                    },
+                });
+                hostColorSync.start();
+            }
+        }
 
         // 초기 구동
         if (window.MobileScreenWakeLock) {

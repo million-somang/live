@@ -288,6 +288,7 @@
         }
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
+    <script src="/static/js/prism_white_balance.js?v=1"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
 </head>
 <body>
@@ -346,6 +347,11 @@
         <!-- 마이크 음성 송출 ON / OFF -->
         <button type="button" class="btn-ctrl" id="btnMicToggle" onclick="toggleMicMute()" style="border-color: rgba(56, 189, 248, 0.6); background: rgba(14, 165, 233, 0.25);">
             🎤 <span id="micStatusText">마이크 ON</span>
+        </button>
+
+        <!-- 프리즘 자동 화이트 보정 ON / OFF -->
+        <button type="button" class="btn-ctrl" id="btnMobileCamWbToggle" onclick="toggleMobileCamWb()" style="border-color: rgba(167, 139, 250, 0.65); background: rgba(99, 102, 241, 0.28);">
+            ✨ <span id="mobileCamWbText">화사 ON</span>
         </button>
 
         <!-- 송출 시작 / 일시정지 -->
@@ -1802,6 +1808,10 @@
                     } else {
                         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
                     }
+                    if (camColorProcessor) {
+                        camColorProcessor.applyToCanvas(ctx, canvas.width, canvas.height, video);
+                        camColorProcessor.applyPreviewFilter(video);
+                    }
 
                     if (typeof canvas.toBlob === 'function') {
                         canvas.toBlob((blob) => {
@@ -1838,6 +1848,49 @@
                 }
             }, { passive: true });
         });
+        // 프리즘 스타일 실시간 자동 화이트 보정
+        const camColorProcessor = (window.PrismWhiteBalance && typeof window.PrismWhiteBalance.createProcessor === 'function')
+            ? window.PrismWhiteBalance.createProcessor({ initialProfile: window.PrismWhiteBalance.DEFAULT_PROFILE })
+            : null;
+        let camColorSync = null;
+
+        function updateMobileCamWbUI() {
+            if (!camColorProcessor) return;
+            const prof = camColorProcessor.getProfile();
+            const isOn = camColorProcessor.isActive();
+            const btn = document.getElementById('btnMobileCamWbToggle');
+            const txt = document.getElementById('mobileCamWbText');
+            const shortMap = { natural: '자연', bright: '화사', vivid: '강함', off: '끔' };
+            if (txt) txt.innerText = isOn ? `${shortMap[prof.preset] || '화사'} ON` : '보정 끔';
+            if (btn) {
+                btn.style.borderColor = isOn ? 'rgba(167, 139, 250, 0.7)' : 'rgba(255, 255, 255, 0.25)';
+                btn.style.background = isOn ? 'rgba(99, 102, 241, 0.30)' : 'rgba(15, 23, 42, 0.55)';
+            }
+            camColorProcessor.applyPreviewFilter(video);
+        }
+
+        function toggleMobileCamWb() {
+            if (!camColorProcessor) return;
+            const cur = camColorProcessor.getProfile();
+            const nextOn = !camColorProcessor.isActive();
+            camColorProcessor.setProfile({ enabled: nextOn, preset: nextOn && cur.preset === 'off' ? 'bright' : cur.preset, auto_wb: true });
+            updateMobileCamWbUI();
+        }
+        updateMobileCamWbUI();
+        if (camColorProcessor && window.PrismWhiteBalance && typeof window.PrismWhiteBalance.createRemoteProfileSync === 'function') {
+            const tokQ = CAM_TOKEN ? `?cam_token=${encodeURIComponent(CAM_TOKEN)}` : '';
+            camColorSync = window.PrismWhiteBalance.createRemoteProfileSync({
+                url: `/api/camera/color-profile${tokQ}`,
+                intervalMs: 2500,
+                initialProfile: camColorProcessor.getProfile(),
+                onProfile: (nextProf) => {
+                    camColorProcessor.setProfile(nextProf);
+                    updateMobileCamWbUI();
+                },
+            });
+            camColorSync.start();
+        }
+
         requestWakeLock();
     </script>
 </body>

@@ -12,7 +12,8 @@
     <link rel="stylesheet" href="/static/css/light_theme.css">
     <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261228d">
     <script src="/static/js/studio_common.js"></script>
-    <script src="/static/js/local_agent_bridge.js?v=20261229e"></script>
+    <script src="/static/js/local_agent_bridge.js?v=20261229f"></script>
+    <script src="/static/js/prism_white_balance.js?v=1"></script>
 </head>
 <body class="font-regular">
     <div id="unifiedStudioShell" class="unified-studio-shell" data-entry-mode="{{ entry_mode|default('unified') }}">
@@ -1281,6 +1282,27 @@
                                             <option value="160">160 kbps · 48 kHz (고음질)</option>
                                             <option value="192">192 kbps · 48 kHz (최고음질)</option>
                                         </select>
+                                    </div>
+                                </div>
+
+                                <!-- 프리즘 스타일 실시간 자동 화이트 보정 카드 (#prismWhiteBalanceCard) -->
+                                <div id="prismWhiteBalanceCard" class="control-card" style="border-color:#c7d2fe;">
+                                    <div class="card-header">
+                                        <span class="card-title">✨ 프리즘 자동 화이트 보정 (조명·화사함)</span>
+                                        <span id="wbSyncStatusText" style="font-size:0.68rem; color:#4f46e5; font-weight:800;">실시간 동기화</span>
+                                    </div>
+                                    <div style="display:flex; align-items:center; justify-content:space-between; font-size:0.73rem; font-weight:700; color:#334155;">
+                                        <span>자동 화이트밸런스 + 맑은 화사함</span>
+                                        <label class="switch" style="margin:0;">
+                                            <input type="checkbox" role="switch" aria-label="프리즘 자동 화이트 보정" id="wbEnabledToggle" checked onchange="toggleCameraColorEnabled(this.checked)">
+                                            <span class="slider"></span>
+                                        </label>
+                                    </div>
+                                    <div class="voice-preset-grid" role="group" aria-label="화이트 보정 강도 프리셋">
+                                        <button type="button" class="voice-preset-btn" data-wb-preset="natural" onclick="selectCameraColorPreset('natural')">🌿 자연스럽게</button>
+                                        <button type="button" class="voice-preset-btn is-active" data-wb-preset="bright" onclick="selectCameraColorPreset('bright')">✨ 화사하게</button>
+                                        <button type="button" class="voice-preset-btn" data-wb-preset="vivid" onclick="selectCameraColorPreset('vivid')">💎 강하게</button>
+                                        <button type="button" class="voice-preset-btn" data-wb-preset="off" onclick="selectCameraColorPreset('off')">원본(끔)</button>
                                     </div>
                                 </div>
 
@@ -2870,7 +2892,7 @@
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
     <script src="/static/js/unified_studio_broadcast.js?v=20261229f"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261229e"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261229f"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

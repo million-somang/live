@@ -756,8 +756,11 @@ def _studio_security_gateway():
         or path.startswith("/remote-cam/")
         or path.startswith("/api/remote-cam/")
     ):
-        # renew-url 및 switcher POST는 스튜디오 운영자 전용
-        if path == "/api/camera/renew-url" or (path == "/api/camera/switcher" and request.method == "POST"):
+        # renew-url, switcher POST, color-profile POST는 스튜디오 운영자 전용
+        if (
+            path == "/api/camera/renew-url"
+            or (path in ("/api/camera/switcher", "/api/camera/color-profile") and request.method == "POST")
+        ):
             pass  # 아래 스튜디오 인증으로 진행
         else:
             explicit_cam_tok = (request.args.get("cam_token") or request.headers.get("X-Cam-Token") or "").strip()
@@ -790,7 +793,7 @@ def _studio_security_gateway():
             return Response("🔒 무선 카메라 보안 토큰(cam_token)이 없거나 만료되었습니다. OBS 스튜디오에서 QR 코드를 다시 스캔해 주세요.", status=403, mimetype="text/plain; charset=utf-8")
 
     # 6-0. 모바일 원격 보이스 프로파일 조회(GET)는 유효한 cam_token으로도 허용 (POST 변경은 반드시 스튜디오 세션+CSRF 필수)
-    if path == "/api/audio/voice-profile" and request.method == "GET":
+    if path in ("/api/audio/voice-profile", "/api/camera/color-profile") and request.method == "GET":
         explicit_cam_tok = (request.args.get("cam_token") or request.headers.get("X-Cam-Token") or "").strip()
         if explicit_cam_tok and _has_valid_cam_access():
             return None
@@ -10200,6 +10203,83 @@ def save_mobile_voice_profile(updates):
     return norm
 
 
+# ==========================================
+# ✨ 프리즘(PRISM) 스타일 실시간 자동 화이트 보정 프로파일
+# ==========================================
+CAMERA_COLOR_PRESET_META = {
+    "natural": {
+        "id": "natural",
+        "label": "🌿 자연스럽게",
+        "desc": "약한 실내 조명 색감 중화 + 은은한 톤업",
+    },
+    "bright": {
+        "id": "bright",
+        "label": "✨ 화사하게",
+        "desc": "프리즘 기본 스타일 · 실내 조명 중화 + 맑은 화사함 (기본값)",
+    },
+    "vivid": {
+        "id": "vivid",
+        "label": "💎 강하게",
+        "desc": "어둡거나 누런 조명 환경용 강한 화이트 보정 + 화사함",
+    },
+    "off": {
+        "id": "off",
+        "label": "원본(끔)",
+        "desc": "보정 미적용 (카메라 원본 색감)",
+    },
+}
+
+DEFAULT_CAMERA_COLOR_PROFILE = {
+    "enabled": True,
+    "preset": "bright",
+    "auto_wb": True,
+    "rev": 1,
+}
+
+
+def _normalize_camera_color_profile(raw):
+    src = raw if isinstance(raw, dict) else {}
+    preset = str(src.get("preset", DEFAULT_CAMERA_COLOR_PROFILE["preset"]) or "bright").strip().lower()
+    if preset not in CAMERA_COLOR_PRESET_META:
+        preset = DEFAULT_CAMERA_COLOR_PROFILE["preset"]
+    enabled = bool(src.get("enabled", preset != "off"))
+    if preset == "off":
+        enabled = False
+    auto_wb = bool(src.get("auto_wb", True))
+    try:
+        rev = max(1, int(src.get("rev", 1) or 1))
+    except Exception:
+        rev = 1
+    return {
+        "enabled": enabled,
+        "preset": preset,
+        "auto_wb": auto_wb,
+        "rev": rev,
+    }
+
+
+def get_camera_color_profile():
+    saved = database.get_overlay_state("camera_color_profile_json", None)
+    return _normalize_camera_color_profile(saved)
+
+
+def save_camera_color_profile(updates):
+    cur = get_camera_color_profile()
+    merged = dict(cur)
+    if isinstance(updates, dict):
+        for k in ("enabled", "preset", "auto_wb"):
+            if k in updates:
+                merged[k] = updates[k]
+        if "preset" in updates and str(updates.get("preset") or "").strip().lower() == "off":
+            merged["enabled"] = False
+        elif "preset" in updates and "enabled" not in updates:
+            merged["enabled"] = True
+    norm = _normalize_camera_color_profile(merged)
+    norm["rev"] = int(cur.get("rev", 1)) + 1
+    database.set_overlay_state("camera_color_profile_json", norm)
+    return norm
+
+
 def _build_ffmpeg_audio_filter(profile=None):
     p = _normalize_mobile_voice_profile(profile or DEFAULT_MOBILE_VOICE_PROFILE)
     if p["bypass"] or p["preset"] == "raw":
@@ -17724,6 +17804,29 @@ def api_audio_voice_profile():
         "status": "ok",
         "profile": saved,
         "presets": VOICE_PRESET_META,
+    }), 200
+
+
+@app.route('/api/camera/color-profile', methods=['GET', 'POST'])
+def api_camera_color_profile():
+    """프리즘 스타일 실시간 자동 화이트 보정 프로파일 조회(GET: 세션 또는 cam_token) 및 변경(POST: 스튜디오 세션+CSRF)"""
+    if request.method == 'GET':
+        return jsonify({
+            "status": "ok",
+            "profile": get_camera_color_profile(),
+            "presets": CAMERA_COLOR_PRESET_META,
+        }), 200
+
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    if "preset" in data and str(data.get("preset") or "").strip().lower() not in CAMERA_COLOR_PRESET_META:
+        return jsonify({"status": "error", "message": "지원하지 않는 화이트 보정 프리셋입니다."}), 400
+    saved = save_camera_color_profile(data)
+    return jsonify({
+        "status": "ok",
+        "profile": saved,
+        "presets": CAMERA_COLOR_PRESET_META,
     }), 200
 
 

@@ -3939,6 +3939,16 @@
                 }
                 if (mainSrc) mainCtx.drawImage(mainSrc, 0, 0, targetW, targetH);
                 mainCtx.restore();
+                // 이중 보정 방지: PC 웹캠 소스일 때만 스튜디오에서 직접 프리즘 화이트 보정 적용
+                const isPcWebcamSource = Boolean(webcamStream && webcamStream.active && mainSrc === videoEl);
+                if (studioColorProcessor) {
+                    if (isPcWebcamSource) {
+                        studioColorProcessor.applyToCanvas(mainCtx, targetW, targetH, videoEl);
+                        studioColorProcessor.applyPreviewFilter(videoEl);
+                    } else if (videoEl && videoEl.style && videoEl.style.filter) {
+                        videoEl.style.filter = '';
+                    }
+                }
                 if (layoutMode === 'pip' && subSrc) {
                     const pipW = Math.floor(targetW * 0.30);
                     const pipH = Math.floor(targetH * 0.30);
@@ -6661,6 +6671,80 @@
     global.disconnectYouTubeOAuth = disconnectYouTubeOAuth;
     global.copyYouTubeOAuthRedirectUri = copyYouTubeOAuthRedirectUri;
 
+    // =========================================================================
+    // ✨ 프리즘(PRISM) 스타일 실시간 자동 화이트 보정 (PC 웹캠 적용 + 모바일 원격 동기화)
+    // =========================================================================
+    const studioColorProcessor = (global.PrismWhiteBalance && typeof global.PrismWhiteBalance.createProcessor === 'function')
+        ? global.PrismWhiteBalance.createProcessor({ initialProfile: global.PrismWhiteBalance.DEFAULT_PROFILE })
+        : null;
+
+    function syncCameraColorProfileUI(profile) {
+        if (!profile || !studioColorProcessor) return;
+        studioColorProcessor.setProfile(profile);
+        const eff = studioColorProcessor.getProfile();
+        const isOn = studioColorProcessor.isActive();
+        const toggleEl = document.getElementById('wbEnabledToggle');
+        if (toggleEl) toggleEl.checked = isOn;
+        document.querySelectorAll('[data-wb-preset]').forEach((btn) => {
+            const p = btn.getAttribute('data-wb-preset');
+            btn.classList.toggle('is-active', (!isOn && p === 'off') || (isOn && p === eff.preset));
+        });
+        const videoEl = document.getElementById('monitorVideo');
+        if (videoEl) {
+            if (webcamStream && webcamStream.active && isOn) {
+                studioColorProcessor.applyPreviewFilter(videoEl);
+            } else if (videoEl.style && videoEl.style.filter) {
+                videoEl.style.filter = '';
+            }
+        }
+    }
+
+    async function loadCameraColorProfile() {
+        if (!studioColorProcessor) return;
+        try {
+            const { ok, data } = await safeFetchJson('/api/camera/color-profile');
+            if (ok && data && data.status === 'ok' && data.profile) {
+                syncCameraColorProfileUI(data.profile);
+            }
+        } catch (e) {}
+    }
+
+    async function saveCameraColorProfile(updates) {
+        if (!studioColorProcessor) return;
+        try {
+            const { ok, data } = await safeFetchJson('/api/camera/color-profile', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(updates || {}),
+            });
+            if (ok && data && data.status === 'ok' && data.profile) {
+                syncCameraColorProfileUI(data.profile);
+                const statusEl = document.getElementById('wbSyncStatusText');
+                if (statusEl) statusEl.innerText = `적용됨 (rev ${data.profile.rev}) · 모바일 2초 내 반영`;
+                const labels = { natural: '🌿 자연스럽게', bright: '✨ 화사하게', vivid: '💎 강하게', off: '원본(끔)' };
+                if (typeof toast === 'function') {
+                    toast(`✨ 자동 화이트 보정: ${data.profile.enabled ? (labels[data.profile.preset] || data.profile.preset) : '원본(끔)'}`);
+                }
+            }
+        } catch (e) {}
+    }
+
+    function selectCameraColorPreset(preset) {
+        const key = String(preset || 'bright').toLowerCase();
+        saveCameraColorProfile({ preset: key, enabled: key !== 'off', auto_wb: true });
+    }
+
+    function toggleCameraColorEnabled(enabled) {
+        const cur = studioColorProcessor ? studioColorProcessor.getProfile() : { preset: 'bright' };
+        const nextPreset = enabled ? (cur.preset === 'off' ? 'bright' : cur.preset) : cur.preset;
+        saveCameraColorProfile({ enabled: Boolean(enabled), preset: nextPreset, auto_wb: true });
+    }
+
+    global.loadCameraColorProfile = loadCameraColorProfile;
+    global.saveCameraColorProfile = saveCameraColorProfile;
+    global.selectCameraColorPreset = selectCameraColorPreset;
+    global.toggleCameraColorEnabled = toggleCameraColorEnabled;
+
     // 초기 구동 (다중모니터 ?mode=window broadcast 보조 창에서는 오디오·카메라·RTMP 자동 기동 방지)
     global.addEventListener('DOMContentLoaded', () => {
         try { initAudioScope(); } catch (e) {}
@@ -6672,6 +6756,7 @@
         initDualCameraMultiview();
         initStudioTelemetryMeters();
         initPhoneAudioMonitor();
+        loadCameraColorProfile();
         loadMobileVoiceProfile();
         loadProductList();
         loadInitialSettings();

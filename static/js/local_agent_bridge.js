@@ -173,6 +173,7 @@
         return (
             pathStr.startsWith('/api/overlay/') ||
             pathStr === '/api/camera/switcher' ||
+            pathStr === '/api/camera/color-profile' ||
             pathStr === '/api/youtube/audio-gain' ||
             pathStr === '/api/youtube/config'
         );

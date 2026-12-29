@@ -189,6 +189,7 @@
         }
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
+    <script src="/static/js/prism_white_balance.js?v=1"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
 </head>
 <body>
@@ -245,6 +246,7 @@
             <button type="button" class="ctrl-btn" onclick="switchFacingMode()">🔄 전/후면</button>
             <button type="button" class="ctrl-btn active" id="btnRemoteMicToggle" onclick="toggleRemoteMicMute()">🎤 마이크 ON</button>
             <button type="button" class="ctrl-btn" id="btnMirrorToggle" onclick="toggleRemoteMirror()">🪞 좌우반전</button>
+            <button type="button" class="ctrl-btn active" id="btnRemoteCamWbToggle" onclick="toggleRemoteCamWb()">✨ 화사 ON</button>
             <button type="button" class="ctrl-btn active" id="btnQualityToggle" onclick="toggleRemoteQuality()">📐 화질: 720p</button>
             <button type="button" class="ctrl-btn" id="btnSlotToggle" onclick="switchRemoteCamSlot()">🎥 CAM {{ cam_id }}</button>
         </div>
@@ -879,6 +881,10 @@
                 } else {
                     ctx.drawImage(videoEl, 0, 0, cw, ch);
                 }
+                if (remoteColorProcessor) {
+                    remoteColorProcessor.applyToCanvas(ctx, cw, ch, videoEl);
+                    remoteColorProcessor.applyPreviewFilter(videoEl);
+                }
 
                 const quality = isHighQuality ? 0.66 : 0.56;
                 canvasEl.toBlob(async (blob) => {
@@ -1020,6 +1026,10 @@
         }
 
         window.addEventListener('pagehide', () => {
+            if (remoteColorSync) {
+                try { remoteColorSync.stop(); } catch (e) {}
+                remoteColorSync = null;
+            }
             if (window.MobileScreenWakeLock) {
                 window.MobileScreenWakeLock.disable();
             }
@@ -1072,6 +1082,46 @@
                 }
             }, { passive: true });
         });
+
+        // 프리즘 스타일 실시간 자동 화이트 보정
+        const remoteColorProcessor = (window.PrismWhiteBalance && typeof window.PrismWhiteBalance.createProcessor === 'function')
+            ? window.PrismWhiteBalance.createProcessor({ initialProfile: window.PrismWhiteBalance.DEFAULT_PROFILE })
+            : null;
+        let remoteColorSync = null;
+
+        function updateRemoteCamWbUI() {
+            if (!remoteColorProcessor) return;
+            const prof = remoteColorProcessor.getProfile();
+            const isOn = remoteColorProcessor.isActive();
+            const btn = document.getElementById('btnRemoteCamWbToggle');
+            const shortMap = { natural: '자연', bright: '화사', vivid: '강함', off: '끔' };
+            if (btn) {
+                btn.innerText = isOn ? `✨ ${shortMap[prof.preset] || '화사'} ON` : '✨ 보정 끔';
+                btn.classList.toggle('active', isOn);
+            }
+            remoteColorProcessor.applyPreviewFilter(videoEl);
+        }
+
+        function toggleRemoteCamWb() {
+            if (!remoteColorProcessor) return;
+            const cur = remoteColorProcessor.getProfile();
+            const nextOn = !remoteColorProcessor.isActive();
+            remoteColorProcessor.setProfile({ enabled: nextOn, preset: nextOn && cur.preset === 'off' ? 'bright' : cur.preset, auto_wb: true });
+            updateRemoteCamWbUI();
+        }
+        updateRemoteCamWbUI();
+        if (remoteColorProcessor && window.PrismWhiteBalance && typeof window.PrismWhiteBalance.createRemoteProfileSync === 'function') {
+            remoteColorSync = window.PrismWhiteBalance.createRemoteProfileSync({
+                url: buildApiUrl('/api/camera/color-profile'),
+                intervalMs: 2500,
+                initialProfile: remoteColorProcessor.getProfile(),
+                onProfile: (nextProf) => {
+                    remoteColorProcessor.setProfile(nextProf);
+                    updateRemoteCamWbUI();
+                },
+            });
+            remoteColorSync.start();
+        }
 
         if (window.MobileScreenWakeLock) {
             window.MobileScreenWakeLock.enable();
