@@ -5882,6 +5882,38 @@ def is_any_platform_verified_live():
     return False
 
 
+def _sync_mall_live_started(title=None):
+    """RTMP 송출 시작 즉시 독립/본사 쇼핑몰에 방송중(is_live=True)·핀 상품·URL 상태를 동기화하고 하트비트 워커를 가동합니다."""
+    try:
+        clean_title = str(title).strip() if (title and str(title).strip()) else ""
+        if clean_title:
+            database.set_overlay_state("simulcast_unified_title", clean_title)
+        snap = _collect_current_live_sync_snapshot()
+        snap["is_live"] = True
+        snap["heartbeat"] = True
+        if clean_title:
+            snap["broadcast_title"] = clean_title
+        pinned_num = snap.get("pinned_product_num")
+        try:
+            all_prods = database.get_all_products() or []
+        except Exception:
+            all_prods = []
+        matched_prod = None
+        if pinned_num is not None and str(pinned_num).strip() != "":
+            for p in all_prods:
+                if str(p.get("num")) == str(pinned_num).strip():
+                    matched_prod = p
+                    break
+        elif all_prods:
+            matched_prod = all_prods[0]
+        if matched_prod:
+            snap["product"] = matched_prod
+        database.sync_to_shopping_mall("live_state", snap)
+        cloud_mall_sync_worker.start()
+    except Exception as exc:
+        _logger.warning("Failed to sync live broadcast start to shopping mall: %s", exc)
+
+
 def mark_live_broadcast_started(title=None):
     """실제 라이브 방송(온에어 검증 완료) 시작 시 시작 시각과 방송 제목을 기록합니다."""
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -5893,10 +5925,7 @@ def mark_live_broadcast_started(title=None):
         database.set_overlay_state("restored_session_title", None)
         if title and str(title).strip():
             database.set_overlay_state("simulcast_unified_title", str(title).strip())
-        database.sync_to_shopping_mall("live_state", {
-            "is_live": True,
-            "broadcast_title": str(title).strip() if (title and str(title).strip()) else database.get_overlay_state("simulcast_unified_title", "실시간 라이브 특가 방송")
-        })
+        _sync_mall_live_started(title=title)
     except Exception:
         pass
 
@@ -15858,6 +15887,7 @@ def api_tiktok_rtmp_start():
         keyframe_interval_sec=keyframe_interval_sec
     )
     if res.get("ok"):
+        _sync_mall_live_started(title=title or None)
         if is_any_platform_verified_live():
             mark_live_broadcast_started(title=title or None)
         if ch_input and not tiktok_chat_poller.active:
@@ -16025,6 +16055,7 @@ def api_instagram_rtmp_start():
         keyframe_interval_sec=keyframe_interval_sec
     )
     if res.get("ok"):
+        _sync_mall_live_started(title=title or None)
         if is_any_platform_verified_live():
             mark_live_broadcast_started(title=title or None)
         if ch_input and not instagram_chat_poller.active:
@@ -16176,6 +16207,7 @@ def api_simulcast_rtmp_start():
             "instagram_rtmp": instagram_direct_streamer.get_state()
         }), 400
 
+    _sync_mall_live_started(title=title or None)
     if is_any_platform_verified_live():
         mark_live_broadcast_started(title=title or None)
 
@@ -18004,6 +18036,7 @@ class SimulcastAutomationBridge:
                         time.sleep(1.0)
 
                 if started_names:
+                    _sync_mall_live_started(title=clean_title)
                     # 실제 플랫폼 온에어 검증 대기 (최대 15초)
                     verified_names = []
                     for _ in range(15):
@@ -18740,6 +18773,7 @@ def api_youtube_rtmp_start():
         if req_cid:
             youtube_direct_streamer.bump_overlay_rev(req_cid)
         _trigger_youtube_background_onair()
+        _sync_mall_live_started(title=title or None)
         if is_any_platform_verified_live():
             mark_live_broadcast_started(title=title or None)
         if not skip_chat_poller and ch_input and not youtube_chat_poller.active:
