@@ -862,6 +862,20 @@
             let encodingInProgress = false;
             let lastCaptureTime = 0;
 
+            function hasActiveRemoteWebRtcPeer() {
+                for (const pc of activePeers.values()) {
+                    if (
+                        pc &&
+                        (pc.connectionState === 'connected' ||
+                            pc.iceConnectionState === 'connected' ||
+                            pc.iceConnectionState === 'completed')
+                    ) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
             function sendRemoteFrameBlob(blob, seq) {
                 if (!blob) return;
                 inFlightCount++;
@@ -883,11 +897,13 @@
 
             function loopTick() {
                 const now = Date.now();
+                // WebRTC(P2P/TURN) 활성 중에는 중복 HTTP JPEG 업로드를 1FPS keepalive로 줄여 대역폭 100% 집중
+                const effectiveIntervalMs = hasActiveRemoteWebRtcPeer() ? 1000 : minIntervalMs;
                 if (
                     isStreaming &&
                     !encodingInProgress &&
                     inFlightCount < MAX_IN_FLIGHT &&
-                    (now - lastCaptureTime) >= minIntervalMs &&
+                    (now - lastCaptureTime) >= effectiveIntervalMs &&
                     videoEl.videoWidth > 0 &&
                     videoEl.videoHeight > 0
                 ) {
@@ -980,6 +996,30 @@
             }, 1500);
         }
 
+        let cachedRemoteIceServers = null;
+        let cachedRemoteIceTs = 0;
+        async function fetchRemoteWebRtcIceServers() {
+            const fallback = [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' }
+            ];
+            if (cachedRemoteIceServers && (Date.now() - cachedRemoteIceTs) < 600000) {
+                return cachedRemoteIceServers;
+            }
+            try {
+                const res = await fetch(buildApiUrl('/api/camera/webrtc/ice-config'));
+                if (res && res.ok) {
+                    const data = await res.json();
+                    if (data && Array.isArray(data.ice_servers) && data.ice_servers.length > 0) {
+                        cachedRemoteIceServers = data.ice_servers;
+                        cachedRemoteIceTs = Date.now();
+                        return cachedRemoteIceServers;
+                    }
+                }
+            } catch (e) {}
+            return fallback;
+        }
+
         async function answerViewerOffer(peerId, offer) {
             if (!mediaStream || !peerId || activePeers.has(peerId)) return;
             const prefix = String(peerId).split('_')[0] + '_';
@@ -996,12 +1036,8 @@
 
             let pc = null;
             try {
-                pc = new RTCPeerConnection({
-                    iceServers: [
-                        { urls: 'stun:stun.l.google.com:19302' },
-                        { urls: 'stun:stun1.l.google.com:19302' }
-                    ]
-                });
+                const iceServers = await fetchRemoteWebRtcIceServers();
+                pc = new RTCPeerConnection({ iceServers: iceServers });
                 pc._createdAt = Date.now();
                 activePeers.set(peerId, pc);
                 pc.onconnectionstatechange = () => cleanupRemotePeers();
@@ -1029,7 +1065,7 @@
 
                 await new Promise((resolve) => {
                     if (pc.iceGatheringState === 'complete') return resolve();
-                    const t = setTimeout(resolve, 1200);
+                    const t = setTimeout(resolve, 2500);
                     pc.onicegatheringstatechange = () => {
                         if (pc.iceGatheringState === 'complete') {
                             clearTimeout(t);

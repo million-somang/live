@@ -623,6 +623,25 @@
                 { urls: 'stun:stun2.l.google.com:19302' }
             ]
         };
+        let cachedMobileIceServers = null;
+        let cachedMobileIceTs = 0;
+        async function fetchMobileWebRtcIceServers() {
+            if (cachedMobileIceServers && (Date.now() - cachedMobileIceTs) < 600000) {
+                return cachedMobileIceServers;
+            }
+            try {
+                const res = await fetch('/api/camera/webrtc/ice-config');
+                if (res && res.ok) {
+                    const data = await res.json();
+                    if (data && Array.isArray(data.ice_servers) && data.ice_servers.length > 0) {
+                        cachedMobileIceServers = data.ice_servers;
+                        cachedMobileIceTs = Date.now();
+                        return cachedMobileIceServers;
+                    }
+                }
+            } catch (e) {}
+            return RTC_CONFIG.iceServers;
+        }
 
         function getLocalDirectHttpsUrl() {
             const host = LOCAL_WIFI_IP || window.location.hostname;
@@ -1631,7 +1650,8 @@
             }
             let pc = null;
             try {
-                pc = new RTCPeerConnection(RTC_CONFIG);
+                const iceServers = await fetchMobileWebRtcIceServers();
+                pc = new RTCPeerConnection({ iceServers: iceServers });
                 pc._createdAt = Date.now();
                 activePeers.set(peerId, pc);
 
@@ -1658,7 +1678,7 @@
                 await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
                 const answer = await pc.createAnswer();
                 await pc.setLocalDescription(answer);
-                await waitForIceGathering(pc, 1500);
+                await waitForIceGathering(pc, 2500);
 
                 await fetch(`/api/camera/webrtc/answer?cam=${currentCamId}`, {
                     method: 'POST',
@@ -1786,12 +1806,14 @@
             function loopTick() {
                 const now = Date.now();
                 const minIntervalMs = Math.max(25, Math.round(1000 / targetFps));
+                // WebRTC 연결 시 중복 HTTP JPEG 대역폭 경합을 막고 1FPS 경량 keepalive로 유지
+                const effectiveIntervalMs = (webrtcConnectedCount > 0) ? 1000 : minIntervalMs;
 
                 if (
                     isStreaming &&
                     !encodingInProgress &&
                     inFlightCount < MAX_IN_FLIGHT &&
-                    (now - lastCaptureTime) >= minIntervalMs &&
+                    (now - lastCaptureTime) >= effectiveIntervalMs &&
                     video.readyState >= 1 &&
                     video.videoWidth > 0 &&
                     video.videoHeight > 0

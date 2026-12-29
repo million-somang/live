@@ -529,8 +529,29 @@
     let studioWebRtcPc = null;
     let studioWebRtcRetryTimer = null;
     let studioWebRtcAttempts = 0;
-    const MAX_STUDIO_WEBRTC_ATTEMPTS = 2;
+    const MAX_STUDIO_WEBRTC_ATTEMPTS = 4;
     let userManuallyDisabledMobileCam = false;
+    let cachedStudioIceServers = null;
+    let cachedStudioIceTs = 0;
+
+    async function fetchStudioWebRtcIceServers() {
+        const fallback = [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' }
+        ];
+        if (cachedStudioIceServers && (Date.now() - cachedStudioIceTs) < 600000) {
+            return cachedStudioIceServers;
+        }
+        try {
+            const { ok, data } = await safeFetchJson(resolveCameraUrl('/api/camera/webrtc/ice-config'));
+            if (ok && data && Array.isArray(data.ice_servers) && data.ice_servers.length > 0) {
+                cachedStudioIceServers = data.ice_servers;
+                cachedStudioIceTs = Date.now();
+                return cachedStudioIceServers;
+            }
+        } catch (e) {}
+        return fallback;
+    }
 
     function stopStudioMobileWebRtc() {
         if (studioWebRtcRetryTimer) {
@@ -555,12 +576,8 @@
         const peerId = 'studio_' + Math.random().toString(36).substring(2, 9);
 
         try {
-            const pc = new RTCPeerConnection({
-                iceServers: [
-                    { urls: 'stun:stun.l.google.com:19302' },
-                    { urls: 'stun:stun1.l.google.com:19302' }
-                ]
-            });
+            const iceServers = await fetchStudioWebRtcIceServers();
+            const pc = new RTCPeerConnection({ iceServers: iceServers });
             studioWebRtcPc = pc;
             pc.addTransceiver('video', { direction: 'recvonly' });
 
@@ -574,6 +591,21 @@
                     img.src = '';
                     img.style.display = 'none';
                     toast('⚡ 스마트폰 초저지연 카메라 연결이 완료되었습니다.');
+                    if (typeof pc.getStats === 'function') {
+                        pc.getStats().then((stats) => {
+                            let isRelay = false;
+                            stats.forEach((rep) => {
+                                if (rep.type === 'candidate-pair' && rep.nominated && rep.state === 'succeeded') {
+                                    const lc = stats.get(rep.localCandidateId);
+                                    const rc = stats.get(rep.remoteCandidateId);
+                                    if ((lc && lc.candidateType === 'relay') || (rc && rc.candidateType === 'relay')) {
+                                        isRelay = true;
+                                    }
+                                }
+                            });
+                            toast(isRelay ? '⚡ WebRTC TURN 릴레이(고속 30FPS) 연결됨' : '⚡ WebRTC P2P 직결(무지연 30FPS) 연결됨');
+                        }).catch(() => {});
+                    }
                 }
             };
 
@@ -609,7 +641,7 @@
             await pc.setLocalDescription(offer);
             await new Promise((resolve) => {
                 if (pc.iceGatheringState === 'complete') return resolve();
-                const timer = setTimeout(resolve, 1200);
+                const timer = setTimeout(resolve, 2500);
                 pc.onicegatheringstatechange = () => {
                     if (pc.iceGatheringState === 'complete') {
                         clearTimeout(timer);

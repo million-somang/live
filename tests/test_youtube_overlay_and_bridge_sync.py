@@ -266,7 +266,7 @@ def test_unified_studio_obs_canvas_overlays_and_toggle_controls():
     assert 'id="ytChannelInput"' in st_html and 'onchange="saveYouTubeDirectConfig()"' in st_html
     assert 'id="ttChannelInput"' in st_html and 'onchange="saveTikTokDirectConfig()"' in st_html
     assert "local_agent_bridge.js?v=20261229f" in st_html
-    assert "unified_studio_obs.js?v=20261229k" in st_html
+    assert "unified_studio_obs.js?v=20261229l" in st_html
 
 
 def test_server_skip_chat_poller_bridge_channels_and_compositor_guard(isolated_yt_env, monkeypatch):

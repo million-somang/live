@@ -2218,6 +2218,27 @@
             }
         }
 
+        let cachedOverlayIceServers = null;
+        let cachedOverlayIceTs = 0;
+        async function fetchOverlayWebRtcIceServers() {
+            const fallback = [{ urls: 'stun:stun.l.google.com:19302' }];
+            if (cachedOverlayIceServers && (Date.now() - cachedOverlayIceTs) < 600000) {
+                return cachedOverlayIceServers;
+            }
+            try {
+                const res = await fetch('/api/camera/webrtc/ice-config');
+                if (res && res.ok) {
+                    const data = await res.json();
+                    if (data && Array.isArray(data.ice_servers) && data.ice_servers.length > 0) {
+                        cachedOverlayIceServers = data.ice_servers;
+                        cachedOverlayIceTs = Date.now();
+                        return cachedOverlayIceServers;
+                    }
+                }
+            } catch (e) {}
+            return fallback;
+        }
+
         async function connectOverlayMobileWebRtc() {
             stopOverlayMobileWebRtc();
             if (isMonitorIframe || !isMobileOverlayActive || !window.RTCPeerConnection) return;
@@ -2229,11 +2250,8 @@
             const peerId = 'overlay_' + Math.random().toString(36).substring(2, 9);
 
             try {
-                const pc = new RTCPeerConnection({
-                    iceServers: [
-                        { urls: 'stun:stun.l.google.com:19302' }
-                    ]
-                });
+                const iceServers = await fetchOverlayWebRtcIceServers();
+                const pc = new RTCPeerConnection({ iceServers: iceServers });
                 overlayWebRtcPc = pc;
                 pc.addTransceiver('video', { direction: 'recvonly' });
 
@@ -2279,7 +2297,7 @@
 
                 await new Promise((resolve) => {
                     if (pc.iceGatheringState === 'complete') return resolve();
-                    const timer = setTimeout(resolve, 1200);
+                    const timer = setTimeout(resolve, 2500);
                     pc.onicegatheringstatechange = () => {
                         if (pc.iceGatheringState === 'complete') {
                             clearTimeout(timer);

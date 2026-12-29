@@ -772,7 +772,7 @@ def _studio_security_gateway():
                 or _has_valid_cam_access()
                 or (
                     request.method == "GET"
-                    and path in ("/api/camera/host-info", "/api/camera/stream", "/api/camera/latest-frame", "/api/camera/audio/pull")
+                    and path in ("/api/camera/host-info", "/api/camera/stream", "/api/camera/latest-frame", "/api/camera/audio/pull", "/api/camera/webrtc/ice-config")
                     and _has_valid_overlay_access()
                 )
             ):
@@ -8615,6 +8615,69 @@ def api_overlay_vdo_ninja():
         "view_url": view_url,
         "receiver": vdo_ninja_receiver.get_state()
     }), 200
+
+
+def _build_webrtc_ice_servers(ttl_sec: int = 43200) -> dict:
+    """RFC 5389 / coturn REST 규격의 동적 HMAC-SHA1 임시 TURN 자격증명과 STUN 서버 목록을 반환합니다."""
+    import base64
+    import hashlib
+    import hmac
+
+    ice_servers = [
+        {"urls": "stun:stun.l.google.com:19302"},
+        {"urls": "stun:stun1.l.google.com:19302"},
+    ]
+    turn_enabled = False
+    turn_host = str(os.getenv("WEBRTC_TURN_HOST", "") or "").strip()
+    turn_port = str(os.getenv("WEBRTC_TURN_PORT", "3478") or "3478").strip()
+    turn_tls_port = str(os.getenv("WEBRTC_TURN_TLS_PORT", "") or "").strip()
+    turn_secret = str(os.getenv("WEBRTC_TURN_SECRET", "") or "").strip()
+    eff_ttl = max(300, int(ttl_sec))
+
+    if turn_host and turn_secret:
+        expiry = int(time.time()) + eff_ttl
+        username = f"{expiry}:golabang"
+        digest = hmac.new(turn_secret.encode("utf-8"), username.encode("utf-8"), hashlib.sha1).digest()
+        credential = base64.b64encode(digest).decode("ascii")
+        ice_servers.append({"urls": f"stun:{turn_host}:{turn_port}"})
+        ice_servers.append({
+            "urls": [
+                f"turn:{turn_host}:{turn_port}?transport=udp",
+                f"turn:{turn_host}:{turn_port}?transport=tcp",
+            ],
+            "username": username,
+            "credential": credential,
+        })
+        if turn_tls_port:
+            ice_servers.append({
+                "urls": f"turns:{turn_host}:{turn_tls_port}?transport=tcp",
+                "username": username,
+                "credential": credential,
+            })
+        turn_enabled = True
+    else:
+        static_url = str(os.getenv("WEBRTC_TURN_URL", "") or "").strip()
+        static_user = str(os.getenv("WEBRTC_TURN_USERNAME", "") or "").strip()
+        static_cred = str(os.getenv("WEBRTC_TURN_CREDENTIAL", "") or "").strip()
+        if static_url and static_user and static_cred:
+            ice_servers.append({
+                "urls": static_url,
+                "username": static_user,
+                "credential": static_cred,
+            })
+            turn_enabled = True
+
+    return {
+        "ice_servers": ice_servers,
+        "turn_enabled": turn_enabled,
+        "ttl_sec": eff_ttl,
+    }
+
+
+@app.route('/api/camera/webrtc/ice-config', methods=['GET'])
+def api_camera_webrtc_ice_config():
+    """스튜디오/OBS/모바일 카메라 공용 WebRTC ICE(STUN + 동적 TURN 임시 자격증명) 설정 조회."""
+    return jsonify({"status": "ok", **_build_webrtc_ice_servers()}), 200
 
 
 @app.route('/api/camera/webrtc/offer', methods=['POST'])
