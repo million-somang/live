@@ -682,24 +682,27 @@ def test_host_prompt_popup_sync_csrf_dismiss_and_close(live_server_url):
             assert page.locator("#mobilePromptTimerBox").is_visible()
             assert "울 블렌드 80%" in page.locator("#mobilePromptSpecsText").inner_text()
 
-            # 1) 전달 질문 닫기 (POST /api/host/clear-question, CSRF 검증 200)
+            # 1) 전달 질문 닫기 (PD 지시가 아직 남아 있으므로 팝업은 유지됨, CSRF 검증 200)
             with page.expect_response(lambda r: r.url.endswith("/api/host/clear-question") and r.request.method == "POST") as q_resp_info:
                 page.locator("#mobilePromptQuestionBox button").first.click()
             assert q_resp_info.value.status == 200
+            assert page.locator("#hostPromptModal").is_visible()
 
-            # 2) PD 지시 확인 (POST /api/host/clear-cues, CSRF 검증 200)
+            # 2) PD 지시 확인 (본인 클릭 시 팝업 자체 자동 닫힘 + POST /api/host/clear-cues, CSRF 검증 200)
             with page.expect_response(lambda r: r.url.endswith("/api/host/clear-cues") and r.request.method == "POST") as c_resp_info:
                 page.locator("#mobilePromptCueBox button").first.click()
             assert c_resp_info.value.status == 200
+            page.wait_for_selector("#hostPromptModal", state="hidden", timeout=3000)
 
+            # 다시 열었을 때 비워진 상태 문구 확인 후 닫기 버튼(#btnCloseHostPromptPopup)으로 닫기
+            page.click("#btnOpenHostPromptPopup")
+            page.wait_for_selector("#hostPromptModal", state="visible", timeout=3000)
             page.wait_for_function(
                 """() => {
                     const cue = document.getElementById('mobilePromptCueText');
                     return cue && cue.textContent.includes('전달된 PD 지시가 없습니다.');
                 }"""
             )
-
-            # 닫기 버튼(#btnCloseHostPromptPopup)으로 닫기
             page.click("#btnCloseHostPromptPopup")
             assert not page.locator("#hostPromptModal").is_visible()
 
@@ -1320,6 +1323,77 @@ def test_host_prompt_modal_auto_opens_on_new_cue_and_respects_dismiss(live_serve
             assert "사이즈 정사이즈인가요?" in page.locator("#mobilePromptQuestionText").inner_text()
 
             _assert_no_errors(page_errors, console_errors, bad_responses, label="prompt-auto-open")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_host_prompt_modal_auto_closes_when_pd_clears_cue(live_server_url):
+    """스튜디오에서 지시 '✕ 내리기'(/api/host/clear-cues) 호출 시 모바일 #hostPromptModal 자체가 자동 닫히며, 수동 오픈은 유지되는지 검증."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(viewport={"width": 390, "height": 844})
+        page = context.new_page()
+        page_errors, console_errors, bad_responses = _attach_error_collectors(page)
+        try:
+            _login_studio_playwright(page, live_server_url)
+            page.goto(f"{live_server_url}/host/mobile", wait_until="domcontentloaded")
+            page.wait_for_selector("#mobileHostShell")
+            modal = page.locator("#hostPromptModal")
+            assert not modal.is_visible()
+
+            # 1) PD 지시 전송 -> 자동 오픈
+            res_cue = page.evaluate(
+                """async () => {
+                    const base = window.__OBS_BASE_URL__ || '';
+                    const r = await fetch(base + '/api/host/cue', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ cue_text: '내리기 자동 닫기 테스트', priority: 'URGENT' })
+                    });
+                    return r.status;
+                }"""
+            )
+            assert res_cue == 200
+            page.wait_for_selector("#hostPromptModal.is-open", state="visible", timeout=5000)
+
+            # 2) 스튜디오에서 '✕ 내리기'(/api/host/clear-cues) 실행 -> 모바일 팝업 자동 닫힘
+            res_clear = page.evaluate(
+                """async () => {
+                    const base = window.__OBS_BASE_URL__ || '';
+                    const r = await fetch(base + '/api/host/clear-cues', { method: 'POST' });
+                    return r.status;
+                }"""
+            )
+            assert res_clear == 200
+            page.wait_for_selector("#hostPromptModal", state="hidden", timeout=5000)
+            assert "is-open" not in (modal.get_attribute("class") or "")
+
+            # 3) 지시가 없는 상태에서 사용자가 수동 오픈 -> 폴링이 돌아도 닫히지 않음
+            page.click("#btnOpenHostPromptPopup")
+            page.wait_for_selector("#hostPromptModal.is-open", state="visible", timeout=3000)
+            page.wait_for_timeout(1600)
+            assert modal.is_visible()
+            assert "is-open" in (modal.get_attribute("class") or "")
+
+            # 4) 수동 닫기 후 새 지시 전송 -> 다시 자동 오픈
+            page.click("#btnCloseHostPromptPopup")
+            page.wait_for_selector("#hostPromptModal", state="hidden", timeout=3000)
+            res_cue2 = page.evaluate(
+                """async () => {
+                    const base = window.__OBS_BASE_URL__ || '';
+                    const r = await fetch(base + '/api/host/cue', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ cue_text: '두 번째 자동 오픈 테스트', priority: 'NORMAL' })
+                    });
+                    return r.status;
+                }"""
+            )
+            assert res_cue2 == 200
+            page.wait_for_selector("#hostPromptModal.is-open", state="visible", timeout=5000)
+
+            _assert_no_errors(page_errors, console_errors, bad_responses, label="prompt-auto-close-pd")
         finally:
             context.close()
             browser.close()

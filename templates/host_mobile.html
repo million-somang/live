@@ -1448,8 +1448,11 @@
         if (btnClearCueEl) {
             btnClearCueEl.addEventListener('click', async () => {
                 lastAutoOpenedCueKey = null;
+                lastAutoOpenedQuestionKey = null;
                 renderPromptCue(null);
+                renderPromptQuestion(null);
                 updatePromptAlertBadge();
+                setHostPromptModalOpen(false);
                 try {
                     await fetch(obsUrl('/api/host/clear-cues'), { method: 'POST' });
                 } catch (e) {}
@@ -1462,6 +1465,9 @@
                 lastAutoOpenedQuestionKey = null;
                 renderPromptQuestion(null);
                 updatePromptAlertBadge();
+                if (!latestCueData) {
+                    setHostPromptModalOpen(false);
+                }
                 try {
                     await fetch(obsUrl('/api/host/clear-question'), { method: 'POST' });
                 } catch (e) {}
@@ -3428,6 +3434,8 @@
                 renderHostChatTip(data.host_tip || null);
                 updatePromptAlertBadge();
 
+                const prevCueKey = lastAutoOpenedCueKey;
+                const prevQuestionKey = lastAutoOpenedQuestionKey;
                 const cueKey = getPromptCueKey(data.latest_cue);
                 const questionKey = getPromptQuestionKey(data.pinned_question);
                 let shouldAutoOpenPrompt = false;
@@ -3443,8 +3451,12 @@
                 } else if (!questionKey) {
                     lastAutoOpenedQuestionKey = null;
                 }
+                const cueCleared = Boolean(prevCueKey && !cueKey);
+                const questionCleared = Boolean(prevQuestionKey && !questionKey);
                 if (shouldAutoOpenPrompt) {
                     setHostPromptModalOpen(true);
+                } else if ((cueCleared || questionCleared) && !cueKey && !questionKey) {
+                    setHostPromptModalOpen(false);
                 }
 
                 renderPinnedProduct(data.pinned_product || null);
@@ -3488,6 +3500,7 @@
                         msgType === 'LIVE_CHAT_SENT' ||
                         msgType === 'CAMERA_SWITCHER_UPDATE' ||
                         msgType === 'HOST_VIEW_MODE_UPDATE' ||
+                        msgType === 'HOST_PROMPT_CLEARED' ||
                         msgType === 'SETTINGS_UPDATE'
                     ) {
                         fetchHostData(true);

@@ -2295,6 +2295,18 @@
         }
     }
 
+    function notifyHostPromptCleared() {
+        try {
+            if (typeof syncChannel !== 'undefined' && syncChannel) {
+                syncChannel.postMessage({ type: 'HOST_PROMPT_CLEARED' });
+            } else if (typeof BroadcastChannel !== 'undefined') {
+                const ch = new BroadcastChannel('obs_overlay_sync');
+                ch.postMessage({ type: 'HOST_PROMPT_CLEARED' });
+                ch.close();
+            }
+        } catch (err) {}
+    }
+
     async function clearOnlyPDCue() {
         try {
             const { ok, data } = await safeFetchJson('/api/host/clear-cues', { method: 'POST' });
@@ -2302,6 +2314,7 @@
                 toast(data.message || '지시 내리기에 실패했습니다.');
                 return;
             }
+            notifyHostPromptCleared();
             syncHostStudioMonitor();
             toast('지시 멘트를 내렸습니다.');
         } catch (e) {}
@@ -2314,6 +2327,7 @@
                 toast(data.message || '질문 닫기에 실패했습니다.');
                 return;
             }
+            notifyHostPromptCleared();
             syncHostStudioMonitor();
             toast('질문 카드를 닫았습니다.');
         } catch (e) {}
@@ -2336,6 +2350,7 @@
             try {
                 syncChannel.postMessage({ type: 'HOST_VIEW_MODE_UPDATE', mode: 'MONITOR', sub_mode: 'LIVE' });
             } catch (err) {}
+            notifyHostPromptCleared();
             syncHostStudioMonitor();
             toast('🧹 쇼호스트 화면의 지시와 질문을 모두 지웠습니다.');
         } catch (e) {}
