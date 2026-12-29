@@ -3,7 +3,7 @@
   "updated_at": "2026-11-13T12:00:00+09:00",
   "description": "유튜브 스튜디오 · 인스타그램 Live Producer · 틱톡 LIVE Center CDP 자동화 브릿지 원격 핫픽스(Hotfix) 셀렉터 및 네트워크 API 패턴 설정",
   "youtube": {
-    "home_url": "https://studio.youtube.com/channel/UCAHMDwerww8SD23NQ4fKHEQ/livestreaming",
+    "home_url": "https://studio.youtube.com/",
     "fallback_url": "https://studio.youtube.com/",
     "login_check_selectors": [
       "input[type='email']",
@@ -48,6 +48,7 @@
     ],
     "chat_input_selectors": [
       "yt-live-chat-text-input-field-renderer #input[contenteditable='true']",
+      "#input.yt-live-chat-text-input-field-renderer[contenteditable='true']",
       "#input[contenteditable='true'][aria-label]",
       "div#input[contenteditable='true']"
     ],

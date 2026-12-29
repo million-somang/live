@@ -12,7 +12,7 @@
     <link rel="stylesheet" href="/static/css/light_theme.css">
     <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261228d">
     <script src="/static/js/studio_common.js"></script>
-    <script src="/static/js/local_agent_bridge.js?v=20261229d"></script>
+    <script src="/static/js/local_agent_bridge.js?v=20261229e"></script>
 </head>
 <body class="font-regular">
     <div id="unifiedStudioShell" class="unified-studio-shell" data-entry-mode="{{ entry_mode|default('unified') }}">
@@ -1421,6 +1421,39 @@
                                                     </select>
                                                 </div>
                                             </div>
+                                        </div>
+                                    </details>
+
+                                    <details class="advanced-accordion" id="ytOAuthAccordion" style="margin-top:6px;">
+                                        <summary>
+                                            <span>🔑 유튜브 공식 채팅 API(OAuth) 클라우드 직송 설정 (선택)</span>
+                                            <span id="ytOAuthStatusBadge" class="summary-pill" style="font-size:0.68rem;">미연동</span>
+                                        </summary>
+                                        <div class="advanced-accordion-body" style="display:flex; flex-direction:column; gap:7px;">
+                                            <div style="font-size:0.71rem; color:#475569; line-height:1.4;">
+                                                기본은 Windows PC 에이전트 내장 브라우저(무료·즉시 동작)로 발송되며, Google OAuth 키를 1회 연동하면 PC 없이 클라우드/모바일에서도 직접 유튜브 채팅을 보낼 수 있습니다.
+                                            </div>
+                                            <div class="form-row">
+                                                <label class="form-label">Google OAuth Client ID</label>
+                                                <input type="text" class="form-control" id="ytOAuthClientIdInput" placeholder="예: 123456-abc.apps.googleusercontent.com">
+                                            </div>
+                                            <div class="form-row">
+                                                <label class="form-label">Google OAuth Client Secret</label>
+                                                <input type="password" class="form-control" id="ytOAuthClientSecretInput" placeholder="저장된 경우 비워두면 기존 값 유지">
+                                            </div>
+                                            <div class="form-row">
+                                                <label class="form-label">승인된 리디렉션 URI (Google Cloud 콘솔에 복사 등록)</label>
+                                                <div style="display:flex; gap:6px;">
+                                                    <input type="text" class="form-control" id="ytOAuthRedirectUri" readonly style="font-size:0.71rem; background:#f8fafc;">
+                                                    <button type="button" class="btn-action" onclick="copyYouTubeOAuthRedirectUri()" style="white-space:nowrap;">복사</button>
+                                                </div>
+                                            </div>
+                                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                                <button type="button" class="btn-action" onclick="saveYouTubeOAuthConfig()">💾 설정 저장</button>
+                                                <button type="button" class="btn-action btn-primary" id="btnYtOAuthConnect" onclick="startYouTubeOAuthFlow()">🔐 구글 계정 1회 인증</button>
+                                                <button type="button" class="btn-action btn-danger" id="btnYtOAuthDisconnect" onclick="disconnectYouTubeOAuth()" style="display:none;">연동 해제</button>
+                                            </div>
+                                            <div id="ytOAuthChannelInfo" style="font-size:0.71rem; color:#059669; display:none;"></div>
                                         </div>
                                     </details>
 
@@ -2836,8 +2869,8 @@
 
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
-    <script src="/static/js/unified_studio_broadcast.js?v=20261228b"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261229d"></script>
+    <script src="/static/js/unified_studio_broadcast.js?v=20261229e"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261229e"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

@@ -159,6 +159,8 @@
             pathStr.startsWith('/api/tiktok/rtmp/') ||
             pathStr.startsWith('/api/instagram/rtmp/') ||
             pathStr.startsWith('/api/simulcast/rtmp/') ||
+            pathStr.startsWith('/api/chat/outbound/connect') ||
+            pathStr.startsWith('/api/simulcast/bridge/open-login/') ||
             pathStr.startsWith('/api/youtube/video-diagnostics') ||
             pathStr.startsWith('/api/youtube/audio-diagnostics') ||
             pathStr.startsWith('/api/youtube/audio-gain')

@@ -677,6 +677,11 @@ def _studio_security_gateway():
             ), 403
         return None
 
+    # 2-9. Google OAuth 콜백 (GET 리다이렉트: 유효한 1회용 state 파라미터 검증은 라우트에서 수행)
+    if path == "/api/youtube/oauth/callback" and request.method == "GET":
+        if str(request.args.get("state") or "").strip():
+            return None
+
     # 3. 로컬 에이전트 PNA 설정·헬스체크·클라우드 브릿지 동기화 조회/보고 (/api/agent/cloud-config, /api/agent/health, /api/agent/bridge-sync)
     if path in ("/api/agent/cloud-config", "/api/agent/health") and request.method == "GET":
         if _is_direct_loopback_request() or request.headers.get("Access-Control-Request-Private-Network") == "true" or request.headers.get("Origin"):
@@ -702,6 +707,7 @@ def _studio_security_gateway():
                 "/api/tiktok/",
                 "/api/instagram/",
                 "/api/simulcast/",
+                "/api/chat/outbound/",
                 "/api/overlay/",
                 "/api/broadcast/",
             )
@@ -2941,48 +2947,540 @@ def _resolve_chat_origin_platform(chat_id, explicit_platform=None) -> str:
     return ""
 
 
-def _safe_get_outbound_channel_status() -> dict:
+# ==============================================================================
+# 🔌 클라우드 ↔ 로컬 PC 에이전트 Outbound 채팅 릴레이 & YouTube Data API v3 (OAuth 2.0)
+# ==============================================================================
+_outbound_relay_lock = threading.RLock()
+_outbound_relay_state = {
+    "agent_updated_at": 0.0,
+    "agent_has_display": False,
+    "outbound_channels": {},
+    "pending_commands": [],
+}
+_local_outbound_results_lock = threading.RLock()
+_local_outbound_results_queue = []
+_yt_oauth_states_lock = threading.RLock()
+_yt_oauth_pending_states = {}
+
+
+def _has_local_gui_display() -> bool:
+    return (sys.platform == "win32") or (sys.platform == "darwin") or bool(os.environ.get("DISPLAY"))
+
+
+def _is_local_agent_relay_alive(max_age_sec: float = 18.0) -> bool:
+    with _outbound_relay_lock:
+        ts = float(_outbound_relay_state.get("agent_updated_at") or 0.0)
+    return ts > 0.0 and (time.time() - ts) <= max_age_sec
+
+
+def _enqueue_agent_outbound_command(
+    action: str,
+    platform: str,
+    message: str = "",
+    chat_id=None,
+    source: str = "SEND",
+    video_id: str = "",
+) -> dict:
+    cmd_id = f"ob_{int(time.time() * 1000)}_{uuid.uuid4().hex[:8]}"
+    slug = _current_runtime_slug()
+    db_path = ""
     try:
-        if "simulcast_automation_bridge" in globals() and simulcast_automation_bridge is not None:
-            return simulcast_automation_bridge.get_outbound_channel_status()
+        db_path = str(database._effective_db_path() or "")
+    except Exception:
+        db_path = ""
+    cmd = {
+        "cmd_id": cmd_id,
+        "action": str(action or "").upper().strip(),
+        "platform": str(platform or "").lower().strip(),
+        "message": str(message or "").strip(),
+        "chat_id": chat_id,
+        "source": str(source or "SEND"),
+        "video_id": str(video_id or "").strip(),
+        "tenant_slug": slug,
+        "obs_db_path": db_path,
+        "created_at": time.time(),
+    }
+    with _outbound_relay_lock:
+        pending = _outbound_relay_state["pending_commands"]
+        pending.append(cmd)
+        if len(pending) > 100:
+            del pending[:-100]
+    return cmd
+
+
+def _drain_agent_outbound_commands() -> list:
+    now_t = time.time()
+    with _outbound_relay_lock:
+        pending = list(_outbound_relay_state["pending_commands"])
+        _outbound_relay_state["pending_commands"].clear()
+    return [c for c in pending if (now_t - float(c.get("created_at") or 0.0)) <= 120.0]
+
+
+def _append_local_outbound_result(res_obj: dict) -> None:
+    if not isinstance(res_obj, dict):
+        return
+    with _local_outbound_results_lock:
+        _local_outbound_results_queue.append(res_obj)
+        if len(_local_outbound_results_queue) > 100:
+            del _local_outbound_results_queue[:-100]
+
+
+def _drain_local_outbound_results() -> list:
+    with _local_outbound_results_lock:
+        items = list(_local_outbound_results_queue)
+        _local_outbound_results_queue.clear()
+    return items
+
+
+def _apply_agent_outbound_results(results) -> int:
+    if not isinstance(results, list) or not results:
+        return 0
+    applied = 0
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        chat_id = item.get("chat_id")
+        p_up = str(item.get("platform") or "").upper().strip()
+        if chat_id is None or p_up not in _OUTBOUND_SNS_PLATFORMS:
+            continue
+        st_obj = {
+            "status": str(item.get("status") or "FAILED").upper().strip(),
+            "detail": str(item.get("detail") or "")[:160],
+            "source": str(item.get("source") or "SEND"),
+            "updated_at": str(item.get("updated_at") or datetime.now().strftime("%H:%M:%S")),
+            "via": "local_agent",
+        }
+        if item.get("latency_ms") is not None:
+            st_obj["latency_ms"] = item.get("latency_ms")
+        slug = str(item.get("tenant_slug") or "").strip()
+        obs_db_path = str(item.get("obs_db_path") or "").strip() or None
+        try:
+            with _bind_tenant_runtime_context(slug, obs_db_path):
+                database.update_chat_outbound_status(chat_id, platform_key=p_up, status_obj=st_obj)
+                platform_tracker.update_chat_outbound_status(chat_id, platform_key=p_up, status_obj=st_obj)
+                applied += 1
+        except Exception as exc:
+            _logger.warning("Failed to apply outbound relay result: %s", exc)
+    return applied
+
+
+def _resolve_active_youtube_video_id() -> str:
+    try:
+        if "youtube_chat_poller" in globals() and youtube_chat_poller is not None:
+            vid = str((youtube_chat_poller.get_state() or {}).get("video_id") or "").strip()
+            if vid:
+                return vid
     except Exception:
         pass
-    return {
+    try:
+        if "youtube_direct_streamer" in globals() and youtube_direct_streamer is not None:
+            diag = getattr(youtube_direct_streamer, "_last_diag", None)
+            if isinstance(diag, dict):
+                vid = str((diag.get("stage5_youtube_server") or {}).get("video_id") or "").strip()
+                if vid:
+                    return vid
+    except Exception:
+        pass
+    return ""
+
+
+class YouTubeOAuthChatClient:
+    """YouTube Data API v3 (Google OAuth 2.0) 공식 라이브 채팅 발송 클라이언트 (urllib 표준 라이브러리 기반)."""
+
+    OAUTH_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
+    TOKEN_URL = "https://oauth2.googleapis.com/token"
+    API_BASE = "https://www.googleapis.com/youtube/v3"
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._live_chat_id_cache = {}  # (slug, video_id) -> (live_chat_id, ts)
+
+    def _get_creds(self) -> dict:
+        return {
+            "client_id": str(database.get_overlay_state("youtube_oauth_client_id", "") or "").strip(),
+            "client_secret": str(database.get_overlay_state("youtube_oauth_client_secret", "") or "").strip(),
+            "refresh_token": str(database.get_overlay_state("youtube_oauth_refresh_token", "") or "").strip(),
+            "access_token": str(database.get_overlay_state("youtube_oauth_access_token", "") or "").strip(),
+            "expires_at": float(database.get_overlay_state("youtube_oauth_token_expires_at", "0") or 0.0),
+            "channel_title": str(database.get_overlay_state("youtube_oauth_channel_title", "") or "").strip(),
+        }
+
+    def is_connected(self) -> bool:
+        try:
+            c = self._get_creds()
+            return bool(c["client_id"] and c["client_secret"] and c["refresh_token"])
+        except Exception:
+            return False
+
+    def get_public_config(self, redirect_uri: str = "") -> dict:
+        c = self._get_creds()
+        connected = bool(c["client_id"] and c["client_secret"] and c["refresh_token"])
+        return {
+            "configured": bool(c["client_id"] and c["client_secret"]),
+            "connected": connected,
+            "client_id": c["client_id"],
+            "has_client_secret": bool(c["client_secret"]),
+            "has_refresh_token": bool(c["refresh_token"]),
+            "channel_title": c["channel_title"],
+            "redirect_uri": redirect_uri,
+        }
+
+    def save_config(self, client_id=None, client_secret=None, disconnect: bool = False) -> None:
+        if disconnect:
+            database.set_overlay_state("youtube_oauth_refresh_token", "")
+            database.set_overlay_state("youtube_oauth_access_token", "")
+            database.set_overlay_state("youtube_oauth_token_expires_at", "0")
+            database.set_overlay_state("youtube_oauth_channel_title", "")
+            with self._lock:
+                self._live_chat_id_cache.clear()
+            return
+        if client_id is not None:
+            database.set_overlay_state("youtube_oauth_client_id", str(client_id).strip())
+        if client_secret is not None and str(client_secret).strip():
+            database.set_overlay_state("youtube_oauth_client_secret", str(client_secret).strip())
+
+    def _http_json(self, url: str, method: str = "GET", headers=None, body_bytes=None, timeout: float = 6.0) -> tuple:
+        import urllib.request
+        import urllib.error
+        req = urllib.request.Request(url, data=body_bytes, headers=headers or {}, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return resp.status, (json.loads(raw) if raw else {})
+        except urllib.error.HTTPError as he:
+            raw = ""
+            try:
+                raw = he.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            try:
+                data = json.loads(raw) if raw else {"error": str(he)}
+            except Exception:
+                data = {"error": raw or str(he)}
+            return he.code, data
+        except Exception as exc:
+            return 0, {"error": str(exc)}
+
+    def exchange_code(self, code: str, redirect_uri: str) -> tuple:
+        import urllib.parse
+        c = self._get_creds()
+        if not c["client_id"] or not c["client_secret"]:
+            return False, "Google OAuth Client ID/Secret 설정이 필요합니다."
+        form = urllib.parse.urlencode({
+            "code": str(code or "").strip(),
+            "client_id": c["client_id"],
+            "client_secret": c["client_secret"],
+            "redirect_uri": redirect_uri,
+            "grant_type": "authorization_code",
+        }).encode("utf-8")
+        status, data = self._http_json(
+            self.TOKEN_URL,
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            body_bytes=form,
+        )
+        if status != 200 or not isinstance(data, dict) or not data.get("access_token"):
+            err_msg = (data.get("error_description") or data.get("error") or f"HTTP {status}") if isinstance(data, dict) else f"HTTP {status}"
+            return False, f"OAuth 토큰 교환 실패: {err_msg}"
+        access_tok = str(data.get("access_token") or "").strip()
+        refresh_tok = str(data.get("refresh_token") or c["refresh_token"] or "").strip()
+        expires_in = int(data.get("expires_in") or 3600)
+        database.set_overlay_state("youtube_oauth_access_token", access_tok)
+        if refresh_tok:
+            database.set_overlay_state("youtube_oauth_refresh_token", refresh_tok)
+        database.set_overlay_state("youtube_oauth_token_expires_at", str(time.time() + max(60, expires_in - 60)))
+
+        # 연결된 유튜브 채널명 조회 (실패해도 토큰 저장은 성공 처리)
+        st_ch, ch_data = self._http_json(
+            f"{self.API_BASE}/channels?part=snippet&mine=true",
+            method="GET",
+            headers={"Authorization": f"Bearer {access_tok}"},
+        )
+        if st_ch == 200 and isinstance(ch_data, dict):
+            items = ch_data.get("items") or []
+            if items and isinstance(items[0], dict):
+                title = str((items[0].get("snippet") or {}).get("title") or "").strip()
+                if title:
+                    database.set_overlay_state("youtube_oauth_channel_title", title)
+        return True, "YouTube API OAuth 연동 완료"
+
+    def refresh_access_token(self) -> tuple:
+        import urllib.parse
+        c = self._get_creds()
+        if c["access_token"] and time.time() < c["expires_at"]:
+            return c["access_token"], ""
+        if not (c["client_id"] and c["client_secret"] and c["refresh_token"]):
+            return "", "OAuth 미연동"
+        form = urllib.parse.urlencode({
+            "client_id": c["client_id"],
+            "client_secret": c["client_secret"],
+            "refresh_token": c["refresh_token"],
+            "grant_type": "refresh_token",
+        }).encode("utf-8")
+        status, data = self._http_json(
+            self.TOKEN_URL,
+            method="POST",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            body_bytes=form,
+        )
+        if status != 200 or not isinstance(data, dict) or not data.get("access_token"):
+            err_msg = (data.get("error_description") or data.get("error") or f"HTTP {status}") if isinstance(data, dict) else f"HTTP {status}"
+            return "", f"토큰 갱신 실패: {err_msg}"
+        access_tok = str(data["access_token"]).strip()
+        expires_in = int(data.get("expires_in") or 3600)
+        database.set_overlay_state("youtube_oauth_access_token", access_tok)
+        database.set_overlay_state("youtube_oauth_token_expires_at", str(time.time() + max(60, expires_in - 60)))
+        return access_tok, ""
+
+    def resolve_live_chat_id(self, video_id: str, access_token: str) -> tuple:
+        import urllib.parse
+        vid = str(video_id or "").strip()
+        if not vid:
+            return "", "방송 video_id 없음"
+        cache_key = (_current_runtime_slug(), vid)
+        now_t = time.time()
+        with self._lock:
+            cached = self._live_chat_id_cache.get(cache_key)
+            if cached and (now_t - cached[1]) < 600.0 and cached[0]:
+                return cached[0], ""
+        url = f"{self.API_BASE}/videos?part=liveStreamingDetails&id={urllib.parse.quote(vid)}"
+        status, data = self._http_json(
+            url,
+            method="GET",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        if status != 200 or not isinstance(data, dict):
+            return "", f"라이브 정보 조회 실패(HTTP {status})"
+        items = data.get("items") or []
+        if not items or not isinstance(items[0], dict):
+            return "", "해당 video_id를 찾을 수 없음"
+        chat_id = str((items[0].get("liveStreamingDetails") or {}).get("activeLiveChatId") or "").strip()
+        if not chat_id:
+            return "", "활성 라이브 채팅방(activeLiveChatId) 없음"
+        with self._lock:
+            self._live_chat_id_cache[cache_key] = (chat_id, now_t)
+        return chat_id, ""
+
+    def send_live_chat_message(self, video_id: str, message: str) -> tuple:
+        clean_msg = str(message or "").strip()
+        if not clean_msg:
+            return False, "빈 메시지"
+        access_tok, tok_err = self.refresh_access_token()
+        if not access_tok:
+            return False, tok_err or "OAuth 토큰 없음"
+        live_chat_id, chat_err = self.resolve_live_chat_id(video_id, access_tok)
+        if not live_chat_id:
+            return False, chat_err or "라이브 채팅방 조회 실패"
+        payload = json.dumps({
+            "snippet": {
+                "liveChatId": live_chat_id,
+                "type": "textMessageEvent",
+                "textMessageDetails": {
+                    "messageText": clean_msg[:200],
+                },
+            }
+        }).encode("utf-8")
+        status, data = self._http_json(
+            f"{self.API_BASE}/liveChat/messages?part=snippet",
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {access_tok}",
+                "Content-Type": "application/json",
+            },
+            body_bytes=payload,
+            timeout=5.0,
+        )
+        if status in (200, 201):
+            return True, "YouTube API 전송 완료"
+        err_msg = ""
+        if isinstance(data, dict):
+            err_obj = data.get("error")
+            if isinstance(err_obj, dict):
+                err_msg = str(err_obj.get("message") or "")
+            else:
+                err_msg = str(err_obj or "")
+        return False, f"YouTube API 오류({status}): {err_msg or '전송 실패'}"
+
+
+youtube_oauth_client = YouTubeOAuthChatClient()
+
+
+def _safe_get_outbound_channel_status() -> dict:
+    base = {
         p: {
             "platform": p,
             "connected": False,
             "browser_running": False,
             "logged_in": False,
             "state": "NOT_CONNECTED",
+            "label": "미연결",
             "current_url": "",
         }
         for p in _OUTBOUND_SNS_PLATFORMS
     }
+    try:
+        if "simulcast_automation_bridge" in globals() and simulcast_automation_bridge is not None:
+            local_st = simulcast_automation_bridge.get_outbound_channel_status()
+            if isinstance(local_st, dict):
+                base.update(local_st)
+    except Exception:
+        pass
+
+    if _is_local_agent_relay_alive():
+        with _outbound_relay_lock:
+            relayed = dict(_outbound_relay_state.get("outbound_channels") or {})
+        for p in _OUTBOUND_SNS_PLATFORMS:
+            r_info = relayed.get(p)
+            if not isinstance(r_info, dict):
+                continue
+            if not base.get(p, {}).get("connected"):
+                merged = dict(r_info)
+                merged["platform"] = p
+                merged["via"] = "local_agent"
+                base[p] = merged
+
+    try:
+        if youtube_oauth_client.is_connected():
+            base["YOUTUBE"] = {
+                "platform": "YOUTUBE",
+                "connected": True,
+                "browser_running": True,
+                "logged_in": True,
+                "state": "READY",
+                "label": "YouTube API 연동됨",
+                "via": "youtube_oauth_api",
+                "current_url": "",
+            }
+    except Exception:
+        pass
+    return base
 
 
 def _safe_dispatch_outbound_chat(target_platforms, message: str, chat_id=None, source: str = "SEND") -> dict:
     targets = _normalize_outbound_platform_list(target_platforms)
-    if not targets or not str(message or "").strip():
+    clean_msg = str(message or "").strip()
+    if not targets or not clean_msg:
         return {"target_platforms": [], "outbound_status": {}, "queued": [], "unconnected": []}
-    try:
-        if "simulcast_automation_bridge" in globals() and simulcast_automation_bridge is not None:
-            return simulcast_automation_bridge.dispatch_outbound_chat(
-                targets, str(message).strip(), chat_id=chat_id, source=source
-            )
-    except Exception as exc:
-        _logger.warning("Outbound chat dispatch error (%s): %s", source, exc)
-    fallback_status = {
-        p: {"status": "NOT_CONNECTED", "detail": "자체 브라우저 미연결", "source": source}
-        for p in targets
-    }
-    if chat_id is not None:
-        database.update_chat_outbound_status(chat_id, target_platforms=targets, full_outbound_status=fallback_status)
-        platform_tracker.update_chat_outbound_status(chat_id, target_platforms=targets, full_outbound_status=fallback_status)
+
+    yt_video_id = _resolve_active_youtube_video_id() if "YOUTUBE" in targets else ""
+    outbound_status = {}
+    queued = []
+    unconnected = []
+    remaining_for_local_bridge = []
+
+    relay_alive = _is_local_agent_relay_alive()
+    with _outbound_relay_lock:
+        relayed_channels = dict(_outbound_relay_state.get("outbound_channels") or {})
+
+    # 1순위: YouTube Data API v3 (OAuth 2.0) 공식 직송
+    for p_up in targets:
+        if p_up == "YOUTUBE" and yt_video_id and youtube_oauth_client.is_connected():
+            try:
+                ok_api, api_detail = youtube_oauth_client.send_live_chat_message(yt_video_id, clean_msg)
+            except Exception as exc:
+                ok_api, api_detail = False, str(exc)[:120]
+            if ok_api:
+                register_outbound_chat_fingerprint("YOUTUBE", clean_msg)
+                outbound_status["YOUTUBE"] = {
+                    "status": "SENT",
+                    "detail": api_detail or "YouTube API 전송 완료",
+                    "source": source,
+                    "via": "youtube_oauth_api",
+                    "updated_at": datetime.now().strftime("%H:%M:%S"),
+                }
+                queued.append("YOUTUBE")
+                continue
+            _logger.warning("YouTube OAuth API send failed, falling back to browser/relay: %s", api_detail)
+        remaining_for_local_bridge.append(p_up)
+
+    # 2순위: 현재 프로세스의 SimulcastAutomationBridge가 READY인 경우 직접 발송
+    still_unresolved = []
+    bridge_obj = globals().get("simulcast_automation_bridge")
+    for p_up in remaining_for_local_bridge:
+        p_low = p_up.lower()
+        local_ready = False
+        if bridge_obj is not None:
+            try:
+                st_map = bridge_obj.get_outbound_channel_status() or {}
+                local_ready = bool((st_map.get(p_up) or {}).get("connected"))
+            except Exception:
+                local_ready = False
+        if local_ready:
+            try:
+                sub_res = bridge_obj.dispatch_outbound_chat([p_up], clean_msg, chat_id=chat_id, source=source)
+                if sub_res.get("outbound_status", {}).get(p_up):
+                    outbound_status[p_up] = sub_res["outbound_status"][p_up]
+                if p_up in (sub_res.get("queued") or []):
+                    queued.append(p_up)
+                else:
+                    unconnected.append(p_up)
+                continue
+            except Exception as exc:
+                _logger.warning("Local bridge outbound chat dispatch error (%s/%s): %s", source, p_up, exc)
+        still_unresolved.append(p_up)
+
+    # 3순위: 클라우드 → 로컬 Windows PC 에이전트 릴레이 큐 적재
+    for p_up in still_unresolved:
+        if relay_alive:
+            r_info = relayed_channels.get(p_up) or {}
+            r_state = str(r_info.get("state") or "NOT_CONNECTED").upper()
+            if r_state == "READY":
+                register_outbound_chat_fingerprint(p_up, clean_msg)
+                _enqueue_agent_outbound_command(
+                    action="SEND_CHAT",
+                    platform=p_up.lower(),
+                    message=clean_msg,
+                    chat_id=chat_id,
+                    source=source,
+                    video_id=(yt_video_id if p_up == "YOUTUBE" else ""),
+                )
+                outbound_status[p_up] = {
+                    "status": "QUEUED",
+                    "detail": "PC 에이전트 발송 중",
+                    "source": source,
+                    "via": "local_agent",
+                }
+                queued.append(p_up)
+            elif r_state == "LOGIN_REQUIRED":
+                outbound_status[p_up] = {
+                    "status": "LOGIN_REQUIRED",
+                    "detail": "PC 내장 브라우저 로그인 필요",
+                    "source": source,
+                    "via": "local_agent",
+                }
+                unconnected.append(p_up)
+            else:
+                outbound_status[p_up] = {
+                    "status": "NOT_CONNECTED",
+                    "detail": "PC 내장 브라우저 미연결",
+                    "source": source,
+                    "via": "local_agent",
+                }
+                unconnected.append(p_up)
+        else:
+            # 릴레이 미연결 시 기존 로컬 bridge 상태 반영
+            local_state = "NOT_CONNECTED"
+            if bridge_obj is not None:
+                try:
+                    info = (bridge_obj.get_outbound_channel_status() or {}).get(p_up) or {}
+                    local_state = str(info.get("state") or "NOT_CONNECTED")
+                except Exception:
+                    local_state = "NOT_CONNECTED"
+            outbound_status[p_up] = {
+                "status": "LOGIN_REQUIRED" if local_state == "LOGIN_REQUIRED" else "NOT_CONNECTED",
+                "detail": "SNS 로그인 필요" if local_state == "LOGIN_REQUIRED" else "자체 브라우저 미연결",
+                "source": source,
+            }
+            unconnected.append(p_up)
+
+    if chat_id is not None and outbound_status:
+        database.update_chat_outbound_status(chat_id, target_platforms=targets, full_outbound_status=outbound_status)
+        platform_tracker.update_chat_outbound_status(chat_id, target_platforms=targets, full_outbound_status=outbound_status)
     return {
         "target_platforms": targets,
-        "outbound_status": fallback_status,
-        "queued": [],
-        "unconnected": list(targets),
+        "outbound_status": outbound_status,
+        "queued": queued,
+        "unconnected": unconnected,
     }
 
 
@@ -4270,11 +4768,33 @@ def api_chat_outbound_connect():
     targets = _normalize_outbound_platform_list(raw_plats)
     if not targets:
         return jsonify({"status": "error", "message": "연결할 SNS 플랫폼(YOUTUBE/TIKTOK/INSTAGRAM)을 지정해 주세요."}), 400
+
+    yt_video_id = _resolve_active_youtube_video_id()
+    if (not _has_local_gui_display()) and _is_local_agent_relay_alive():
+        started = []
+        for p in targets:
+            _enqueue_agent_outbound_command(
+                action="OPEN_LOGIN",
+                platform=p.lower(),
+                video_id=(yt_video_id if p == "YOUTUBE" else ""),
+            )
+            started.append(p)
+        return jsonify({
+            "status": "ok",
+            "via": "local_agent",
+            "started": started,
+            "outbound_channels": _safe_get_outbound_channel_status(),
+            "message": f"🖥️ Windows PC 에이전트로 {', '.join(started)} 로그인 창 열기 명령을 전송했습니다. PC 화면에서 1회 로그인하면 채팅이 자동 발송됩니다.",
+        }), 200
+
     started = []
     for p in targets:
         p_low = p.lower()
         simulcast_automation_bridge.ensure_platform_worker(p_low, visible_window=True)
+        simulcast_automation_bridge.enqueue_platform_cmd(p_low, "BRING_TO_FRONT")
         simulcast_automation_bridge.enqueue_platform_cmd(p_low, "PREFLIGHT")
+        if p_low == "youtube" and yt_video_id:
+            simulcast_automation_bridge.enqueue_platform_cmd(p_low, "NAVIGATE_LIVE_CHAT", {"video_id": yt_video_id})
         started.append(p)
     return jsonify({
         "status": "ok",
@@ -6375,10 +6895,24 @@ def api_agent_bridge_sync():
                                 camera_channels[slot_num]["client_updated_at"] = now_t
         bridged_local_ip = bridge_info.get("local_ip", "")
 
+    # 로컬 PC 에이전트가 보고한 Outbound 채팅 채널 상태 & 전송 결과 반영
+    relayed_channels = data.get("outbound_channels")
+    relayed_results = data.get("outbound_results")
+    agent_has_display = bool(data.get("agent_has_display", False))
+    with _outbound_relay_lock:
+        _outbound_relay_state["agent_updated_at"] = now_t
+        _outbound_relay_state["agent_has_display"] = agent_has_display
+        if isinstance(relayed_channels, dict):
+            _outbound_relay_state["outbound_channels"] = dict(relayed_channels)
+    applied_results = _apply_agent_outbound_results(relayed_results)
+    outbound_commands = _drain_agent_outbound_commands()
+
     return jsonify({
         "status": "ok",
         "cam_token": get_studio_cam_token(),
         "bridged_local_ip": bridged_local_ip,
+        "outbound_results_applied": applied_results,
+        "outbound_commands": outbound_commands,
     }), 200
 
 
@@ -15219,9 +15753,26 @@ class SimulcastAutomationBridge:
             return
         if headless is not None:
             visible_window = not bool(headless)
+        need_restart_visible = False
+        old_th = None
         with self.lock:
             th = self._worker_threads.get(platform)
             if th is not None and th.is_alive():
+                cur_headless = bool(self.platforms.get(platform, {}).get("headless", False))
+                if visible_window and cur_headless and _has_local_gui_display():
+                    need_restart_visible = True
+                    old_th = th
+                    self._worker_stop_flags[platform] = True
+                    ev = self._cmd_events.get(platform)
+                    if ev is not None:
+                        ev.set()
+                else:
+                    return
+        if need_restart_visible and old_th is not None:
+            old_th.join(timeout=3.0)
+        with self.lock:
+            th2 = self._worker_threads.get(platform)
+            if th2 is not None and th2.is_alive():
                 return
             self._worker_stop_flags[platform] = False
             new_th = threading.Thread(
@@ -15313,6 +15864,7 @@ class SimulcastAutomationBridge:
 
         for p_up, p_low in ready_list:
             register_outbound_chat_fingerprint(p_up, clean_msg)
+            vid_val = _resolve_active_youtube_video_id() if p_low == "youtube" else ""
             self.enqueue_platform_cmd(
                 p_low,
                 "SEND_CHAT",
@@ -15320,6 +15872,7 @@ class SimulcastAutomationBridge:
                     "message": clean_msg,
                     "chat_id": chat_id,
                     "source": source,
+                    "video_id": vid_val,
                     "queued_perf_ts": queued_perf_ts,
                 },
                 priority=True,
@@ -16259,6 +16812,32 @@ class SimulcastAutomationBridge:
         except Exception:
             pass
 
+    def _ensure_youtube_live_chat_page(self, page, video_id: str) -> bool:
+        """유튜브 내장 브라우저가 현재 라이브 방송 채팅 팝아웃(live_chat?v=VIDEO_ID&is_popout=1)에 열려 있도록 자동 이동합니다."""
+        vid = str(video_id or "").strip()
+        if not vid or page is None:
+            return False
+        try:
+            cur_url = str(page.url or "")
+        except Exception:
+            cur_url = ""
+        low_url = cur_url.lower()
+        if "accounts.google.com" in low_url or "servicelogin" in low_url:
+            return False
+        if "live_chat" in low_url and vid.lower() in low_url:
+            return True
+        target_url = f"https://www.youtube.com/live_chat?v={vid}&is_popout=1"
+        try:
+            page.goto(target_url, wait_until="domcontentloaded", timeout=15000)
+            self._chat_selector_cache.pop("youtube", None)
+            time.sleep(0.6)
+            with self.lock:
+                self.platforms["youtube"]["current_url"] = target_url
+            return True
+        except Exception as exc:
+            self._log(f"⚠️ [youtube] live_chat 자동 이동 실패: {exc}")
+            return False
+
     def _platform_browser_loop(self, platform, visible_window=True):
         """
         플랫폼별(Instagram / TikTok) 영구 프로필 Chromium 컨텍스트를 유지하고
@@ -16270,7 +16849,7 @@ class SimulcastAutomationBridge:
         os.makedirs(profile_dir, exist_ok=True)
         cfg = self.load_selectors().get(platform, {})
         default_home = (
-            "https://studio.youtube.com/channel/UCAHMDwerww8SD23NQ4fKHEQ/livestreaming"
+            "https://studio.youtube.com/"
             if platform == "youtube"
             else ("https://www.instagram.com/" if platform == "instagram" else "https://livecenter.tiktok.com/")
         )
@@ -16362,6 +16941,10 @@ class SimulcastAutomationBridge:
                             msg_text = str(pl.get("message") or "").strip()
                             target_chat_id = pl.get("chat_id")
                             queued_perf_ts = pl.get("queued_perf_ts")
+                            if platform == "youtube":
+                                vid_target = str(pl.get("video_id") or _resolve_active_youtube_video_id() or "").strip()
+                                if vid_target:
+                                    self._ensure_youtube_live_chat_page(page, vid_target)
                             ok_send, send_detail = self._send_chat_in_page(page, cdp, platform, msg_text)
                             latency_ms = (
                                 round((time.perf_counter() - float(queued_perf_ts)) * 1000.0, 1)
@@ -16379,6 +16962,20 @@ class SimulcastAutomationBridge:
                                 p_up = platform.upper()
                                 database.update_chat_outbound_status(target_chat_id, platform_key=p_up, status_obj=st_obj)
                                 platform_tracker.update_chat_outbound_status(target_chat_id, platform_key=p_up, status_obj=st_obj)
+                            if pl.get("relay_cmd_id"):
+                                _append_local_outbound_result({
+                                    "cmd_id": str(pl.get("relay_cmd_id")),
+                                    "chat_id": target_chat_id,
+                                    "tenant_slug": str(pl.get("tenant_slug") or ""),
+                                    "obs_db_path": str(pl.get("obs_db_path") or ""),
+                                    "platform": platform.upper(),
+                                    **st_obj,
+                                })
+                        elif act == "NAVIGATE_LIVE_CHAT":
+                            if platform == "youtube":
+                                vid_target = str(pl.get("video_id") or _resolve_active_youtube_video_id() or "").strip()
+                                if vid_target and self._check_page_login_state(context, page, platform):
+                                    self._ensure_youtube_live_chat_page(page, vid_target)
                         elif act == "PREFLIGHT":
                             logged_in = self._check_page_login_state(context, page, platform)
                             if not logged_in:
@@ -16871,10 +17468,25 @@ def api_simulcast_bridge_open_login(platform):
     platform = (platform or "").lower().strip()
     if platform not in ("youtube", "instagram", "tiktok"):
         return jsonify({"status": "error", "message": "지원하지 않는 플랫폼입니다."}), 400
+    yt_video_id = _resolve_active_youtube_video_id()
+    p_label = "유튜브 스튜디오" if platform == "youtube" else ("인스타그램" if platform == "instagram" else "틱톡 LIVE Center")
+    if (not _has_local_gui_display()) and _is_local_agent_relay_alive():
+        _enqueue_agent_outbound_command(
+            action="OPEN_LOGIN",
+            platform=platform,
+            video_id=(yt_video_id if platform == "youtube" else ""),
+        )
+        return jsonify({
+            "status": "ok",
+            "via": "local_agent",
+            "message": f"🖥️ Windows PC 에이전트에 {p_label} 로그인 창 열기 명령을 보냈습니다. PC 화면에서 1회 로그인해 주세요.",
+            "bridge": simulcast_automation_bridge.get_state()
+        }), 200
     simulcast_automation_bridge.ensure_platform_worker(platform, visible_window=True)
     simulcast_automation_bridge.enqueue_platform_cmd(platform, "BRING_TO_FRONT")
     simulcast_automation_bridge.enqueue_platform_cmd(platform, "PREFLIGHT")
-    p_label = "유튜브 스튜디오" if platform == "youtube" else ("인스타그램" if platform == "instagram" else "틱톡 LIVE Center")
+    if platform == "youtube" and yt_video_id:
+        simulcast_automation_bridge.enqueue_platform_cmd(platform, "NAVIGATE_LIVE_CHAT", {"video_id": yt_video_id})
     return jsonify({
         "status": "ok",
         "message": f"🌐 {p_label} 영구 세션 브라우저를 열었습니다. 최초 1회 로그인하시면 쿠키가 영구 보존됩니다.",
@@ -17190,16 +17802,128 @@ def api_youtube_chat_disconnect():
     }), 200
 
 
+def _has_saved_youtube_profile_cookies() -> bool:
+    try:
+        prof = os.path.join(simulcast_automation_bridge.profiles_root, "youtube")
+        cookie_candidates = (
+            os.path.join(prof, "Default", "Network", "Cookies"),
+            os.path.join(prof, "Default", "Cookies"),
+        )
+        return any(os.path.isfile(p) and os.path.getsize(p) > 4096 for p in cookie_candidates)
+    except Exception:
+        return False
+
+
 def _trigger_youtube_background_onair():
     """유튜브 스튜디오를 수동으로 열지 않아도 백그라운드 워커가 제어실에 접속해 자동 온에어를 시도합니다."""
     try:
         if "simulcast_automation_bridge" in globals() and simulcast_automation_bridge is not None:
+            if _has_local_gui_display() and not _has_saved_youtube_profile_cookies():
+                print("ℹ️ [유튜브 백그라운드 온에어] 저장된 로그인 쿠키가 없어 헤드리스 선점을 건너뜁니다. [PC 유튜브 로그인 열기]로 1회 로그인해 주세요.", flush=True)
+                return
             with simulcast_automation_bridge.lock:
                 simulcast_automation_bridge._stop_requested = False
             simulcast_automation_bridge.ensure_platform_worker("youtube", headless=True)
             simulcast_automation_bridge.enqueue_platform_cmd("youtube", "YT_CHECK_AND_GO_LIVE", {"timeout": 45.0})
     except Exception as e:
         print(f"⚠️ [유튜브 백그라운드 온에어 기동 경고] {e}", flush=True)
+
+
+@app.route('/api/youtube/oauth/config', methods=['GET', 'POST'])
+def api_youtube_oauth_config():
+    """YouTube Data API v3 (Google OAuth 2.0) 공식 채팅 직송 설정 조회·저장·해제."""
+    obs_base = _current_obs_base_url() if "_current_obs_base_url" in globals() else ""
+    scheme, host = _extract_request_hostname_and_scheme()
+    redirect_uri = f"{scheme}://{host}{obs_base}/api/youtube/oauth/callback"
+
+    if request.method == 'GET':
+        return jsonify({
+            "status": "ok",
+            **youtube_oauth_client.get_public_config(redirect_uri=redirect_uri),
+        }), 200
+
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    if bool(data.get("disconnect")):
+        youtube_oauth_client.save_config(disconnect=True)
+        return jsonify({
+            "status": "ok",
+            "message": "YouTube API OAuth 연동이 해제되었습니다.",
+            **youtube_oauth_client.get_public_config(redirect_uri=redirect_uri),
+            "outbound_channels": _safe_get_outbound_channel_status(),
+        }), 200
+
+    cid = data.get("client_id")
+    csec = data.get("client_secret")
+    youtube_oauth_client.save_config(client_id=cid, client_secret=csec)
+    return jsonify({
+        "status": "ok",
+        "message": "YouTube OAuth 설정이 저장되었습니다.",
+        **youtube_oauth_client.get_public_config(redirect_uri=redirect_uri),
+    }), 200
+
+
+@app.route('/api/youtube/oauth/authorize', methods=['GET'])
+def api_youtube_oauth_authorize():
+    """Google OAuth 2.0 동의 화면으로 리다이렉트하여 YouTube 채팅 발송 권한을 1회 승인받습니다."""
+    import urllib.parse
+    creds = youtube_oauth_client._get_creds()
+    if not creds["client_id"] or not creds["client_secret"]:
+        return jsonify({"status": "error", "message": "먼저 Client ID와 Client Secret을 저장해 주세요."}), 400
+    obs_base = _current_obs_base_url() if "_current_obs_base_url" in globals() else ""
+    scheme, host = _extract_request_hostname_and_scheme()
+    redirect_uri = f"{scheme}://{host}{obs_base}/api/youtube/oauth/callback"
+    state_tok = uuid.uuid4().hex
+    with _yt_oauth_states_lock:
+        now_t = time.time()
+        expired = [k for k, v in _yt_oauth_pending_states.items() if (now_t - v.get("ts", 0)) > 600]
+        for k in expired:
+            _yt_oauth_pending_states.pop(k, None)
+        _yt_oauth_pending_states[state_tok] = {
+            "ts": now_t,
+            "tenant_slug": _current_runtime_slug(),
+            "obs_db_path": str(database._effective_db_path() or ""),
+            "redirect_uri": redirect_uri,
+        }
+    auth_url = "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode({
+        "client_id": creds["client_id"],
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": youtube_oauth_client.OAUTH_SCOPE,
+        "access_type": "offline",
+        "prompt": "consent",
+        "state": state_tok,
+    })
+    return redirect(auth_url, code=302)
+
+
+@app.route('/api/youtube/oauth/callback', methods=['GET'])
+def api_youtube_oauth_callback():
+    """Google OAuth 2.0 인가 코드를 refresh_token으로 교환하여 테넌트 DB에 저장합니다."""
+    state_tok = str(request.args.get("state") or "").strip()
+    code = str(request.args.get("code") or "").strip()
+    err_param = str(request.args.get("error") or "").strip()
+    with _yt_oauth_states_lock:
+        meta = _yt_oauth_pending_states.pop(state_tok, None)
+    if not meta or (time.time() - float(meta.get("ts") or 0.0)) > 600:
+        return "<html><body style='font-family:sans-serif;padding:24px;'><h3>⚠️ 인증 세션이 만료되었거나 유효하지 않습니다.</h3><p>스튜디오에서 다시 시도해 주세요.</p></body></html>", 400
+    if err_param or not code:
+        return f"<html><body style='font-family:sans-serif;padding:24px;'><h3>⚠️ Google 인증이 취소되었습니다.</h3><p>{escape(err_param or 'code 없음')}</p></body></html>", 400
+    slug = str(meta.get("tenant_slug") or "").strip()
+    obs_db_path = str(meta.get("obs_db_path") or "").strip() or None
+    with _bind_tenant_runtime_context(slug, obs_db_path):
+        ok_ex, msg_ex = youtube_oauth_client.exchange_code(code, meta["redirect_uri"])
+    if not ok_ex:
+        return f"<html><body style='font-family:sans-serif;padding:24px;'><h3>⚠️ YouTube OAuth 연동 실패</h3><p>{escape(msg_ex)}</p></body></html>", 400
+    return (
+        "<html><body style='font-family:sans-serif;padding:24px;text-align:center;'>"
+        "<h3>✅ YouTube 공식 채팅 API(OAuth) 연동 완료!</h3>"
+        "<p>이 창은 자동으로 닫힙니다.</p>"
+        "<script>try{if(window.opener){window.opener.postMessage({type:'YT_OAUTH_CONNECTED'},'*');}}catch(e){}"
+        "setTimeout(function(){window.close();},900);</script>"
+        "</body></html>"
+    ), 200
 
 
 @app.route('/api/youtube/rtmp/start', methods=['POST'])
@@ -18893,16 +19617,28 @@ def run_local_to_cloud_camera_bridge():
                 audio_bridge_started = True
                 threading.Thread(target=_dedicated_audio_bridge_loop, daemon=True).start()
 
-            # 1) 2초 주기로 로컬 IP(192.168.0.69) 및 카메라 상태 등록
-            if (now - last_sync_ts) >= 2.0:
+            # 1) 0.8초 주기로 로컬 IP, 카메라 상태, Outbound 채팅 상태/결과 동기화 및 클라우드 명령 수신
+            has_pending_results = False
+            with _local_outbound_results_lock:
+                has_pending_results = bool(_local_outbound_results_queue)
+            if has_pending_results or (now - last_sync_ts) >= 0.8:
                 last_sync_ts = now
                 cams_summary = get_camera_channels_summary(now)
+                ob_channels = {}
+                try:
+                    ob_channels = simulcast_automation_bridge.get_outbound_channel_status()
+                except Exception:
+                    ob_channels = {}
+                ob_results = _drain_local_outbound_results()
                 payload = json.dumps({
                     "local_ip": wifi_ip,
                     "pc_ip": ip,
                     "https_port": https_port,
                     "http_port": http_port,
                     "cameras": cams_summary,
+                    "agent_has_display": _has_local_gui_display(),
+                    "outbound_channels": ob_channels,
+                    "outbound_results": ob_results,
                 }).encode("utf-8")
                 try:
                     c = get_conn()
@@ -18923,8 +19659,44 @@ def run_local_to_cloud_camera_bridge():
                             d = json.loads(raw.decode("utf-8", errors="ignore"))
                         except (ValueError, TypeError):
                             d = None
-                        if isinstance(d, dict) and d.get("cam_token"):
-                            cloud_cam_tok = str(d["cam_token"]).strip()
+                        if isinstance(d, dict):
+                            if d.get("cam_token"):
+                                cloud_cam_tok = str(d["cam_token"]).strip()
+                            for ob_cmd in (d.get("outbound_commands") or []):
+                                if not isinstance(ob_cmd, dict):
+                                    continue
+                                act_c = str(ob_cmd.get("action") or "").upper().strip()
+                                plat_c = str(ob_cmd.get("platform") or "youtube").lower().strip()
+                                if plat_c not in ("youtube", "tiktok", "instagram"):
+                                    continue
+                                vid_c = str(ob_cmd.get("video_id") or "").strip()
+                                if act_c == "OPEN_LOGIN":
+                                    simulcast_automation_bridge.ensure_platform_worker(plat_c, visible_window=True)
+                                    simulcast_automation_bridge.enqueue_platform_cmd(plat_c, "BRING_TO_FRONT")
+                                    simulcast_automation_bridge.enqueue_platform_cmd(plat_c, "PREFLIGHT")
+                                    if plat_c == "youtube" and vid_c:
+                                        simulcast_automation_bridge.enqueue_platform_cmd(plat_c, "NAVIGATE_LIVE_CHAT", {"video_id": vid_c})
+                                elif act_c == "NAVIGATE_LIVE_CHAT" and plat_c == "youtube" and vid_c:
+                                    simulcast_automation_bridge.enqueue_platform_cmd("youtube", "NAVIGATE_LIVE_CHAT", {"video_id": vid_c})
+                                elif act_c == "SEND_CHAT":
+                                    msg_c = str(ob_cmd.get("message") or "").strip()
+                                    if msg_c:
+                                        register_outbound_chat_fingerprint(plat_c.upper(), msg_c)
+                                        simulcast_automation_bridge.enqueue_platform_cmd(
+                                            plat_c,
+                                            "SEND_CHAT",
+                                            {
+                                                "message": msg_c,
+                                                "chat_id": ob_cmd.get("chat_id"),
+                                                "source": str(ob_cmd.get("source") or "SEND"),
+                                                "video_id": vid_c,
+                                                "relay_cmd_id": str(ob_cmd.get("cmd_id") or ""),
+                                                "tenant_slug": str(ob_cmd.get("tenant_slug") or ""),
+                                                "obs_db_path": str(ob_cmd.get("obs_db_path") or ""),
+                                                "queued_perf_ts": time.perf_counter(),
+                                            },
+                                            priority=True,
+                                        )
                 except Exception:
                     reset_conn()
 

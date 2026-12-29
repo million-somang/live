@@ -760,11 +760,44 @@
             return !st || !st.connected;
         });
         if (missing.length > 0) {
-            const names = missing.map((p) => OUTBOUND_LABEL_MAP[p] || p).join('·');
             hintBtn.style.display = 'inline-flex';
-            hintBtn.innerText = `🔌 ${names} 연결`;
+            if (missing.includes('YOUTUBE')) {
+                const ytState = String((latestOutboundChannels && latestOutboundChannels.YOUTUBE && latestOutboundChannels.YOUTUBE.state) || 'NOT_CONNECTED').toUpperCase();
+                hintBtn.innerText = ytState === 'LOGIN_REQUIRED'
+                    ? '🔑 PC 유튜브 로그인 열기'
+                    : (missing.length === 1 ? '🔑 PC 유튜브 연결' : `🔑 PC ${missing.map((p) => OUTBOUND_LABEL_MAP[p] || p).join('·')} 연결`);
+            } else {
+                const names = missing.map((p) => OUTBOUND_LABEL_MAP[p] || p).join('·');
+                hintBtn.innerText = `🔌 ${names} 연결`;
+            }
         } else {
             hintBtn.style.display = 'none';
+        }
+    }
+
+    let autoIncludedYoutubeThisSession = false;
+    function ensureYoutubeTargetIfActive(isYtActive) {
+        if (!isYtActive) {
+            autoIncludedYoutubeThisSession = false;
+            return;
+        }
+        if (autoIncludedYoutubeThisSession) return;
+        if (selectedChatTargets.has('YOUTUBE')) {
+            autoIncludedYoutubeThisSession = true;
+            return;
+        }
+        const hasAnyReadySelected = Array.from(selectedChatTargets).some((p) => {
+            const st = latestOutboundChannels && latestOutboundChannels[p];
+            return !!(st && st.connected);
+        });
+        if (!hasAnyReadySelected) {
+            selectedChatTargets.add('YOUTUBE');
+            autoIncludedYoutubeThisSession = true;
+            saveChatTargets();
+            syncChatTargetChipsUI();
+            if (typeof toast === 'function') {
+                toast('▶️ 유튜브 라이브가 활성화되어 채팅 발송 대상에 유튜브를 자동 포함했습니다.');
+            }
         }
     }
 
@@ -2824,6 +2857,7 @@
         toggleChatViewPopover,
         toggleComposerOptions,
         toggleChatTargetPlatform,
+        ensureYoutubeTargetIfActive,
         onLiveChatPlatformSelectChange,
         connectUnconnectedChatTargets,
         onLiveChatRoleChange,

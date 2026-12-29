@@ -48,9 +48,12 @@
         .timer-banner {
             position: absolute;
             top: 25px;
-            left: 35px;
+            left: 8px;
+            right: 8px;
+            width: calc(100% - 16px);
             display: none;
             align-items: center;
+            justify-content: space-between;
             gap: 18px;
             background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(69, 10, 10, 0.94) 100%);
             border: 2.5px solid #ff4d4f;
@@ -245,9 +248,9 @@
             position: absolute;
             top: 25px;
             bottom: auto;
-            left: 35px;
-            right: 35px;
-            width: calc(100% - 70px);
+            left: 8px;
+            right: 8px;
+            width: calc(100% - 16px);
             display: none;
             background: linear-gradient(135deg, rgba(15, 23, 42, 0.95) 0%, rgba(23, 37, 84, 0.92) 100%);
             border: 2px solid rgba(99, 102, 241, 0.75);
@@ -488,8 +491,9 @@
             position: absolute;
             top: 180px;
             bottom: auto;
-            left: 35px;
-            right: 35px;
+            left: 8px;
+            right: 8px;
+            width: calc(100% - 16px);
             background: linear-gradient(135deg, rgba(8, 15, 32, 0.96) 0%, rgba(15, 23, 42, 0.95) 60%, rgba(8, 47, 73, 0.92) 100%);
             border: 2.5px solid rgba(56, 189, 248, 0.85);
             border-radius: 20px;
@@ -627,23 +631,23 @@
         /* 소개 상품 핀 카드 위치 변형 */
         .pinned-product-card.pos-top-left {
             top: 25px;
-            left: 35px;
-            right: 35px;
-            width: calc(100% - 70px);
+            left: 8px;
+            right: 8px;
+            width: calc(100% - 16px);
             bottom: auto;
         }
         .pinned-product-card.pos-bottom-left {
             bottom: 35px;
-            left: 35px;
-            right: 35px;
-            width: calc(100% - 70px);
+            left: 8px;
+            right: 8px;
+            width: calc(100% - 16px);
             top: auto;
         }
         .pinned-product-card.pos-bottom-right {
             bottom: 35px;
-            right: 35px;
-            left: 35px;
-            width: calc(100% - 70px);
+            right: 8px;
+            left: 8px;
+            width: calc(100% - 16px);
             top: auto;
         }
 
@@ -774,10 +778,10 @@
         }
         body.aspect-9-16 .pinned-product-card {
             position: absolute !important;
-            width: calc(100% - 48px) !important;
+            width: calc(100% - 16px) !important;
             max-width: none !important;
-            left: 24px !important;
-            right: 24px !important;
+            left: 8px !important;
+            right: 8px !important;
             top: 28px;
             bottom: auto !important;
             padding: calc(9px * var(--product-scale)) calc(14px * var(--product-scale));
@@ -789,8 +793,9 @@
         body.aspect-9-16 .pinned-product-card.pos-top-left {
             top: 28px;
             bottom: auto !important;
-            left: 24px !important;
-            right: 24px !important;
+            left: 8px !important;
+            right: 8px !important;
+            width: calc(100% - 16px) !important;
         }
         body.aspect-9-16 .pinned-img {
             width: calc(118px * var(--product-scale)) !important;
@@ -825,8 +830,9 @@
             font-size: calc(1.48rem * var(--product-scale)) !important;
         }
         body.aspect-9-16 .bottom-ticker-bar {
-            left: 24px !important;
-            right: 24px !important;
+            left: 8px !important;
+            right: 8px !important;
+            width: calc(100% - 16px) !important;
             top: 200px;
             bottom: auto !important;
             height: auto !important;
@@ -846,8 +852,9 @@
         }
         body.aspect-9-16 .timer-banner {
             top: 28px;
-            left: 24px !important;
-            right: 24px !important;
+            left: 8px !important;
+            right: 8px !important;
+            width: calc(100% - 16px) !important;
             justify-content: space-between;
             padding: 16px 28px 16px 20px !important;
             border-radius: 60px !important;
@@ -899,11 +906,11 @@
 
         /* 1:1 정방형 피드 라이브 */
         body.aspect-1-1 .pinned-product-card {
-            width: calc(100% - 60px);
+            width: calc(100% - 16px);
             top: 25px;
             bottom: auto;
-            left: 30px;
-            right: 30px;
+            left: 8px;
+            right: 8px;
         }
 
         /* 6-3. 📊 유튜브 송출 프레임(FPS/누적 프레임) & 실시간 음량(LED VU + 이퀄라이저) 오버레이 HUD */

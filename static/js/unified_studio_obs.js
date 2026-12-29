@@ -4002,8 +4002,9 @@
                 const studioTickerMsg = (document.getElementById('tickerInput')?.value || '').trim();
                 activeTickerText = studioTickerMsg || iframeTickerMsg || '';
                 if (activeTickerText) {
-                    const tkMarginX = Math.round((isVert ? 24 : 30) * resScale);
-                    const tkW = targetW - tkMarginX * 2;
+                    const tkMarginX = Math.round(8 * resScale);
+                    const tkPadX = Math.round(18 * resScale);
+                    const tkW = Math.max(200, targetW - tkMarginX * 2);
                     const tkH = Math.round((isVert ? 80 : 68) * tScale);
                     const tkX = tkMarginX;
                     const tkY = Math.round((isVert ? 24 : 20) * resScale);
@@ -4013,11 +4014,11 @@
                     ctx.fillStyle = isWhiteTheme ? '#0f172a' : '#f8fafc';
                     ctx.font = `800 ${Math.round((isVert ? 21 : 19) * tScale)}px Pretendard, sans-serif`;
                     ctx.textBaseline = 'middle';
-                    const lines = wrapCanvasLines(ctx, activeTickerText, tkW - 40, 2);
-                    if (lines.length === 1) ctx.fillText(lines[0], tkX + 20, tkY + tkH / 2);
+                    const lines = wrapCanvasLines(ctx, activeTickerText, tkW - tkPadX * 2, 2);
+                    if (lines.length === 1) ctx.fillText(lines[0], tkX + tkPadX, tkY + tkH / 2);
                     else if (lines.length >= 2) {
-                        ctx.fillText(lines[0], tkX + 20, tkY + tkH / 2 - 12 * tScale);
-                        ctx.fillText(lines[1], tkX + 20, tkY + tkH / 2 + 12 * tScale);
+                        ctx.fillText(lines[0], tkX + tkPadX, tkY + tkH / 2 - 12 * tScale);
+                        ctx.fillText(lines[1], tkX + tkPadX, tkY + tkH / 2 + 12 * tScale);
                     }
                     ctx.textBaseline = 'alphabetic';
                     topUsedY = tkY + tkH + Math.round(12 * resScale);
@@ -4049,8 +4050,9 @@
                     const lblW = ctx.measureText(tmLabel).width;
                     ctx.font = tmDigitFont;
                     const digW = ctx.measureText(tmDigits).width;
-                    const tmW = Math.min(targetW - Math.round(40 * resScale), Math.round(lblW + digW + tmPadX * 2 + 18 * resScale));
-                    const tmX = Math.round((targetW - tmW) / 2);
+                    const tmMarginX = Math.round(8 * resScale);
+                    const tmW = Math.max(200, targetW - tmMarginX * 2);
+                    const tmX = tmMarginX;
                     const tmY = topUsedY;
                     fillAndStrokeRoundRect(ctx, tmX, tmY, tmW, tmH, Math.round(tmH / 2), tmBg, tmBorder, Math.max(2, Math.round(2.5 * resScale)));
                     ctx.textBaseline = 'middle';
@@ -4087,19 +4089,17 @@
                     const stk = Number(o.stock || 0);
                     sizeSeen.set(sz, (sizeSeen.get(sz) || 0) + stk);
                 });
-                sizeSeen.forEach((stk, sz) => { if (sizeEntries.length < 4) sizeEntries.push({ sz, stk }); });
+                sizeSeen.forEach((stk, sz) => { if (sizeEntries.length < 6) sizeEntries.push({ sz, stk }); });
 
                 const pad = Math.round(14 * pScale);
-                const thumbSize = Math.round(92 * pScale);
-                const cardW = Math.min(targetW - Math.round(36 * resScale), Math.round((isVert ? 330 : 390) * pScale));
-                const cardH = Math.round((sizeEntries.length > 0 ? 168 : 138) * pScale);
-                const marginX = Math.round(20 * resScale);
-                let cardX = marginX;
-                if (pPos.includes('right')) cardX = targetW - cardW - marginX;
+                const thumbSize = Math.round((isVert ? 98 : 108) * pScale);
+                const marginX = Math.round(8 * resScale);
+                const cardW = Math.max(200, targetW - marginX * 2);
+                const cardH = Math.round((sizeEntries.length > 0 ? 168 : 142) * pScale);
+                const cardX = marginX;
                 let cardY = pPos.includes('bottom')
                     ? (targetH - cardH - Math.round(28 * resScale))
                     : Math.max(Math.round(24 * resScale), topUsedY);
-                cardX = Math.max(8, Math.min(targetW - cardW - 8, cardX));
                 cardY = Math.max(8, Math.min(targetH - cardH - 8, cardY));
 
                 const cardBg = isWhiteTheme ? 'rgba(255, 255, 255, 0.96)' : 'rgba(15, 23, 42, 0.93)';
@@ -4146,7 +4146,7 @@
                 }
 
                 // 우측 정보 영역
-                const tx = imgX + thumbSize + Math.round(12 * pScale);
+                const tx = imgX + thumbSize + Math.round(16 * pScale);
                 const maxTw = cardX + cardW - pad - tx;
                 const pNum = activePinnedProduct.num || activePinnedProduct.db_id || 1;
                 const pName = `${pNum}번. ${activePinnedProduct.name || ''}`;
@@ -4526,6 +4526,9 @@
             const igChat = data.instagram_chat || {};
             const igRtmp = data.instagram_rtmp || {};
             const anyRtmpActive = !!(rtmp.active || ttRtmp.active || igRtmp.active);
+            if (global.UnifiedBroadcast && typeof global.UnifiedBroadcast.ensureYoutubeTargetIfActive === 'function') {
+                global.UnifiedBroadcast.ensureYoutubeTargetIfActive(Boolean(rtmp.active || chat.active));
+            }
             const primaryRtmp = rtmp.active ? rtmp : (ttRtmp.active ? ttRtmp : (igRtmp.active ? igRtmp : rtmp));
 
             ytTelemetryState.active = anyRtmpActive;
@@ -6529,6 +6532,135 @@
         } catch (e) {}
     }
 
+    // =========================================================================
+    // 🔑 YouTube Data API v3 (Google OAuth 2.0) 공식 채팅 직송 설정 UI
+    // =========================================================================
+    function renderYouTubeOAuthStatus(cfg) {
+        if (!cfg || typeof cfg !== 'object') return;
+        const badge = document.getElementById('ytOAuthStatusBadge');
+        const cidEl = document.getElementById('ytOAuthClientIdInput');
+        const csecEl = document.getElementById('ytOAuthClientSecretInput');
+        const redirEl = document.getElementById('ytOAuthRedirectUri');
+        const btnDis = document.getElementById('btnYtOAuthDisconnect');
+        const chInfo = document.getElementById('ytOAuthChannelInfo');
+        if (cidEl && document.activeElement !== cidEl && cfg.client_id !== undefined) {
+            cidEl.value = cfg.client_id || '';
+        }
+        if (csecEl && cfg.has_client_secret && !csecEl.value) {
+            csecEl.placeholder = '저장됨 (변경 시에만 새 값 입력)';
+        }
+        if (redirEl && cfg.redirect_uri) {
+            redirEl.value = cfg.redirect_uri;
+        }
+        if (badge) {
+            if (cfg.connected) {
+                badge.innerText = 'API 연동됨';
+                badge.style.background = '#dcfce7';
+                badge.style.color = '#166534';
+            } else if (cfg.configured) {
+                badge.innerText = '인증 대기';
+                badge.style.background = '#fef3c7';
+                badge.style.color = '#92400e';
+            } else {
+                badge.innerText = '미연동';
+                badge.style.background = '';
+                badge.style.color = '';
+            }
+        }
+        if (btnDis) btnDis.style.display = cfg.connected ? 'inline-flex' : 'none';
+        if (chInfo) {
+            if (cfg.connected) {
+                chInfo.style.display = 'block';
+                chInfo.innerText = cfg.channel_title
+                    ? `✅ 연동 채널: ${cfg.channel_title} (클라우드 직송 활성)`
+                    : '✅ YouTube API 연동 완료 (클라우드 직송 활성)';
+            } else {
+                chInfo.style.display = 'none';
+            }
+        }
+    }
+
+    async function loadYouTubeOAuthConfig() {
+        try {
+            const { ok, data } = await safeFetchJson('/api/youtube/oauth/config');
+            if (ok && data && data.status === 'ok') {
+                renderYouTubeOAuthStatus(data);
+            }
+        } catch (e) {}
+    }
+
+    async function saveYouTubeOAuthConfig() {
+        const cid = (document.getElementById('ytOAuthClientIdInput')?.value || '').trim();
+        const csec = (document.getElementById('ytOAuthClientSecretInput')?.value || '').trim();
+        const payload = { client_id: cid };
+        if (csec) payload.client_secret = csec;
+        try {
+            const { ok, data } = await safeFetchJson('/api/youtube/oauth/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            if (ok && data && data.status === 'ok') {
+                const csecEl = document.getElementById('ytOAuthClientSecretInput');
+                if (csecEl) csecEl.value = '';
+                renderYouTubeOAuthStatus(data);
+                if (typeof toast === 'function') toast('✅ YouTube OAuth 설정이 저장되었습니다.');
+            } else if (typeof toast === 'function') {
+                toast((data && data.message) || 'YouTube OAuth 설정 저장 실패');
+            }
+        } catch (e) {}
+    }
+
+    async function startYouTubeOAuthFlow() {
+        const cid = (document.getElementById('ytOAuthClientIdInput')?.value || '').trim();
+        const csec = (document.getElementById('ytOAuthClientSecretInput')?.value || '').trim();
+        if (cid || csec) {
+            await saveYouTubeOAuthConfig();
+        }
+        const base = (window.StudioCommon && typeof window.StudioCommon.getObsBaseUrl === 'function')
+            ? window.StudioCommon.getObsBaseUrl()
+            : (window.__OBS_BASE_URL__ || '');
+        const authUrl = `${base}/api/youtube/oauth/authorize`;
+        global.open(authUrl, 'yt_oauth_popup', 'width=540,height=680,menubar=no,toolbar=no,location=no');
+    }
+
+    async function disconnectYouTubeOAuth() {
+        try {
+            const { ok, data } = await safeFetchJson('/api/youtube/oauth/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ disconnect: true }),
+            });
+            if (ok && data && data.status === 'ok') {
+                renderYouTubeOAuthStatus(data);
+                if (typeof toast === 'function') toast('YouTube OAuth 연동이 해제되었습니다.');
+            }
+        } catch (e) {}
+    }
+
+    function copyYouTubeOAuthRedirectUri() {
+        const el = document.getElementById('ytOAuthRedirectUri');
+        if (!el || !el.value) return;
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(el.value).then(() => {
+                if (typeof toast === 'function') toast('📋 리디렉션 URI가 복사되었습니다.');
+            }).catch(() => {});
+        }
+    }
+
+    global.addEventListener('message', (evt) => {
+        if (evt && evt.data && evt.data.type === 'YT_OAUTH_CONNECTED') {
+            loadYouTubeOAuthConfig();
+            if (typeof toast === 'function') toast('✅ YouTube 공식 채팅 API(OAuth) 연동이 완료되었습니다.');
+        }
+    });
+
+    global.loadYouTubeOAuthConfig = loadYouTubeOAuthConfig;
+    global.saveYouTubeOAuthConfig = saveYouTubeOAuthConfig;
+    global.startYouTubeOAuthFlow = startYouTubeOAuthFlow;
+    global.disconnectYouTubeOAuth = disconnectYouTubeOAuth;
+    global.copyYouTubeOAuthRedirectUri = copyYouTubeOAuthRedirectUri;
+
     // 초기 구동 (다중모니터 ?mode=window broadcast 보조 창에서는 오디오·카메라·RTMP 자동 기동 방지)
     global.addEventListener('DOMContentLoaded', () => {
         try { initAudioScope(); } catch (e) {}
@@ -6549,6 +6681,7 @@
         initCloudMallHeaderLink();
         syncYouTubeDirectStatus();
         loadVdoNinjaConfig();
+        loadYouTubeOAuthConfig();
         syncStudioHostViewMode();
 
         if (!isSubWindowRole()) {
