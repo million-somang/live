@@ -25,8 +25,9 @@ UPLOAD_REVIEWS_DIR = os.path.abspath(
     os.getenv("MALL_REVIEW_UPLOAD_DIR", "").strip() or _DEFAULT_UPLOAD_REVIEWS_DIR
 )
 os.makedirs(UPLOAD_REVIEWS_DIR, exist_ok=True)
-_ALLOWED_REVIEW_IMAGE_EXTS = {"png", "jpg", "jpeg", "webp", "gif"}
+_ALLOWED_REVIEW_IMAGE_EXTS = {"png", "jpg", "jpeg", "jfif", "webp", "gif", "bmp"}
 _MAX_REVIEW_IMAGE_BYTES = 5 * 1024 * 1024
+_MAX_REVIEW_IMAGE_INPUT_BYTES = 15 * 1024 * 1024
 
 
 def _get_upload_reviews_dir() -> str:
@@ -422,17 +423,24 @@ def api_review_upload_image():
     if ext not in _ALLOWED_REVIEW_IMAGE_EXTS:
         return jsonify({"status": "error", "message": "PNG, JPG, JPEG, WEBP, GIF 형식의 이미지만 업로드할 수 있습니다."}), 400
 
-    raw_bytes = file_obj.read(_MAX_REVIEW_IMAGE_BYTES + 1)
-    ok_img, img_err = _validate_review_image_bytes(raw_bytes, ext)
+    raw_bytes = file_obj.read(_MAX_REVIEW_IMAGE_INPUT_BYTES + 1)
+    ok_img, norm_bytes, final_ext, img_err = mall_common.normalize_and_validate_uploaded_image(
+        raw_bytes,
+        ext,
+        max_input_bytes=_MAX_REVIEW_IMAGE_INPUT_BYTES,
+        max_output_bytes=_MAX_REVIEW_IMAGE_BYTES,
+        allowed_formats=("JPEG", "PNG", "WEBP", "GIF"),
+        label="리뷰 이미지",
+    )
     if not ok_img:
         return jsonify({"status": "error", "message": img_err}), 400
 
     upload_dir = _get_upload_reviews_dir()
     os.makedirs(upload_dir, exist_ok=True)
-    safe_filename = f"{uuid.uuid4().hex}.{ext}"
+    safe_filename = f"{uuid.uuid4().hex}.{final_ext}"
     save_path = os.path.join(upload_dir, safe_filename)
     with open(save_path, "wb") as f:
-        f.write(raw_bytes)
+        f.write(norm_bytes)
 
     url = f"/static/uploads/reviews/{safe_filename}"
     return jsonify({

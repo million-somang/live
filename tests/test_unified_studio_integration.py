@@ -906,8 +906,8 @@ def test_unified_studio_cache_busters_present(isolated_env):
     assert "/static/js/local_agent_bridge.js?v=20261229f" in root_html
     assert "/static/js/unified_studio_obs.js?v=20261229g" in root_html
     assert re.search(r"/static/js/studio_assist\.js\?v=[0-9a-zA-Z]+", root_html)
-    assert "/static/js/unified_studio_broadcast.js?v=20261229f" in root_html
-    assert "/static/css/unified_studio.css?v=20261228d" in root_html
+    assert "/static/js/unified_studio_broadcast.js?v=20261229h" in root_html
+    assert "/static/css/unified_studio.css?v=20261229h" in root_html
 
     r_root_host = admin_client.get("/host")
     assert r_root_host.status_code == 200
@@ -922,8 +922,8 @@ def test_unified_studio_cache_busters_present(isolated_env):
     assert "/static/js/local_agent_bridge.js?v=20261229f" in tenant_html
     assert "/static/js/unified_studio_obs.js?v=20261229g" in tenant_html
     assert re.search(r"/static/js/studio_assist\.js\?v=[0-9a-zA-Z]+", tenant_html)
-    assert "/static/js/unified_studio_broadcast.js?v=20261229f" in tenant_html
-    assert "/static/css/unified_studio.css?v=20261228d" in tenant_html
+    assert "/static/js/unified_studio_broadcast.js?v=20261229h" in tenant_html
+    assert "/static/css/unified_studio.css?v=20261229h" in tenant_html
 
     r_tenant_host = t_client.get("/guest1/obs/host")
     assert r_tenant_host.status_code == 200

@@ -801,6 +801,199 @@
         }
     }
 
+    let ytModalPollTimer = null;
+    let ytModalAwaitingConnect = false;
+    let ytModalPrevConnected = false;
+
+    function getYoutubeModalSuppressFlag() {
+        try {
+            return sessionStorage.getItem('yt_outbound_modal_suppress') === '1';
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function toggleYtModalSuppressAuto(checked) {
+        try {
+            if (checked) {
+                sessionStorage.setItem('yt_outbound_modal_suppress', '1');
+            } else {
+                sessionStorage.removeItem('yt_outbound_modal_suppress');
+            }
+        } catch (e) {}
+    }
+
+    function syncYoutubeOutboundModalStatusUI() {
+        const ytInfo = (latestOutboundChannels && latestOutboundChannels.YOUTUBE) || {};
+        const st = String(ytInfo.state || 'NOT_CONNECTED').toUpperCase();
+        const isConn = !!(ytInfo.connected || st === 'READY');
+        const pendingCnt = Number(ytInfo.pending_retry_count || 0);
+
+        const stEl = document.getElementById('ytModalConnStatusText');
+        if (stEl) {
+            stEl.classList.remove('is-off', 'is-login', 'is-ready');
+            if (isConn) {
+                stEl.classList.add('is-ready');
+                stEl.innerText = ytInfo.via === 'youtube_oauth_api'
+                    ? '✅ YouTube API 연동됨'
+                    : '✅ 이 PC Chrome 연결됨';
+            } else if (st === 'LOGIN_REQUIRED') {
+                stEl.classList.add('is-login');
+                stEl.innerText = '🟡 로그인 대기 중 (PC Chrome에서 로그인 완료해 주세요)';
+            } else {
+                stEl.classList.add('is-off');
+                stEl.innerText = '⚪ 미연결 (관리자 채팅이 유튜브에 전송되지 않음)';
+            }
+        }
+
+        const pendEl = document.getElementById('ytModalPendingCount');
+        if (pendEl) {
+            if (pendingCnt > 0) {
+                pendEl.style.display = 'inline-flex';
+                pendEl.innerText = `⏳ 자동 재전송 대기 ${pendingCnt}건`;
+            } else {
+                pendEl.style.display = 'none';
+            }
+        }
+
+        const chk = document.getElementById('chkYtModalSuppressAuto');
+        if (chk) chk.checked = getYoutubeModalSuppressFlag();
+
+        const modal = document.getElementById('ytOutboundConnectModal');
+        const modalOpen = !!(modal && modal.classList.contains('active'));
+        if (modalOpen && isConn && (ytModalAwaitingConnect || !ytModalPrevConnected)) {
+            ytModalAwaitingConnect = false;
+            closeYoutubeOutboundConnectModal();
+            if (typeof toast === 'function') {
+                toast('✅ 유튜브 연결 완료! 대기 중이던 관리자 채팅을 자동 전송했습니다.');
+            }
+            scheduleFastOutboundStatusRefresh();
+        }
+        ytModalPrevConnected = isConn;
+    }
+
+    function openYoutubeOutboundConnectModal(reason) {
+        const modal = document.getElementById('ytOutboundConnectModal');
+        if (!modal) return;
+        const ytInfo = (latestOutboundChannels && latestOutboundChannels.YOUTUBE) || {};
+        ytModalPrevConnected = !!(ytInfo.connected || String(ytInfo.state || '').toUpperCase() === 'READY');
+        if (reason === 'LOGIN_REQUIRED') ytModalAwaitingConnect = true;
+        syncYoutubeOutboundModalStatusUI();
+        modal.classList.add('active');
+        modal.style.display = 'flex';
+        if (ytModalPollTimer) {
+            clearInterval(ytModalPollTimer);
+            ytModalPollTimer = null;
+        }
+        ytModalPollTimer = setInterval(() => {
+            const m = document.getElementById('ytOutboundConnectModal');
+            if (!m || !m.classList.contains('active')) {
+                clearInterval(ytModalPollTimer);
+                ytModalPollTimer = null;
+                return;
+            }
+            fetchDashboardData(true);
+        }, 1500);
+    }
+
+    function closeYoutubeOutboundConnectModal() {
+        const modal = document.getElementById('ytOutboundConnectModal');
+        if (modal) {
+            modal.classList.remove('active');
+            modal.style.display = 'none';
+        }
+        if (ytModalPollTimer) {
+            clearInterval(ytModalPollTimer);
+            ytModalPollTimer = null;
+        }
+    }
+
+    async function triggerYoutubePcChromeLoginFromModal() {
+        const btn = document.getElementById('btnYtModalPcLogin');
+        if (btn) btn.disabled = true;
+        ytModalAwaitingConnect = true;
+        try {
+            const { ok, data } = await safeFetchJson('/api/chat/outbound/connect', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ platforms: ['YOUTUBE'] }),
+            });
+            if (ok && data.status === 'ok') {
+                if (data.outbound_channels) updateChatOutboundChannelDots(data.outbound_channels);
+                toast(data.message || '🖥️ 이 PC Chrome 유튜브 로그인 창을 열었습니다. 로그인 완료 시 대기 채팅이 자동 전송됩니다.');
+            } else {
+                toast((data && data.message) || 'PC Chrome 유튜브 로그인 창 열기에 실패했습니다.');
+            }
+        } catch (err) {
+            toast('PC Chrome 연결 오류: ' + err.message);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function triggerYoutubeOAuthFromModal() {
+        const btn = document.getElementById('btnYtModalOAuth');
+        if (btn) btn.disabled = true;
+        try {
+            const { ok, data } = await safeFetchJson('/api/youtube/oauth/config');
+            if (ok && data && data.status === 'ok' && data.client_id_configured && data.client_secret_configured) {
+                ytModalAwaitingConnect = true;
+                if (typeof global.startYouTubeOAuthFlow === 'function') {
+                    global.startYouTubeOAuthFlow();
+                    toast('☁️ Google OAuth 인증 창을 열었습니다. 완료 즉시 대기 채팅이 자동 전송됩니다.');
+                    return;
+                }
+            }
+        } catch (e) {} finally {
+            if (btn) btn.disabled = false;
+        }
+        closeYoutubeOutboundConnectModal();
+        const acc = document.getElementById('ytOAuthAccordion');
+        if (acc) {
+            acc.open = true;
+            try {
+                acc.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            } catch (e) {}
+        }
+        toast('🔑 Google OAuth Client ID·Secret을 1회 저장한 뒤 [구글 계정 1회 인증]을 눌러 주세요.');
+    }
+
+    async function retryOutboundChat(chatId, platform) {
+        const plat = String(platform || 'YOUTUBE').toUpperCase();
+        const body = { platform: plat };
+        if (chatId !== undefined && chatId !== null && String(chatId).trim() !== '') {
+            const nId = Number(chatId);
+            if (Number.isFinite(nId) && nId > 0) body.chat_id = nId;
+        }
+        try {
+            const { ok, data } = await safeFetchJson('/api/chat/outbound/retry', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+            if (!ok || data.status === 'error') {
+                toast((data && data.message) || '재전송 요청에 실패했습니다.');
+                return;
+            }
+            if (data.outbound_channels) updateChatOutboundChannelDots(data.outbound_channels);
+            if (Array.isArray(data.recent_chats)) {
+                mergeChatsIntoCache(data.recent_chats);
+                renderChatStream(true);
+            }
+            if (data.retried) {
+                toast(`⏳ ${OUTBOUND_LABEL_MAP[plat] || plat} 채팅을 다시 전송하고 있습니다.`);
+                scheduleFastOutboundStatusRefresh();
+            } else if (Array.isArray(data.unconnected_platforms) && data.unconnected_platforms.includes('YOUTUBE')) {
+                toast('⚠️ 유튜브가 아직 미연결 상태입니다. 먼저 로그인 또는 OAuth를 연결해 주세요.');
+                openYoutubeOutboundConnectModal('NOT_CONNECTED');
+            } else {
+                toast('재전송 요청이 처리되었습니다.');
+            }
+        } catch (err) {
+            toast('재전송 오류: ' + err.message);
+        }
+    }
+
     function updateChatOutboundChannelDots(outboundChannels) {
         if (!outboundChannels || typeof outboundChannels !== 'object') return;
         latestOutboundChannels = outboundChannels;
@@ -827,6 +1020,7 @@
             }
         });
         updateChatTargetConnectHintVisibility();
+        syncYoutubeOutboundModalStatusUI();
     }
 
     function toggleChatTargetPlatform(target) {
@@ -864,6 +1058,11 @@
             const st = latestOutboundChannels && latestOutboundChannels[p];
             return !st || !st.connected;
         });
+        if (missing.includes('YOUTUBE') && missing.length === 1) {
+            const ytState = String((latestOutboundChannels && latestOutboundChannels.YOUTUBE && latestOutboundChannels.YOUTUBE.state) || 'NOT_CONNECTED').toUpperCase();
+            openYoutubeOutboundConnectModal(ytState);
+            return;
+        }
         const targets = missing.length > 0 ? missing : Array.from(OUTBOUND_SNS_LIST);
         const hintBtn = document.getElementById('btnChatTargetConnectHint');
         if (hintBtn) hintBtn.disabled = true;
@@ -886,10 +1085,12 @@
         }
     }
 
-    function renderOutboundStatusBadgesHtml(outboundStatus) {
+    function renderOutboundStatusBadgesHtml(outboundStatus, chatId) {
         if (!outboundStatus || typeof outboundStatus !== 'object') return '';
         const entries = Object.entries(outboundStatus).filter(([k, v]) => k && v && typeof v === 'object');
         if (entries.length === 0) return '';
+        const numericId = Number(chatId);
+        const safeChatIdArg = (Number.isFinite(numericId) && numericId > 0) ? String(numericId) : 'null';
         return entries.map(([pKey, info]) => {
             const plat = String(pKey).toUpperCase();
             const icon = OUTBOUND_ICON_MAP[plat] || '📡';
@@ -897,25 +1098,39 @@
             const st = String(info.status || '').toUpperCase();
             let cls = 'chat-outbound-pill';
             let badgeText = info.detail || st;
+            let clickAttr = '';
             if (st === 'SENT') {
                 cls += ' is-sent';
                 const latStr = (typeof info.latency_ms === 'number' && !isNaN(info.latency_ms)) ? ` ${Math.round(info.latency_ms)}ms` : '';
-                badgeText = `✓ 완료${latStr}`;
+                badgeText = `✅ ${name} 전송됨${latStr}`;
             } else if (st === 'QUEUED') {
                 cls += ' is-queued';
-                badgeText = '⏳ 발송중';
+                badgeText = `⏳ ${name} 전송중`;
             } else if (st === 'LOGIN_REQUIRED') {
-                cls += ' is-unconnected';
-                badgeText = '🟡 로그인 필요';
+                cls += ' is-login-wait is-actionable';
+                if (plat === 'YOUTUBE') {
+                    badgeText = '🟡 유튜브 로그인 대기 · 클릭';
+                    clickAttr = ` onclick="openYoutubeOutboundConnectModal('LOGIN_REQUIRED')"`;
+                } else {
+                    badgeText = `🟡 ${name} 로그인 필요`;
+                }
             } else if (st === 'NOT_CONNECTED') {
-                cls += ' is-unconnected';
-                badgeText = '⚪ 미연결';
+                cls += ' is-unconnected is-actionable';
+                if (plat === 'YOUTUBE') {
+                    badgeText = '⚠️ 유튜브 미전송 · 연결 필요';
+                    clickAttr = ` onclick="openYoutubeOutboundConnectModal('NOT_CONNECTED')"`;
+                } else {
+                    badgeText = `⚪ ${name} 미연결`;
+                }
             } else if (st === 'FAILED') {
-                cls += ' is-failed';
-                badgeText = '⚠️ 실패';
+                cls += ' is-failed is-actionable';
+                badgeText = `❌ ${name} 전송 실패 · 재시도`;
+                clickAttr = ` onclick="retryOutboundChat(${safeChatIdArg}, '${escapeHtml(plat)}')"`;
+            } else {
+                badgeText = `${icon} ${name} ${badgeText}`;
             }
             const titleAttr = escapeHtml(info.detail || badgeText);
-            return `<span class="${cls}" title="${titleAttr}">${icon} ${escapeHtml(name)} ${escapeHtml(badgeText)}</span>`;
+            return `<span class="${cls}" title="${titleAttr}"${clickAttr}>${escapeHtml(badgeText)}</span>`;
         }).join('');
     }
 
@@ -1072,7 +1287,7 @@
         const originTargetText = OUTBOUND_SNS_LIST.includes(originPlatUp)
             ? ` · ${OUTBOUND_ICON_MAP[originPlatUp]} ${OUTBOUND_LABEL_MAP[originPlatUp]}로 발송`
             : '';
-        const outboundBadgesInner = renderOutboundStatusBadgesHtml(chat.outbound_status);
+        const outboundBadgesInner = renderOutboundStatusBadgesHtml(chat.outbound_status, chat.db_id || chat.id);
         const outboundBadgesBlock = `<div class="chat-outbound-badges" id="outboundBadges_${safeChatAttrId}"${outboundBadgesInner ? '' : ' style="display:none;"'}>${outboundBadgesInner}</div>`;
         const inlineReplyBlock = `
             <div id="replyBox_${safeChatAttrId}" class="inline-reply-box" style="display: none;">
@@ -1175,7 +1390,7 @@
                         prev.outbound_status = c.outbound_status;
                         const badgeContainer = document.getElementById(`outboundBadges_${cid}`);
                         if (badgeContainer) {
-                            const html = renderOutboundStatusBadgesHtml(c.outbound_status);
+                            const html = renderOutboundStatusBadgesHtml(c.outbound_status, c.db_id || c.id || cid);
                             badgeContainer.innerHTML = html;
                             badgeContainer.style.display = html ? 'inline-flex' : 'none';
                         } else {
@@ -1793,7 +2008,13 @@
             const queuedCount = (Array.isArray(data.target_platforms) ? data.target_platforms.length : 0) - unconn.length;
             if (unconn.length > 0 && mode !== 'VIEWER') {
                 const unconnNames = unconn.map((p) => OUTBOUND_LABEL_MAP[p] || p).join('·');
-                if (queuedCount > 0) {
+                if (unconn.includes('YOUTUBE')) {
+                    const ytReason = String((data.outbound_status && data.outbound_status.YOUTUBE && data.outbound_status.YOUTUBE.status) || 'NOT_CONNECTED').toUpperCase();
+                    toast(`⚠️ 유튜브 미전송 — 연결 완료 시 방금 보낸 채팅이 자동 재전송됩니다.`);
+                    if (!getYoutubeModalSuppressFlag()) {
+                        openYoutubeOutboundConnectModal(ytReason);
+                    }
+                } else if (queuedCount > 0) {
                     toast(`✅ ${queuedCount}개 SNS 발송 중 · ${unconnNames}는 미연결로 건너뛰었습니다. (상단 연결 버튼 클릭)`);
                 } else {
                     toast(`ℹ️ 내부 채팅 기록 완료 · ${unconnNames} 내장 브라우저가 미연결 상태입니다.`);
@@ -2177,7 +2398,7 @@
                 if (data.outbound_channels) updateChatOutboundChannelDots(data.outbound_channels);
                 const badgeContainer = document.getElementById(`outboundBadges_${chatId}`);
                 if (badgeContainer && data.outbound_status) {
-                    const bHtml = renderOutboundStatusBadgesHtml(data.outbound_status);
+                    const bHtml = renderOutboundStatusBadgesHtml(data.outbound_status, chatId);
                     badgeContainer.innerHTML = bHtml;
                     badgeContainer.style.display = bHtml ? 'inline-flex' : 'none';
                 }
@@ -2875,6 +3096,12 @@
         ensureYoutubeTargetIfActive,
         onLiveChatPlatformSelectChange,
         connectUnconnectedChatTargets,
+        openYoutubeOutboundConnectModal,
+        closeYoutubeOutboundConnectModal,
+        triggerYoutubePcChromeLoginFromModal,
+        triggerYoutubeOAuthFromModal,
+        retryOutboundChat,
+        toggleYtModalSuppressAuto,
         onLiveChatRoleChange,
         handleLiveChatInputKey,
         setQuickLiveChat,
@@ -3284,6 +3511,20 @@
             document.getElementById('arFormTitle').innerText = '💾 질문·답변으로 새 규칙 저장';
         } catch (e) {}
     }
+
+    global.addEventListener('message', (evt) => {
+        if (evt && evt.data && evt.data.type === 'YT_OAUTH_CONNECTED') {
+            ytModalAwaitingConnect = false;
+            closeYoutubeOutboundConnectModal();
+            fetchDashboardData(true);
+            const flushedN = Number(evt.data.flushed || 0);
+            if (typeof toast === 'function') {
+                toast(flushedN > 0
+                    ? `✅ YouTube OAuth 연결 완료! 대기 중이던 관리자 채팅 ${flushedN}건을 자동 전송했습니다.`
+                    : '✅ YouTube OAuth 연결 완료! 이제 관리자 채팅이 클라우드에서 직접 전송됩니다.');
+            }
+        }
+    });
 
     document.addEventListener('DOMContentLoaded', () => {
         syncSoundToggleBtnUI();

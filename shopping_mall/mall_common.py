@@ -224,44 +224,234 @@ def read_request_payload() -> dict:
     return request.form.to_dict()
 
 
+_IMG_FMT_TO_EXT = {
+    "JPEG": "jpg",
+    "PNG": "png",
+    "WEBP": "webp",
+    "GIF": "gif",
+}
+_MAX_IMAGE_PIXELS = 80_000_000
+
+
+def _detect_magic_image_format(raw_bytes: bytes) -> str:
+    if not raw_bytes:
+        return ""
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return "JPEG"
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "PNG"
+    if raw_bytes.startswith(b"GIF87a") or raw_bytes.startswith(b"GIF89a"):
+        return "GIF"
+    if len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        return "WEBP"
+    if raw_bytes.startswith(b"BM"):
+        return "BMP"
+    return ""
+
+
+def _flatten_to_rgb(im):
+    from PIL import Image
+
+    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+        rgba = im.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        return bg
+    if im.mode != "RGB":
+        return im.convert("RGB")
+    return im
+
+
+def _encode_image_to_limit(
+    im,
+    target_fmt: str,
+    out_limit: int,
+    allowed_set: set[str],
+) -> tuple[Optional[bytes], str]:
+    from PIL import Image
+
+    resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
+
+    has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+    save_fmt = target_fmt
+    if save_fmt == "PNG" and not has_alpha and "JPEG" in allowed_set:
+        # 불투명 대용량 PNG는 JPEG로 최적화하여 용량 제한 충족
+        save_fmt = "JPEG"
+
+    def _encode_once(img_obj, fmt_name: str, quality: Optional[int] = None) -> bytes:
+        buf = io.BytesIO()
+        if fmt_name == "JPEG":
+            rgb = _flatten_to_rgb(img_obj)
+            rgb.save(buf, format="JPEG", quality=int(quality or 85), optimize=True)
+        elif fmt_name == "WEBP":
+            w_img = img_obj
+            if w_img.mode not in ("RGB", "RGBA"):
+                w_img = w_img.convert("RGBA" if has_alpha else "RGB")
+            w_img.save(buf, format="WEBP", quality=int(quality or 85), method=4)
+        elif fmt_name == "PNG":
+            img_obj.save(buf, format="PNG", optimize=True)
+        else:
+            img_obj.save(buf, format=fmt_name)
+        return buf.getvalue()
+
+    work_img = im
+    for shrink_pass in range(4):
+        if shrink_pass > 0:
+            nw = max(1, int(round(work_img.size[0] * 0.75)))
+            nh = max(1, int(round(work_img.size[1] * 0.75)))
+            work_img = work_img.resize((nw, nh), resample)
+
+        if save_fmt in ("JPEG", "WEBP"):
+            qualities = (88, 82, 75) if shrink_pass == 0 else (75,)
+            for q in qualities:
+                cand = _encode_once(work_img, save_fmt, quality=q)
+                if len(cand) <= out_limit:
+                    return cand, _IMG_FMT_TO_EXT[save_fmt]
+        else:
+            cand = _encode_once(work_img, save_fmt)
+            if len(cand) <= out_limit:
+                return cand, _IMG_FMT_TO_EXT[save_fmt]
+            if save_fmt == "PNG" and "WEBP" in allowed_set:
+                w_cand = _encode_once(work_img, "WEBP", quality=82)
+                if len(w_cand) <= out_limit:
+                    return w_cand, "webp"
+    return None, ""
+
+
+def normalize_and_validate_uploaded_image(
+    raw_bytes: bytes,
+    ext: str,
+    max_input_bytes: int,
+    max_output_bytes: Optional[int] = None,
+    allowed_formats: tuple[str, ...] = ("JPEG", "PNG", "WEBP", "GIF"),
+    label: str = "이미지",
+    max_dimension: int = 2400,
+) -> tuple[bool, bytes, str, str]:
+    """
+    업로드된 이미지의 실제 바이트(매직 시그니처 + Pillow 디코딩)를 검증하고:
+    - 확장자 불일치(예: .jpg 속 WebP/PNG)는 실제 정규 확장자로 안전 저장
+    - 스마트폰 MPO(.jpg) / BMP는 표준 JPEG/PNG로 자동 변환
+    - EXIF 회전(Orientation != 1)은 정방향 자동 보정
+    - 출력 한도 초과 시 종횡비 유지 리사이즈 + 단계적 압축으로 최적화
+    - 비이미지/HTML/악성 파일/디컴프레션 폭탄은 즉시 거부
+    반환: (ok, normalized_bytes, final_ext, error_message)
+    """
+    if not raw_bytes:
+        return False, b"", "", "빈 이미지 파일은 업로드할 수 없습니다."
+    if len(raw_bytes) > max_input_bytes:
+        max_mb = max(1, max_input_bytes // (1024 * 1024))
+        return False, b"", "", f"{label}는 {max_mb}MB 이하만 업로드할 수 있습니다."
+
+    out_limit = int(max_output_bytes) if max_output_bytes is not None else int(max_input_bytes)
+    allowed_set = {str(f or "").upper() for f in allowed_formats if str(f or "").strip()}
+    if not allowed_set:
+        allowed_set = {"JPEG", "PNG", "WEBP", "GIF"}
+
+    magic_fmt = _detect_magic_image_format(raw_bytes)
+    if not magic_fmt:
+        return False, b"", "", "유효한 이미지 파일이 아닙니다. (JPG, PNG, WebP, GIF 파일만 업로드 가능)"
+
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        target_fmt = "JPEG" if magic_fmt == "BMP" else magic_fmt
+        if target_fmt not in allowed_set:
+            return False, b"", "", f"지원하지 않는 {label} 형식입니다."
+        if len(raw_bytes) > out_limit:
+            max_mb = max(1, out_limit // (1024 * 1024))
+            return False, b"", "", f"{label}는 {max_mb}MB 이하만 업로드할 수 있습니다."
+        return True, raw_bytes, _IMG_FMT_TO_EXT.get(target_fmt, "jpg"), ""
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            detected_fmt = str(im.format or "").upper()
+            if not detected_fmt:
+                detected_fmt = magic_fmt
+            if detected_fmt == "MPO":
+                try:
+                    im.seek(0)
+                except Exception:
+                    pass
+                target_fmt = "JPEG"
+            elif detected_fmt == "BMP":
+                target_fmt = "JPEG" if "JPEG" in allowed_set else "PNG"
+            else:
+                target_fmt = detected_fmt
+
+            if target_fmt not in allowed_set:
+                return False, b"", "", f"지원하지 않는 {label} 형식입니다. ({', '.join(sorted(allowed_set))} 가능)"
+
+            w, h = im.size
+            if w <= 0 or h <= 0 or (int(w) * int(h)) > _MAX_IMAGE_PIXELS:
+                return False, b"", "", "해상도가 너무 크거나 손상된 이미지 파일입니다."
+
+            im.load()
+
+            orientation = 1
+            if target_fmt != "GIF":
+                try:
+                    exif = im.getexif()
+                    orientation = int(exif.get(274, 1) or 1)
+                except Exception:
+                    orientation = 1
+
+            needs_reencode = (
+                detected_fmt in ("MPO", "BMP")
+                or (target_fmt != "GIF" and orientation != 1)
+                or len(raw_bytes) > out_limit
+            )
+
+            if not needs_reencode:
+                return True, raw_bytes, _IMG_FMT_TO_EXT[target_fmt], ""
+
+            work_im = im.copy()
+            if target_fmt != "GIF":
+                try:
+                    work_im = ImageOps.exif_transpose(work_im)
+                except Exception:
+                    pass
+
+            cur_w, cur_h = work_im.size
+            resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS")
+            if max_dimension and max_dimension > 0:
+                if cur_h > cur_w * 2 and cur_w > 2000:
+                    # 세로로 긴 상세페이지 이미지는 가로 폭만 제한해 글자 가독성 유지
+                    new_w = min(2000, max_dimension) if max_dimension < 2000 else 2000
+                    new_h = max(1, int(round(cur_h * (new_w / float(cur_w)))))
+                    if new_w < cur_w:
+                        work_im = work_im.resize((new_w, new_h), resample)
+                elif len(raw_bytes) > out_limit and max(cur_w, cur_h) > max_dimension:
+                    work_im.thumbnail((max_dimension, max_dimension), resample)
+                elif max(cur_w, cur_h) > max_dimension and target_fmt != "GIF" and detected_fmt in ("MPO", "BMP"):
+                    work_im.thumbnail((max_dimension, max_dimension), resample)
+
+            if target_fmt == "GIF":
+                if len(raw_bytes) <= out_limit:
+                    return True, raw_bytes, "gif", ""
+                max_mb = max(1, out_limit // (1024 * 1024))
+                return False, b"", "", f"GIF {label}는 {max_mb}MB 이하만 업로드할 수 있습니다."
+
+            out_bytes, final_ext = _encode_image_to_limit(work_im, target_fmt, out_limit, allowed_set)
+            if not out_bytes:
+                max_mb = max(1, out_limit // (1024 * 1024))
+                return False, b"", "", f"{label} 용량을 {max_mb}MB 이하로 최적화하지 못했습니다."
+            return True, out_bytes, final_ext, ""
+    except Exception:
+        return False, b"", "", "손상되었거나 유효하지 않은 이미지 파일입니다."
+
+
 def validate_uploaded_image_bytes(
     raw_bytes: bytes,
     ext: str,
     max_bytes: int,
     label: str = "이미지",
 ) -> tuple[bool, str]:
-    if not raw_bytes:
-        return False, "빈 이미지 파일은 업로드할 수 없습니다."
-    if len(raw_bytes) > max_bytes:
-        max_mb = max(1, max_bytes // (1024 * 1024))
-        return False, f"{label}는 {max_mb}MB 이하만 업로드할 수 있습니다."
-
-    e = str(ext or "").lower()
-    magic_ok = False
-    if e == "png":
-        magic_ok = raw_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-    elif e in ("jpg", "jpeg", "jfif"):
-        magic_ok = raw_bytes.startswith(b"\xff\xd8\xff")
-    elif e == "gif":
-        magic_ok = raw_bytes.startswith(b"GIF87a") or raw_bytes.startswith(b"GIF89a")
-    elif e == "webp":
-        magic_ok = len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP"
-
-    if not magic_ok:
-        return False, "이미지 파일의 실제 헤더가 확장자와 일치하지 않습니다."
-
-    try:
-        from PIL import Image
-
-        expected_fmt = "JPEG" if e in ("jpg", "jpeg", "jfif") else e.upper()
-        with Image.open(io.BytesIO(raw_bytes)) as im:
-            detected_fmt = str(im.format or "").upper()
-            im.verify()
-        if detected_fmt != expected_fmt:
-            return False, "이미지 포맷 검증에 실패했습니다."
-    except ImportError:
-        pass
-    except Exception:
-        return False, "손상되었거나 유효하지 않은 이미지 파일입니다."
-
-    return True, ""
+    ok, _norm, _final_ext, err = normalize_and_validate_uploaded_image(
+        raw_bytes,
+        ext,
+        max_input_bytes=max_bytes,
+        max_output_bytes=max_bytes,
+        allowed_formats=("JPEG", "PNG", "WEBP", "GIF"),
+        label=label,
+    )
+    return ok, err

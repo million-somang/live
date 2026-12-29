@@ -2962,8 +2962,148 @@ _outbound_relay_state = {
 }
 _local_outbound_results_lock = threading.RLock()
 _local_outbound_results_queue = []
+_pending_outbound_retry_lock = threading.RLock()
+_pending_outbound_retry_queue = []
+_PENDING_OUTBOUND_RETRY_TTL_SEC = 300.0
+_PENDING_OUTBOUND_RETRY_MAX = 20
 _yt_oauth_states_lock = threading.RLock()
 _yt_oauth_pending_states = {}
+
+
+def _prune_pending_outbound_retries_unlocked(now_t: float) -> None:
+    cutoff = now_t - _PENDING_OUTBOUND_RETRY_TTL_SEC
+    if _pending_outbound_retry_queue:
+        _pending_outbound_retry_queue[:] = [
+            it for it in _pending_outbound_retry_queue
+            if float(it.get("created_at") or 0.0) >= cutoff
+        ]
+    if len(_pending_outbound_retry_queue) > _PENDING_OUTBOUND_RETRY_MAX:
+        del _pending_outbound_retry_queue[:-_PENDING_OUTBOUND_RETRY_MAX]
+
+
+def _enqueue_pending_outbound_retry(
+    platform: str,
+    message: str,
+    chat_id=None,
+    source: str = "SEND",
+    video_id: str = "",
+    tenant_slug=None,
+    obs_db_path=None,
+) -> bool:
+    p_up = str(platform or "").upper().strip()
+    clean_msg = str(message or "").strip()
+    if p_up not in _OUTBOUND_SNS_PLATFORMS or not clean_msg:
+        return False
+    slug = _current_runtime_slug() if tenant_slug is None else str(tenant_slug or "").strip()
+    if obs_db_path is None:
+        try:
+            db_path = str(database._effective_db_path() or "")
+        except Exception:
+            db_path = ""
+    else:
+        db_path = str(obs_db_path or "")
+    now_t = time.time()
+    with _pending_outbound_retry_lock:
+        _prune_pending_outbound_retries_unlocked(now_t)
+        for idx, existing in enumerate(_pending_outbound_retry_queue):
+            if chat_id is not None:
+                if existing.get("chat_id") == chat_id and existing.get("platform") == p_up:
+                    _pending_outbound_retry_queue[idx] = {
+                        **existing,
+                        "message": clean_msg,
+                        "source": str(source or "SEND"),
+                        "video_id": str(video_id or existing.get("video_id") or "").strip(),
+                        "created_at": now_t,
+                    }
+                    return True
+            else:
+                if (
+                    existing.get("chat_id") is None
+                    and existing.get("tenant_slug") == slug
+                    and existing.get("platform") == p_up
+                    and existing.get("message") == clean_msg
+                ):
+                    _pending_outbound_retry_queue[idx]["created_at"] = now_t
+                    return True
+        _pending_outbound_retry_queue.append({
+            "platform": p_up,
+            "message": clean_msg,
+            "chat_id": chat_id,
+            "source": str(source or "SEND"),
+            "video_id": str(video_id or "").strip(),
+            "tenant_slug": slug,
+            "obs_db_path": db_path,
+            "created_at": now_t,
+        })
+        if len(_pending_outbound_retry_queue) > _PENDING_OUTBOUND_RETRY_MAX:
+            del _pending_outbound_retry_queue[:-_PENDING_OUTBOUND_RETRY_MAX]
+    return True
+
+
+def _get_pending_outbound_retry_count(platform=None, tenant_slug=None) -> int:
+    p_filter = str(platform or "").upper().strip() if platform else ""
+    slug_filter = _current_runtime_slug() if tenant_slug is None else str(tenant_slug or "").strip()
+    now_t = time.time()
+    with _pending_outbound_retry_lock:
+        _prune_pending_outbound_retries_unlocked(now_t)
+        cnt = 0
+        for it in _pending_outbound_retry_queue:
+            if p_filter and it.get("platform") != p_filter:
+                continue
+            if slug_filter is not None and str(it.get("tenant_slug") or "") != slug_filter:
+                continue
+            cnt += 1
+        return cnt
+
+
+def _flush_pending_outbound_retries(platform: str = "YOUTUBE", via: str = "auto") -> dict:
+    p_up = str(platform or "YOUTUBE").upper().strip()
+    now_t = time.time()
+    with _pending_outbound_retry_lock:
+        _prune_pending_outbound_retries_unlocked(now_t)
+        batch = [it for it in _pending_outbound_retry_queue if it.get("platform") == p_up]
+        if batch:
+            _pending_outbound_retry_queue[:] = [it for it in _pending_outbound_retry_queue if it.get("platform") != p_up]
+    if not batch:
+        return {"flushed": 0, "remaining": _get_pending_outbound_retry_count(p_up, tenant_slug=None)}
+
+    flushed = 0
+    still_pending = []
+    for item in batch:
+        slug = str(item.get("tenant_slug") or "").strip()
+        obs_db_path = str(item.get("obs_db_path") or "").strip() or None
+        base_src = str(item.get("source") or "SEND")
+        retry_src = base_src if base_src.endswith("_RETRY") else f"{base_src}_RETRY"
+        try:
+            with _bind_tenant_runtime_context(slug, obs_db_path):
+                res = _safe_dispatch_outbound_chat(
+                    [p_up],
+                    item.get("message") or "",
+                    chat_id=item.get("chat_id"),
+                    source=retry_src,
+                    enqueue_retry_on_unconnected=False,
+                )
+            if p_up in (res.get("queued") or []):
+                flushed += 1
+            elif p_up in (res.get("unconnected") or []):
+                if (time.time() - float(item.get("created_at") or 0.0)) <= _PENDING_OUTBOUND_RETRY_TTL_SEC:
+                    still_pending.append(item)
+        except Exception as exc:
+            _logger.warning("Failed to flush pending outbound retry (%s/%s): %s", p_up, via, exc)
+            if (time.time() - float(item.get("created_at") or 0.0)) <= _PENDING_OUTBOUND_RETRY_TTL_SEC:
+                still_pending.append(item)
+
+    if still_pending:
+        with _pending_outbound_retry_lock:
+            _prune_pending_outbound_retries_unlocked(time.time())
+            _pending_outbound_retry_queue[:0] = still_pending
+            if len(_pending_outbound_retry_queue) > _PENDING_OUTBOUND_RETRY_MAX:
+                del _pending_outbound_retry_queue[:-_PENDING_OUTBOUND_RETRY_MAX]
+
+    with _pending_outbound_retry_lock:
+        _prune_pending_outbound_retries_unlocked(time.time())
+        remaining = sum(1 for it in _pending_outbound_retry_queue if it.get("platform") == p_up)
+    return {"flushed": flushed, "remaining": remaining}
 
 
 def _has_local_gui_display() -> bool:
@@ -3084,6 +3224,34 @@ def _resolve_active_youtube_video_id() -> str:
                     return vid
     except Exception:
         pass
+    return ""
+
+
+def _resolve_any_active_youtube_video_id() -> str:
+    vid = _resolve_active_youtube_video_id()
+    if vid:
+        return vid
+    try:
+        keys = tenant_runtime.list_tenant_runtime_keys()
+    except Exception:
+        return ""
+    for key in keys:
+        try:
+            svcs = tenant_runtime.snapshot_tenant_services(key) or {}
+            poller = svcs.get("youtube_chat_poller")
+            if poller is not None:
+                p_vid = str((poller.get_state() or {}).get("video_id") or "").strip()
+                if p_vid and bool(getattr(poller, "active", True)):
+                    return p_vid
+            streamer = svcs.get("youtube_direct_streamer")
+            if streamer is not None:
+                diag = getattr(streamer, "_last_diag", None)
+                if isinstance(diag, dict):
+                    s_vid = str((diag.get("stage5_youtube_server") or {}).get("video_id") or "").strip()
+                    if s_vid:
+                        return s_vid
+        except Exception:
+            continue
     return ""
 
 
@@ -3356,14 +3524,24 @@ def _safe_get_outbound_channel_status() -> dict:
             }
     except Exception:
         pass
+
+    for p in _OUTBOUND_SNS_PLATFORMS:
+        if isinstance(base.get(p), dict):
+            base[p]["pending_retry_count"] = _get_pending_outbound_retry_count(p)
     return base
 
 
-def _safe_dispatch_outbound_chat(target_platforms, message: str, chat_id=None, source: str = "SEND") -> dict:
+def _safe_dispatch_outbound_chat(
+    target_platforms,
+    message: str,
+    chat_id=None,
+    source: str = "SEND",
+    enqueue_retry_on_unconnected: bool = True,
+) -> dict:
     targets = _normalize_outbound_platform_list(target_platforms)
     clean_msg = str(message or "").strip()
     if not targets or not clean_msg:
-        return {"target_platforms": [], "outbound_status": {}, "queued": [], "unconnected": []}
+        return {"target_platforms": [], "outbound_status": {}, "queued": [], "unconnected": [], "pending_retry_count": _get_pending_outbound_retry_count("YOUTUBE")}
 
     yt_video_id = _resolve_active_youtube_video_id() if "YOUTUBE" in targets else ""
     outbound_status = {}
@@ -3476,6 +3654,22 @@ def _safe_dispatch_outbound_chat(target_platforms, message: str, chat_id=None, s
             }
             unconnected.append(p_up)
 
+    if enqueue_retry_on_unconnected and str(source or "").upper() != "VIEWER":
+        for p_up in unconnected:
+            if p_up in _OUTBOUND_SNS_PLATFORMS:
+                st_cur = outbound_status.get(p_up) or {}
+                if str(st_cur.get("status") or "").upper() in ("NOT_CONNECTED", "LOGIN_REQUIRED"):
+                    queued_ok = _enqueue_pending_outbound_retry(
+                        platform=p_up,
+                        message=clean_msg,
+                        chat_id=chat_id,
+                        source=source,
+                        video_id=(yt_video_id if p_up == "YOUTUBE" else ""),
+                    )
+                    if queued_ok:
+                        st_cur["auto_retry_queued"] = True
+                        outbound_status[p_up] = st_cur
+
     if chat_id is not None and outbound_status:
         database.update_chat_outbound_status(chat_id, target_platforms=targets, full_outbound_status=outbound_status)
         platform_tracker.update_chat_outbound_status(chat_id, target_platforms=targets, full_outbound_status=outbound_status)
@@ -3484,6 +3678,7 @@ def _safe_dispatch_outbound_chat(target_platforms, message: str, chat_id=None, s
         "outbound_status": outbound_status,
         "queued": queued,
         "unconnected": unconnected,
+        "pending_retry_count": _get_pending_outbound_retry_count("YOUTUBE"),
     }
 
 
@@ -4366,6 +4561,8 @@ def api_auto_reply_suggestion_action():
         "target_platforms": dispatch_res["target_platforms"],
         "outbound_status": dispatch_res["outbound_status"],
         "unconnected_platforms": dispatch_res["unconnected"],
+        "auto_retry_queued": any(bool((v or {}).get("auto_retry_queued")) for v in (dispatch_res["outbound_status"] or {}).values()),
+        "pending_retry_count": dispatch_res.get("pending_retry_count", 0),
         "outbound_channels": _safe_get_outbound_channel_status(),
         "recent_chats": platform_tracker.get_recent_chats(100),
     }), 200
@@ -4756,6 +4953,8 @@ def api_chat_reply():
         "target_platforms": dispatch_res["target_platforms"],
         "outbound_status": dispatch_res["outbound_status"],
         "unconnected_platforms": dispatch_res["unconnected"],
+        "auto_retry_queued": any(bool((v or {}).get("auto_retry_queued")) for v in (dispatch_res["outbound_status"] or {}).values()),
+        "pending_retry_count": dispatch_res.get("pending_retry_count", 0),
         "outbound_channels": _safe_get_outbound_channel_status(),
         "recent_chats": platform_tracker.get_recent_chats(100)
     }), 200
@@ -4804,6 +5003,76 @@ def api_chat_outbound_connect():
         "started": started,
         "outbound_channels": _safe_get_outbound_channel_status(),
         "message": f"{', '.join(started)} 내장 브라우저를 실행했습니다. 로그인 후 채팅방이 열리면 자동 전송됩니다.",
+    }), 200
+
+
+@app.route('/api/chat/outbound/retry', methods=['POST'])
+def api_chat_outbound_retry():
+    """미전송/실패한 관리자 채팅 단건 또는 대기 큐 전체를 즉시 재전송합니다."""
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    raw_plat = str(data.get("platform") or "YOUTUBE").strip().upper()
+    plat = raw_plat if raw_plat in _OUTBOUND_SNS_PLATFORMS else "YOUTUBE"
+    raw_chat_id = data.get("chat_id")
+    if raw_chat_id in (None, ""):
+        flush_res = _flush_pending_outbound_retries(plat, via="manual")
+        return jsonify({
+            "status": "ok",
+            "flushed": flush_res["flushed"],
+            "remaining": flush_res["remaining"],
+            "outbound_channels": _safe_get_outbound_channel_status(),
+            "recent_chats": platform_tracker.get_recent_chats(100),
+        }), 200
+
+    chat_id = studio_common.parse_strict_int(raw_chat_id, min_val=1)
+    if chat_id is None:
+        return jsonify({"status": "error", "message": "chat_id 값이 올바르지 않습니다."}), 400
+
+    msg_text = ""
+    try:
+        for c in platform_tracker.get_recent_chats(500):
+            if c.get("db_id") == chat_id or c.get("id") == chat_id:
+                msg_text = str(c.get("message") or "").strip()
+                break
+    except Exception:
+        pass
+    if not msg_text:
+        try:
+            conn = database.get_connection()
+            try:
+                row = conn.execute("SELECT message FROM chats WHERE id = ?", (chat_id,)).fetchone()
+                if row and row[0]:
+                    msg_text = str(row[0]).strip()
+            finally:
+                conn.close()
+        except Exception:
+            pass
+    if not msg_text:
+        with _pending_outbound_retry_lock:
+            for it in _pending_outbound_retry_queue:
+                if it.get("chat_id") == chat_id and it.get("platform") == plat:
+                    msg_text = str(it.get("message") or "").strip()
+                    break
+    if not msg_text:
+        return jsonify({"status": "error", "message": "재전송할 채팅 메시지를 찾을 수 없습니다."}), 404
+
+    dispatch_res = _safe_dispatch_outbound_chat(
+        [plat], msg_text, chat_id=chat_id, source="RETRY", enqueue_retry_on_unconnected=True
+    )
+    platform_tracker.update_chat_outbound_status(
+        chat_id, target_platforms=[plat], full_outbound_status=dispatch_res["outbound_status"]
+    )
+    return jsonify({
+        "status": "ok",
+        "retried": plat in (dispatch_res.get("queued") or []),
+        "chat_id": chat_id,
+        "platform": plat,
+        "outbound_status": dispatch_res["outbound_status"],
+        "unconnected_platforms": dispatch_res["unconnected"],
+        "pending_retry_count": dispatch_res.get("pending_retry_count", 0),
+        "outbound_channels": _safe_get_outbound_channel_status(),
+        "recent_chats": platform_tracker.get_recent_chats(100),
     }), 200
 
 
@@ -4974,6 +5243,8 @@ def api_chat_send():
         "target_platforms": dispatch_res["target_platforms"],
         "outbound_status": dispatch_res["outbound_status"],
         "unconnected_platforms": dispatch_res["unconnected"],
+        "auto_retry_queued": any(bool((v or {}).get("auto_retry_queued")) for v in (dispatch_res["outbound_status"] or {}).values()),
+        "pending_retry_count": dispatch_res.get("pending_retry_count", 0),
         "outbound_channels": _safe_get_outbound_channel_status(),
         "obs_reply": obs_text,
         "chat_integrity": integrity,
@@ -6908,12 +7179,20 @@ def api_agent_bridge_sync():
         if isinstance(relayed_channels, dict):
             _outbound_relay_state["outbound_channels"] = dict(relayed_channels)
     applied_results = _apply_agent_outbound_results(relayed_results)
+    if isinstance(relayed_channels, dict):
+        yt_rel = relayed_channels.get("YOUTUBE") or {}
+        if bool(yt_rel.get("connected")) or str(yt_rel.get("state") or "").upper() == "READY":
+            try:
+                _flush_pending_outbound_retries("YOUTUBE", via="local_agent")
+            except Exception as exc:
+                _logger.warning("Auto-flush pending YouTube retries failed: %s", exc)
     outbound_commands = _drain_agent_outbound_commands()
 
     return jsonify({
         "status": "ok",
         "cam_token": get_studio_cam_token(),
         "bridged_local_ip": bridged_local_ip,
+        "active_youtube_video_id": _resolve_any_active_youtube_video_id(),
         "outbound_results_applied": applied_results,
         "outbound_commands": outbound_commands,
     }), 200
@@ -15979,10 +16258,13 @@ class SimulcastAutomationBridge:
                 "chat_iframe_selectors": ["iframe#chatframe", "iframe[src*='live_chat']", "iframe.ytcp-live-chat"],
                 "chat_input_selectors": [
                     "yt-live-chat-text-input-field-renderer #input[contenteditable='true']",
+                    "yt-live-chat-text-input-field-renderer #input",
                     "#input[contenteditable='true'][aria-label]",
                     "div#input[contenteditable='true']",
                 ],
                 "chat_send_btn_selectors": [
+                    "#send-button yt-button-shape button",
+                    "yt-live-chat-message-input-renderer #send-button button",
                     "#send-button button",
                     "yt-button-renderer#send-button button",
                     "button[aria-label*='전송']",
@@ -16039,21 +16321,29 @@ class SimulcastAutomationBridge:
             return
 
         target_loc.click(timeout=300)
+        inserted = False
         if is_main_frame and cdp is not None:
             try:
                 cdp.send("Input.insertText", {"text": message})
-                return
+                inserted = True
             except Exception:
                 pass
+        if not inserted:
+            try:
+                page.keyboard.insert_text(message)
+                inserted = True
+            except Exception:
+                pass
+        if not inserted:
+            try:
+                target_loc.fill(message, timeout=300)
+                inserted = True
+            except Exception:
+                page.keyboard.type(message, delay=0)
         try:
-            page.keyboard.insert_text(message)
-            return
+            target_loc.evaluate("el => el.dispatchEvent(new Event('input', { bubbles: true }))", timeout=150)
         except Exception:
             pass
-        try:
-            target_loc.fill(message, timeout=300)
-        except Exception:
-            page.keyboard.type(message, delay=0)
 
     def _send_chat_in_page(self, page, cdp, platform: str, message: str):
         """
@@ -16445,6 +16735,12 @@ class SimulcastAutomationBridge:
         """Stage 1 (Pre-flight Check): 쿠키 및 로그인 폼 유무를 검사하여 로그인 유효성을 판별합니다."""
         cfg = self.load_selectors().get(platform, {})
         cookie_names = set(cfg.get("logged_in_cookie_names") or ["sessionid"])
+        if platform == "youtube":
+            cookie_names.update({
+                "SID", "SSID", "SAPISID", "LOGIN_INFO",
+                "__Secure-3PAPISID", "__Secure-1PAPISID",
+                "__Secure-3PSID", "__Secure-1PSID",
+            })
         login_selectors = cfg.get("login_check_selectors") or ["input[name='username']", "input[name='password']"]
 
         has_auth_cookie = False
@@ -16910,13 +17206,54 @@ class SimulcastAutomationBridge:
         try:
             page.goto(target_url, wait_until="domcontentloaded", timeout=15000)
             self._chat_selector_cache.pop("youtube", None)
-            time.sleep(0.6)
+            try:
+                if hasattr(page, "wait_for_selector"):
+                    page.wait_for_selector(
+                        "yt-live-chat-text-input-field-renderer #input[contenteditable='true'], div#input[contenteditable='true']",
+                        state="visible",
+                        timeout=3500,
+                    )
+            except Exception:
+                time.sleep(0.5)
             with self.lock:
                 self.platforms["youtube"]["current_url"] = target_url
             return True
         except Exception as exc:
             self._log(f"⚠️ [youtube] live_chat 자동 이동 실패: {exc}")
             return False
+
+    def _launch_persistent_browser_context(self, pw, profile_dir, use_headless, launch_args):
+        """Google 로그인 자동화 차단을 피하기 위해 실제 Chrome → Edge → 내장 Chromium 순으로 폴백 기동합니다."""
+        last_err = None
+        for ch_name in ("chrome", "msedge"):
+            try:
+                ctx = pw.chromium.launch_persistent_context(
+                    user_data_dir=profile_dir,
+                    channel=ch_name,
+                    headless=use_headless,
+                    args=launch_args,
+                    ignore_default_args=["--enable-automation"],
+                    locale="ko-KR",
+                    viewport={"width": 1280, "height": 820},
+                )
+                self._log(f"🌐 실제 브라우저({ch_name})로 영구 프로필 컨텍스트를 실행했습니다.")
+                return ctx, ch_name
+            except Exception as exc:
+                last_err = exc
+                self._log(f"ℹ️ [{ch_name}] 채널 실행 불가, 다음 후보로 폴백합니다: {exc}")
+
+        ctx = pw.chromium.launch_persistent_context(
+            user_data_dir=profile_dir,
+            headless=use_headless,
+            args=launch_args,
+            ignore_default_args=["--enable-automation"],
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            locale="ko-KR",
+            viewport={"width": 1280, "height": 820},
+        )
+        if last_err:
+            self._log("🌐 내장 Chromium(자동화 플래그 제외)으로 폴백 실행했습니다.")
+        return ctx, "chromium"
 
     def _platform_browser_loop(self, platform, visible_window=True):
         """
@@ -16953,14 +17290,7 @@ class SimulcastAutomationBridge:
             ]
             has_display = (sys.platform == "win32") or (sys.platform == "darwin") or bool(os.environ.get("DISPLAY"))
             use_headless = (not bool(visible_window)) or (not has_display)
-            context = pw.chromium.launch_persistent_context(
-                user_data_dir=profile_dir,
-                headless=use_headless,
-                args=launch_args,
-                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-                locale="ko-KR",
-                viewport={"width": 1280, "height": 820}
-            )
+            context, _launched_ch = self._launch_persistent_browser_context(pw, profile_dir, use_headless, launch_args)
             page = context.pages[0] if context.pages else context.new_page()
             cdp = self._inject_stealth_and_cdp_sniffer(context, page, platform)
 
@@ -18020,13 +18350,20 @@ def api_youtube_oauth_callback():
     obs_db_path = str(meta.get("obs_db_path") or "").strip() or None
     with _bind_tenant_runtime_context(slug, obs_db_path):
         ok_ex, msg_ex = youtube_oauth_client.exchange_code(code, meta["redirect_uri"])
+        flush_info = {"flushed": 0, "remaining": 0}
+        if ok_ex:
+            try:
+                flush_info = _flush_pending_outbound_retries("YOUTUBE", via="youtube_oauth_api")
+            except Exception as exc:
+                _logger.warning("Auto-flush pending YouTube retries after OAuth failed: %s", exc)
     if not ok_ex:
         return f"<html><body style='font-family:sans-serif;padding:24px;'><h3>⚠️ YouTube OAuth 연동 실패</h3><p>{_html.escape(msg_ex)}</p></body></html>", 400
+    flushed_n = int(flush_info.get("flushed") or 0)
     return (
         "<html><body style='font-family:sans-serif;padding:24px;text-align:center;'>"
         "<h3>✅ YouTube 공식 채팅 API(OAuth) 연동 완료!</h3>"
-        "<p>이 창은 자동으로 닫힙니다.</p>"
-        "<script>try{if(window.opener){window.opener.postMessage({type:'YT_OAUTH_CONNECTED'},'*');}}catch(e){}"
+        f"<p>{'대기 중이던 관리자 채팅 ' + str(flushed_n) + '건을 자동 전송했습니다. ' if flushed_n > 0 else ''}이 창은 자동으로 닫힙니다.</p>"
+        f"<script>try{{if(window.opener){{window.opener.postMessage({{type:'YT_OAUTH_CONNECTED',flushed:{flushed_n}}},'*');}}}}catch(e){{}}"
         "setTimeout(function(){window.close();},900);</script>"
         "</body></html>"
     ), 200
@@ -19595,6 +19932,8 @@ def run_local_to_cloud_camera_bridge():
     last_forwarded_seq = {1: 0, 2: 0}
     last_forwarded_audio_seq = 0
     last_pulled_cloud_audio_seq = 0
+    last_synced_yt_vid = ""
+    prev_yt_connected = False
     cloud_cam_tok = ""
     conn = None
     audio_conn = None
@@ -19768,6 +20107,14 @@ def run_local_to_cloud_camera_bridge():
                         if isinstance(d, dict):
                             if d.get("cam_token"):
                                 cloud_cam_tok = str(d["cam_token"]).strip()
+                            active_yt_vid = str(d.get("active_youtube_video_id") or "").strip()
+                            yt_connected_now = bool((ob_channels.get("YOUTUBE") or {}).get("connected"))
+                            if active_yt_vid and yt_connected_now and (active_yt_vid != last_synced_yt_vid or not prev_yt_connected):
+                                simulcast_automation_bridge.enqueue_platform_cmd(
+                                    "youtube", "NAVIGATE_LIVE_CHAT", {"video_id": active_yt_vid}
+                                )
+                                last_synced_yt_vid = active_yt_vid
+                            prev_yt_connected = yt_connected_now
                             for ob_cmd in (d.get("outbound_commands") or []):
                                 if not isinstance(ob_cmd, dict):
                                     continue

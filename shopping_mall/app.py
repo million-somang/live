@@ -65,9 +65,11 @@ UPLOAD_PRODUCTS_DIR = os.path.abspath(
 )
 os.makedirs(UPLOAD_PRODUCTS_DIR, exist_ok=True)
 _MAX_PRODUCT_IMAGE_BYTES = 10 * 1024 * 1024
+_MAX_PRODUCT_IMAGE_INPUT_BYTES = 25 * 1024 * 1024
 _MAX_TRACKING_CSV_BYTES = 5 * 1024 * 1024
-_ALLOWED_STORE_LOGO_EXTS = ("png", "webp", "jpg", "jpeg")
+_ALLOWED_STORE_LOGO_EXTS = ("png", "webp", "jpg", "jpeg", "jfif", "bmp")
 _MAX_STORE_LOGO_BYTES = 2 * 1024 * 1024
+_MAX_STORE_LOGO_INPUT_BYTES = 10 * 1024 * 1024
 _MIN_STORE_LOGO_DIM = 48
 _MAX_STORE_LOGO_DIM = 2000
 _STORE_LOGO_FILENAME_RE = re.compile(r"^logo_[0-9]+_[0-9a-f]{8}\.(?:png|webp|jpe?g)\Z", re.IGNORECASE)
@@ -2951,26 +2953,45 @@ def api_mall_admin_upload_image():
     if not filename:
         return jsonify({"status": "error", "message": "선택된 파일이 없습니다."}), 400
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if ext not in ("jpg", "jpeg", "jfif", "png", "webp", "gif"):
-        return jsonify({"status": "error", "message": "지원하지 않는 이미지 형식입니다. (jpg, jfif, png, webp, gif 가능)"}), 400
-    raw_bytes = file.read(_MAX_PRODUCT_IMAGE_BYTES + 1)
-    ok_img, img_err = _validate_product_image_bytes(raw_bytes, ext)
+    if ext not in ("jpg", "jpeg", "jfif", "png", "webp", "gif", "bmp"):
+        app.logger.warning("Product image upload rejected: filename=%s ext=%s reason=unsupported_ext", filename, ext)
+        return jsonify({"status": "error", "message": "지원하지 않는 이미지 형식입니다. (jpg, jfif, png, webp, gif, bmp 가능)"}), 400
+    raw_bytes = file.read(_MAX_PRODUCT_IMAGE_INPUT_BYTES + 1)
+    ok_img, norm_bytes, final_ext, img_err = mall_common.normalize_and_validate_uploaded_image(
+        raw_bytes,
+        ext,
+        max_input_bytes=_MAX_PRODUCT_IMAGE_INPUT_BYTES,
+        max_output_bytes=_MAX_PRODUCT_IMAGE_BYTES,
+        allowed_formats=("JPEG", "PNG", "WEBP", "GIF"),
+        label="상품 이미지",
+    )
     if not ok_img:
+        app.logger.warning(
+            "Product image upload rejected: filename=%s ext=%s bytes=%d reason=%s",
+            filename, ext, len(raw_bytes), img_err,
+        )
         return jsonify({"status": "error", "message": img_err}), 400
     import uuid
-    unique_name = f"prod_{int(time.time())}_{uuid.uuid4().hex[:8]}.{ext}"
+    unique_name = f"prod_{int(time.time())}_{uuid.uuid4().hex[:8]}.{final_ext}"
     upload_dir = _get_upload_products_dir()
     os.makedirs(upload_dir, exist_ok=True)
     save_path = os.path.join(upload_dir, unique_name)
     with open(save_path, "wb") as f:
-        f.write(raw_bytes)
+        f.write(norm_bytes)
     img_url = f"/static/uploads/products/{unique_name}"
     _copy_mall_image_to_obs(img_url)
     mall_ops.log_current_admin_action(
         action="PRODUCT_IMAGE_UPLOAD",
         target_type="media",
         target_id=unique_name,
-        detail_dict={"url": img_url, "filename": unique_name},
+        detail_dict={
+            "url": img_url,
+            "filename": unique_name,
+            "original_ext": ext,
+            "final_ext": final_ext,
+            "original_bytes": len(raw_bytes),
+            "saved_bytes": len(norm_bytes),
+        },
     )
     return jsonify({"status": "ok", "url": img_url}), 200
 
@@ -3410,29 +3431,31 @@ def _parse_store_non_negative_int(raw_val, max_val: int) -> Optional[int]:
     )
 
 
-def _validate_store_logo_bytes(raw_bytes: bytes, ext: str) -> tuple[bool, str, int, int]:
+def _validate_store_logo_bytes(raw_bytes: bytes, ext: str) -> tuple[bool, bytes, str, str, int, int]:
     e = str(ext or "").lower()
     if e not in _ALLOWED_STORE_LOGO_EXTS:
-        return False, "브랜드 로고는 PNG, WebP, JPG 파일만 업로드할 수 있습니다.", 0, 0
-    ok_img, img_err = mall_common.validate_uploaded_image_bytes(
+        return False, b"", "", "브랜드 로고는 PNG, WebP, JPG 파일만 업로드할 수 있습니다.", 0, 0
+    ok_img, norm_bytes, final_ext, img_err = mall_common.normalize_and_validate_uploaded_image(
         raw_bytes,
         e,
-        _MAX_STORE_LOGO_BYTES,
+        max_input_bytes=_MAX_STORE_LOGO_INPUT_BYTES,
+        max_output_bytes=_MAX_STORE_LOGO_BYTES,
+        allowed_formats=("JPEG", "PNG", "WEBP"),
         label="브랜드 로고 이미지",
+        max_dimension=_MAX_STORE_LOGO_DIM,
     )
     if not ok_img:
-        return False, img_err, 0, 0
+        return False, b"", "", img_err, 0, 0
     try:
         from PIL import Image
     except ImportError:
-        return False, "이미지 검증 모듈(Pillow)이 설치되어 있지 않습니다.", 0, 0
+        return False, b"", "", "이미지 검증 모듈(Pillow)이 설치되어 있지 않습니다.", 0, 0
 
-    expected_fmt = "JPEG" if e in ("jpg", "jpeg") else e.upper()
     try:
-        with Image.open(io.BytesIO(raw_bytes)) as im:
+        with Image.open(io.BytesIO(norm_bytes)) as im:
             fmt = str(im.format or "").upper()
-            if fmt not in ("PNG", "WEBP", "JPEG") or fmt != expected_fmt:
-                return False, "이미지 포맷 검증에 실패했습니다.", 0, 0
+            if fmt not in ("PNG", "WEBP", "JPEG"):
+                return False, b"", "", "이미지 포맷 검증에 실패했습니다.", 0, 0
             width, height = im.size
             if not (
                 _MIN_STORE_LOGO_DIM <= int(width) <= _MAX_STORE_LOGO_DIM
@@ -3440,14 +3463,16 @@ def _validate_store_logo_bytes(raw_bytes: bytes, ext: str) -> tuple[bool, str, i
             ):
                 return (
                     False,
+                    b"",
+                    "",
                     f"브랜드 로고 해상도는 가로·세로 각 {_MIN_STORE_LOGO_DIM}px ~ {_MAX_STORE_LOGO_DIM}px 범위여야 합니다. (현재: {width}×{height}px)",
                     0,
                     0,
                 )
             im.load()
-            return True, "", int(width), int(height)
+            return True, norm_bytes, final_ext, "", int(width), int(height)
     except Exception:
-        return False, "손상되었거나 유효하지 않은 이미지 파일입니다.", 0, 0
+        return False, b"", "", "손상되었거나 유효하지 않은 이미지 파일입니다.", 0, 0
 
 
 def _cleanup_previous_store_logo_file(prev_logo_url: str, keep_filename: str = "") -> None:
@@ -3569,19 +3594,23 @@ def api_mall_admin_store_logo_upload():
             "status": "error",
             "message": "지원하지 않는 로고 파일 형식입니다. (PNG, WebP, JPG만 업로드 가능)",
         }), 400
-    raw_bytes = file.read(_MAX_STORE_LOGO_BYTES + 1)
-    ok_logo, err_msg, width, height = _validate_store_logo_bytes(raw_bytes, ext)
+    raw_bytes = file.read(_MAX_STORE_LOGO_INPUT_BYTES + 1)
+    ok_logo, norm_bytes, final_ext, err_msg, width, height = _validate_store_logo_bytes(raw_bytes, ext)
     if not ok_logo:
+        app.logger.warning(
+            "Store logo upload rejected: filename=%s ext=%s bytes=%d reason=%s",
+            base_name, ext, len(raw_bytes), err_msg,
+        )
         return jsonify({"status": "error", "message": err_msg}), 400
 
     import uuid
 
-    unique_name = f"logo_{int(time.time())}_{uuid.uuid4().hex[:8]}.{ext}"
+    unique_name = f"logo_{int(time.time())}_{uuid.uuid4().hex[:8]}.{final_ext}"
     upload_dir = _get_upload_products_dir()
     os.makedirs(upload_dir, exist_ok=True)
     save_path = os.path.join(upload_dir, unique_name)
     with open(save_path, "wb") as f:
-        f.write(raw_bytes)
+        f.write(norm_bytes)
 
     prev_logo_url = str(mall_database.get_mall_store_info().get("logo_url") or "").strip()
     logo_url = f"/static/uploads/products/{unique_name}"
@@ -3604,8 +3633,8 @@ def api_mall_admin_store_logo_upload():
             "previous_logo_url": prev_logo_url,
             "width": width,
             "height": height,
-            "size_bytes": len(raw_bytes),
-            "format": ext,
+            "size_bytes": len(norm_bytes),
+            "format": final_ext,
         },
     )
     return jsonify({

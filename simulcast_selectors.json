@@ -15,7 +15,11 @@
       "SID",
       "SSID",
       "SAPISID",
-      "LOGIN_INFO"
+      "LOGIN_INFO",
+      "__Secure-3PAPISID",
+      "__Secure-1PAPISID",
+      "__Secure-3PSID",
+      "__Secure-1PSID"
     ],
     "network_patterns": [
       "/youtubei/v1/live/get_broadcast_status",
@@ -48,11 +52,14 @@
     ],
     "chat_input_selectors": [
       "yt-live-chat-text-input-field-renderer #input[contenteditable='true']",
+      "yt-live-chat-text-input-field-renderer #input",
       "#input.yt-live-chat-text-input-field-renderer[contenteditable='true']",
       "#input[contenteditable='true'][aria-label]",
       "div#input[contenteditable='true']"
     ],
     "chat_send_btn_selectors": [
+      "#send-button yt-button-shape button",
+      "yt-live-chat-message-input-renderer #send-button button",
       "#send-button button",
       "yt-button-renderer#send-button button",
       "button[aria-label*='전송']",
