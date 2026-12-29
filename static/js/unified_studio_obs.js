@@ -4001,41 +4001,100 @@
                 }
             }
 
-            // 상단 자막 배너 (토글 ON일 때만 엄격하게 표시)
-            let topUsedY = Math.round((isVert ? 24 : 20) * resScale);
+            const drawEllipsisText = (c2d, txt, maxW) => {
+                const raw = String(txt || '').trim();
+                if (!raw || maxW <= 8) return '';
+                if (c2d.measureText(raw).width <= maxW) return raw;
+                let lo = 0, hi = raw.length;
+                while (lo < hi) {
+                    const mid = Math.ceil((lo + hi) / 2);
+                    if (c2d.measureText(raw.slice(0, mid) + '…').width <= maxW) lo = mid;
+                    else hi = mid - 1;
+                }
+                return lo > 0 ? (raw.slice(0, lo) + '…') : '…';
+            };
+
+            // 상단 자막 배너 (토글 ON일 때만 엄격하게 표시 · 방송급 그라데이션 + LIVE 안내 배지)
+            let topUsedY = Math.round((isVert ? 52 : 20) * resScale);
             let activeTickerText = '';
             const showTicker = Boolean(document.getElementById('toggleTicker')?.checked);
             if (showTicker) {
                 const tScaleRaw = parseInt(document.getElementById('tickerScaleSlider')?.value || '120', 10) || 120;
-                const tScale = Math.max(0.8, Math.min(1.8, tScaleRaw / 100)) * resScale;
+                const tScale = Math.max(0.8, Math.min(1.6, tScaleRaw / 100)) * resScale;
                 const iframeTickerMsg = iframeDoc ? (iframeDoc.getElementById('tickerMessage')?.innerText || '').trim() : '';
                 const studioTickerMsg = (document.getElementById('tickerInput')?.value || '').trim();
                 activeTickerText = studioTickerMsg || iframeTickerMsg || '';
                 if (activeTickerText) {
                     const tkMarginX = Math.round(8 * resScale);
-                    const tkPadX = Math.round(18 * resScale);
+                    const tkPadX = Math.round(14 * resScale);
                     const tkW = Math.max(200, targetW - tkMarginX * 2);
-                    const tkH = Math.round((isVert ? 80 : 68) * tScale);
+                    const tkH = Math.round((isVert ? 68 : 60) * tScale);
                     const tkX = tkMarginX;
-                    const tkY = Math.round((isVert ? 24 : 20) * resScale);
-                    const tkBg = isWhiteTheme ? 'rgba(255, 255, 255, 0.95)' : 'rgba(15, 23, 42, 0.94)';
-                    const tkBorder = isPinkTheme ? 'rgba(236, 72, 153, 0.65)' : 'rgba(56, 189, 248, 0.85)';
-                    fillAndStrokeRoundRect(ctx, tkX, tkY, tkW, tkH, Math.round(18 * resScale), tkBg, tkBorder, 2);
-                    ctx.fillStyle = isWhiteTheme ? '#0f172a' : '#f8fafc';
-                    ctx.font = `800 ${Math.round((isVert ? 21 : 19) * tScale)}px Pretendard, sans-serif`;
-                    ctx.textBaseline = 'middle';
-                    const lines = wrapCanvasLines(ctx, activeTickerText, tkW - tkPadX * 2, 2);
-                    if (lines.length === 1) ctx.fillText(lines[0], tkX + tkPadX, tkY + tkH / 2);
-                    else if (lines.length >= 2) {
-                        ctx.fillText(lines[0], tkX + tkPadX, tkY + tkH / 2 - 12 * tScale);
-                        ctx.fillText(lines[1], tkX + tkPadX, tkY + tkH / 2 + 12 * tScale);
+                    const tkY = Math.round((isVert ? 52 : 20) * resScale);
+                    const tkR = Math.round(16 * resScale);
+
+                    ctx.save();
+                    ctx.shadowColor = 'rgba(0, 0, 0, 0.48)';
+                    ctx.shadowBlur = Math.round(14 * resScale);
+                    ctx.shadowOffsetY = Math.round(4 * resScale);
+                    const tkGrad = ctx.createLinearGradient(tkX, tkY, tkX + tkW, tkY + tkH);
+                    if (isWhiteTheme) {
+                        tkGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+                        tkGrad.addColorStop(1, 'rgba(241, 245, 249, 0.96)');
+                    } else if (isPinkTheme) {
+                        tkGrad.addColorStop(0, 'rgba(45, 10, 32, 0.96)');
+                        tkGrad.addColorStop(1, 'rgba(88, 16, 56, 0.94)');
+                    } else {
+                        tkGrad.addColorStop(0, 'rgba(8, 15, 32, 0.96)');
+                        tkGrad.addColorStop(0.55, 'rgba(15, 23, 42, 0.95)');
+                        tkGrad.addColorStop(1, 'rgba(8, 47, 73, 0.94)');
                     }
-                    ctx.textBaseline = 'alphabetic';
-                    topUsedY = tkY + tkH + Math.round(12 * resScale);
+                    const tkBorder = isPinkTheme ? 'rgba(236, 72, 153, 0.78)' : (isWhiteTheme ? 'rgba(14, 165, 233, 0.65)' : 'rgba(56, 189, 248, 0.88)');
+                    fillAndStrokeRoundRect(ctx, tkX, tkY, tkW, tkH, tkR, tkGrad, tkBorder, Math.max(2, Math.round(2 * resScale)));
+                    ctx.restore();
+
+                    // 좌측 시안-블루 그라데이션 배지 (📢 LIVE 안내)
+                    const tkBadgeTxt = '📢 LIVE 안내';
+                    const tkBadgeFont = `900 ${Math.round((isVert ? 14 : 13.5) * tScale)}px Pretendard, sans-serif`;
+                    ctx.save();
+                    ctx.font = tkBadgeFont;
+                    const tkBadgeW = Math.round(ctx.measureText(tkBadgeTxt).width + 22 * tScale);
+                    const tkBadgeH = Math.round(32 * tScale);
+                    const tkBadgeX = tkX + tkPadX;
+                    const tkBadgeY = tkY + Math.round((tkH - tkBadgeH) / 2);
+                    const tkBadgeGrad = ctx.createLinearGradient(tkBadgeX, tkBadgeY, tkBadgeX + tkBadgeW, tkBadgeY + tkBadgeH);
+                    if (isPinkTheme) {
+                        tkBadgeGrad.addColorStop(0, '#ec4899');
+                        tkBadgeGrad.addColorStop(1, '#db2777');
+                    } else {
+                        tkBadgeGrad.addColorStop(0, '#06b6d4');
+                        tkBadgeGrad.addColorStop(1, '#0284c7');
+                    }
+                    fillAndStrokeRoundRect(ctx, tkBadgeX, tkBadgeY, tkBadgeW, tkBadgeH, Math.round(10 * tScale), tkBadgeGrad, 'rgba(255,255,255,0.32)', 1);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(tkBadgeTxt, tkBadgeX + tkBadgeW / 2, tkBadgeY + tkBadgeH / 2 + 1);
+
+                    // 우측 안내 문구 (최대 2줄)
+                    const msgX = tkBadgeX + tkBadgeW + Math.round(14 * tScale);
+                    const msgMaxW = Math.max(80, tkX + tkW - tkPadX - msgX);
+                    ctx.textAlign = 'left';
+                    ctx.fillStyle = isWhiteTheme ? '#0f172a' : '#f8fafc';
+                    ctx.font = `800 ${Math.round((isVert ? 18 : 17) * tScale)}px Pretendard, sans-serif`;
+                    const lines = wrapCanvasLines(ctx, activeTickerText, msgMaxW, 2);
+                    if (lines.length === 1) {
+                        ctx.fillText(lines[0], msgX, tkY + tkH / 2 + 1);
+                    } else if (lines.length >= 2) {
+                        ctx.fillText(lines[0], msgX, tkY + tkH / 2 - Math.round(11 * tScale));
+                        ctx.fillText(lines[1], msgX, tkY + tkH / 2 + Math.round(11 * tScale));
+                    }
+                    ctx.restore();
+                    topUsedY = tkY + tkH + Math.round(10 * resScale);
                 }
             }
 
-            // 특가 타이머 배너 (토글 ON && 활성 타이머일 때만 표시)
+            // 특가 타이머 배너 (토글 ON && 활성 타이머일 때만 표시 · 방송급 그라데이션 + 타임특가 배지 + 디지털 박스)
             let timerDigestSec = '';
             const showTimer = Boolean(document.getElementById('toggleTimerShow')?.checked);
             const timerObj = ovData && ovData.timer;
@@ -4049,35 +4108,72 @@
                     const ss = String(remainingSec % 60).padStart(2, '0');
                     const tmLabel = String(timerObj.label || '특가 마감까지').trim();
                     const tmDigits = `${mm}:${ss}`;
-                    const tmBorder = (remainingSec > 0 && remainingSec <= 60) ? '#fde047' : (remainingSec === 0 ? '#94a3b8' : '#ff4d4f');
-                    const tmBg = (remainingSec > 0 && remainingSec <= 60) ? 'rgba(153, 27, 27, 0.94)' : 'rgba(15, 23, 42, 0.92)';
-                    const tmH = Math.round((isVert ? 52 : 48) * resScale);
-                    const tmPadX = Math.round(22 * resScale);
-                    const tmLabelFont = `800 ${Math.round((isVert ? 19 : 17) * resScale)}px Pretendard, sans-serif`;
-                    const tmDigitFont = `900 ${Math.round((isVert ? 24 : 21) * resScale)}px monospace`;
-                    ctx.save();
-                    ctx.font = tmLabelFont;
-                    const lblW = ctx.measureText(tmLabel).width;
-                    ctx.font = tmDigitFont;
-                    const digW = ctx.measureText(tmDigits).width;
+                    const isUrgent = (remainingSec > 0 && remainingSec <= 60);
+                    const tmBorder = isUrgent ? '#fde047' : (remainingSec === 0 ? '#94a3b8' : '#ff4d4f');
+                    const tmH = Math.round((isVert ? 56 : 50) * resScale);
+                    const tmPadX = Math.round(12 * resScale);
                     const tmMarginX = Math.round(8 * resScale);
                     const tmW = Math.max(200, targetW - tmMarginX * 2);
                     const tmX = tmMarginX;
                     const tmY = topUsedY;
-                    fillAndStrokeRoundRect(ctx, tmX, tmY, tmW, tmH, Math.round(tmH / 2), tmBg, tmBorder, Math.max(2, Math.round(2.5 * resScale)));
+
+                    ctx.save();
+                    ctx.shadowColor = isUrgent ? 'rgba(239, 68, 68, 0.55)' : 'rgba(0, 0, 0, 0.45)';
+                    ctx.shadowBlur = Math.round(14 * resScale);
+                    ctx.shadowOffsetY = Math.round(4 * resScale);
+                    const tmGrad = ctx.createLinearGradient(tmX, tmY, tmX + tmW, tmY + tmH);
+                    if (isUrgent) {
+                        tmGrad.addColorStop(0, 'rgba(127, 29, 29, 0.96)');
+                        tmGrad.addColorStop(1, 'rgba(185, 28, 28, 0.94)');
+                    } else {
+                        tmGrad.addColorStop(0, 'rgba(15, 23, 42, 0.96)');
+                        tmGrad.addColorStop(1, 'rgba(69, 10, 10, 0.94)');
+                    }
+                    fillAndStrokeRoundRect(ctx, tmX, tmY, tmW, tmH, Math.round(tmH / 2), tmGrad, tmBorder, Math.max(2, Math.round(2.5 * resScale)));
+                    ctx.restore();
+
+                    ctx.save();
                     ctx.textBaseline = 'middle';
+                    // 좌측 배지 (⚡ 타임특가)
+                    const tmBadgeTxt = '⚡ 타임특가';
+                    const tmBadgeFont = `900 ${Math.round((isVert ? 15 : 14) * resScale)}px Pretendard, sans-serif`;
+                    ctx.font = tmBadgeFont;
+                    const tmBadgeW = Math.round(ctx.measureText(tmBadgeTxt).width + 22 * resScale);
+                    const tmBadgeH = Math.round(tmH - 14 * resScale);
+                    const tmBadgeX = tmX + tmPadX;
+                    const tmBadgeY = tmY + Math.round((tmH - tmBadgeH) / 2);
+                    const tmBadgeGrad = ctx.createLinearGradient(tmBadgeX, tmBadgeY, tmBadgeX + tmBadgeW, tmBadgeY);
+                    tmBadgeGrad.addColorStop(0, '#ff2e2e');
+                    tmBadgeGrad.addColorStop(1, '#f97316');
+                    fillAndStrokeRoundRect(ctx, tmBadgeX, tmBadgeY, tmBadgeW, tmBadgeH, Math.round(tmBadgeH / 2), tmBadgeGrad, 'rgba(255,255,255,0.28)', 1);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.textAlign = 'center';
+                    ctx.fillText(tmBadgeTxt, tmBadgeX + tmBadgeW / 2, tmBadgeY + tmBadgeH / 2 + 1);
+
+                    // 우측 디지털 카운트다운 박스
+                    const tmDigitFont = `900 ${Math.round((isVert ? 24 : 21) * resScale)}px monospace`;
+                    ctx.font = tmDigitFont;
+                    const digW = Math.round(ctx.measureText(tmDigits).width + 24 * resScale);
+                    const digH = Math.round(tmH - 12 * resScale);
+                    const digX = tmX + tmW - tmPadX - digW;
+                    const digY = tmY + Math.round((tmH - digH) / 2);
+                    fillAndStrokeRoundRect(ctx, digX, digY, digW, digH, Math.round(digH / 2), isUrgent ? 'rgba(127, 29, 29, 0.85)' : 'rgba(0, 0, 0, 0.62)', tmBorder, 1.5);
+                    ctx.fillStyle = isUrgent ? '#fde047' : '#ff8a80';
+                    ctx.fillText(tmDigits, digX + digW / 2, digY + digH / 2 + 1);
+
+                    // 중앙 라벨
+                    const lblAreaX = tmBadgeX + tmBadgeW + Math.round(10 * resScale);
+                    const lblAreaW = Math.max(40, digX - Math.round(10 * resScale) - lblAreaX);
+                    const tmLabelFont = `800 ${Math.round((isVert ? 19 : 17) * resScale)}px Pretendard, sans-serif`;
                     ctx.font = tmLabelFont;
                     ctx.fillStyle = '#f8fafc';
-                    ctx.fillText(tmLabel, tmX + tmPadX, tmY + tmH / 2 + 1);
-                    ctx.font = tmDigitFont;
-                    ctx.fillStyle = (remainingSec > 0 && remainingSec <= 60) ? '#fde047' : '#ff8a80';
-                    ctx.fillText(tmDigits, tmX + tmW - tmPadX - digW, tmY + tmH / 2 + 1);
+                    ctx.fillText(drawEllipsisText(ctx, tmLabel, lblAreaW), lblAreaX + lblAreaW / 2, tmY + tmH / 2 + 1);
                     ctx.restore();
-                    topUsedY = tmY + tmH + Math.round(12 * resScale);
+                    topUsedY = tmY + tmH + Math.round(10 * resScale);
                 }
             }
 
-            // 고정 상품 카드 (토글 ON일 때만 엄격하게 표시)
+            // 고정 상품 카드 (토글 ON일 때만 엄격하게 표시 · 방송급 와이드 3단 홈쇼핑 디자인)
             const showPinned = Boolean(document.getElementById('togglePinnedShow')?.checked);
             let activePinnedProduct = (ovData && ovData.pinned_product && ovData.pinned_product.name) ? ovData.pinned_product : null;
             if (!activePinnedProduct && showPinned) {
@@ -4089,7 +4185,7 @@
             if (showPinned && activePinnedProduct) {
                 const pPos = document.getElementById('productPosSelect')?.value || 'top-left';
                 const pScaleRaw = parseInt(document.getElementById('productScaleSlider')?.value || '125', 10) || 125;
-                const pScale = Math.max(0.8, Math.min(1.8, pScaleRaw / 100)) * resScale;
+                const pScale = Math.max(0.8, Math.min(1.5, pScaleRaw / 100)) * resScale;
                 const opts = Array.isArray(activePinnedProduct.options) ? activePinnedProduct.options : [];
                 const sizeEntries = [];
                 const sizeSeen = new Map();
@@ -4101,25 +4197,106 @@
                 });
                 sizeSeen.forEach((stk, sz) => { if (sizeEntries.length < 6) sizeEntries.push({ sz, stk }); });
 
-                const pad = Math.round(14 * pScale);
-                const thumbSize = Math.round((isVert ? 98 : 108) * pScale);
+                const pad = Math.round(12 * pScale);
+                const headerH = Math.round(28 * pScale);
+                const headerGap = Math.round(10 * pScale);
+                const thumbSize = Math.round((isVert ? 86 : 96) * pScale);
+                const bodyH = Math.max(thumbSize, Math.round(86 * pScale));
                 const marginX = Math.round(8 * resScale);
                 const cardW = Math.max(200, targetW - marginX * 2);
-                const cardH = Math.round((sizeEntries.length > 0 ? 168 : 142) * pScale);
+                const cardH = pad + headerH + headerGap + bodyH + pad;
                 const cardX = marginX;
                 let cardY = pPos.includes('bottom')
                     ? (targetH - cardH - Math.round(28 * resScale))
-                    : Math.max(Math.round(24 * resScale), topUsedY);
+                    : Math.max(Math.round((isVert ? 52 : 24) * resScale), topUsedY);
                 cardY = Math.max(8, Math.min(targetH - cardH - 8, cardY));
+                const cardR = Math.round(18 * resScale);
 
-                const cardBg = isWhiteTheme ? 'rgba(255, 255, 255, 0.96)' : 'rgba(15, 23, 42, 0.93)';
-                const cardBorder = isPinkTheme ? 'rgba(236, 72, 153, 0.85)' : (isWhiteTheme ? 'rgba(99, 102, 241, 0.45)' : 'rgba(56, 189, 248, 0.82)');
+                const pNum = activePinnedProduct.num || activePinnedProduct.db_id || 1;
+                const totalStock = Number(activePinnedProduct.total_stock || 0);
+                const sellPrice = Number(activePinnedProduct.live_price || activePinnedProduct.price || 0);
+                const consPrice = Number(activePinnedProduct.consumer_price || activePinnedProduct.price || 0);
+
+                // 카드 배경 쉘 (대각선 그라데이션 + 드롭 섀도우 + 상단 미세 하이라이트)
                 ctx.save();
-                fillAndStrokeRoundRect(ctx, cardX, cardY, cardW, cardH, Math.round(16 * pScale), cardBg, cardBorder, 2);
+                ctx.shadowColor = 'rgba(0, 0, 0, 0.52)';
+                ctx.shadowBlur = Math.round(16 * resScale);
+                ctx.shadowOffsetY = Math.round(6 * resScale);
+                const cardGrad = ctx.createLinearGradient(cardX, cardY, cardX + cardW, cardY + cardH);
+                if (isWhiteTheme) {
+                    cardGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+                    cardGrad.addColorStop(1, 'rgba(241, 245, 249, 0.96)');
+                } else if (isPinkTheme) {
+                    cardGrad.addColorStop(0, 'rgba(45, 10, 32, 0.96)');
+                    cardGrad.addColorStop(0.55, 'rgba(88, 16, 56, 0.94)');
+                    cardGrad.addColorStop(1, 'rgba(45, 10, 32, 0.96)');
+                } else {
+                    cardGrad.addColorStop(0, 'rgba(15, 23, 42, 0.96)');
+                    cardGrad.addColorStop(0.5, 'rgba(23, 37, 84, 0.94)');
+                    cardGrad.addColorStop(1, 'rgba(15, 23, 42, 0.96)');
+                }
+                const cardBorder = isPinkTheme ? 'rgba(236, 72, 153, 0.88)' : (isWhiteTheme ? 'rgba(99, 102, 241, 0.65)' : 'rgba(129, 140, 248, 0.85)');
+                fillAndStrokeRoundRect(ctx, cardX, cardY, cardW, cardH, cardR, cardGrad, cardBorder, Math.max(2, Math.round(2 * resScale)));
+                ctx.restore();
 
-                // 좌측 상품 썸네일
+                ctx.save();
+                // 상단 1px 유리 하이라이트 라인
+                ctx.strokeStyle = isWhiteTheme ? 'rgba(255, 255, 255, 0.9)' : 'rgba(255, 255, 255, 0.22)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(cardX + cardR, cardY + 2);
+                ctx.lineTo(cardX + cardW - cardR, cardY + 2);
+                ctx.stroke();
+
+                // ── 상단 헤더 바 (좌: 📌 N번 · 현재 방송 상품 / 우: ● 잔여 N개) ──
+                const headerY = cardY + pad;
+                const badgeTxt = `📌 ${pNum}번 · 현재 방송 상품`;
+                const badgeFont = `900 ${Math.round(12.5 * pScale)}px Pretendard, sans-serif`;
+                ctx.font = badgeFont;
+                const badgeW = Math.round(ctx.measureText(badgeTxt).width + 20 * pScale);
+                const badgeGrad = ctx.createLinearGradient(cardX + pad, headerY, cardX + pad + badgeW, headerY + headerH);
+                if (isPinkTheme) {
+                    badgeGrad.addColorStop(0, '#ec4899');
+                    badgeGrad.addColorStop(1, '#db2777');
+                } else {
+                    badgeGrad.addColorStop(0, '#6366f1');
+                    badgeGrad.addColorStop(1, '#4f46e5');
+                }
+                fillAndStrokeRoundRect(ctx, cardX + pad, headerY, badgeW, headerH, Math.round(8 * pScale), badgeGrad, 'rgba(255,255,255,0.28)', 1);
+                ctx.fillStyle = '#ffffff';
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(badgeTxt, cardX + pad + Math.round(10 * pScale), headerY + headerH / 2 + 1);
+
+                // 우측 끝 재고 배지
+                const stockLabel = totalStock === 0 ? '⚠️ 전량 품절' : (totalStock <= 5 ? `🔥 품절임박 (${totalStock}개)` : `● 잔여 ${totalStock}개`);
+                const stockFont = `900 ${Math.round(12.5 * pScale)}px Pretendard, sans-serif`;
+                ctx.font = stockFont;
+                const stW = Math.round(ctx.measureText(stockLabel).width + 20 * pScale);
+                const stX = cardX + cardW - pad - stW;
+                const stBg = totalStock <= 5 ? 'rgba(239, 68, 68, 0.28)' : 'rgba(16, 185, 129, 0.24)';
+                const stBorder = totalStock <= 5 ? '#ef4444' : '#10b981';
+                const stColor = totalStock <= 5 ? (isWhiteTheme ? '#b91c1c' : '#fecaca') : (isWhiteTheme ? '#047857' : '#6ee7b7');
+                fillAndStrokeRoundRect(ctx, stX, headerY, stW, headerH, Math.round(headerH / 2), stBg, stBorder, 1.5);
+                ctx.fillStyle = stColor;
+                ctx.textAlign = 'center';
+                ctx.fillText(stockLabel, stX + stW / 2, headerY + headerH / 2 + 1);
+                ctx.textAlign = 'left';
+
+                // 헤더 구분선
+                const divY = headerY + headerH + Math.round(headerGap / 2);
+                ctx.strokeStyle = isWhiteTheme ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.14)';
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(cardX + pad, divY);
+                ctx.lineTo(cardX + cardW - pad, divY);
+                ctx.stroke();
+
+                // ── 3단 본문 영역 (좌: 썸네일 / 우상: 대형 상품명 / 우하좌: 할인·옵션 / 우하우: 특가 박스) ──
+                const bodyTop = headerY + headerH + headerGap;
                 const imgX = cardX + pad;
-                const imgY = cardY + Math.round((cardH - thumbSize) / 2);
+                const imgY = bodyTop + Math.round((bodyH - thumbSize) / 2);
+                const imgR = Math.round(12 * pScale);
                 const imgUrl = String(activePinnedProduct.image_url || '').trim();
                 let drewThumb = false;
                 if (imgUrl) {
@@ -4134,7 +4311,7 @@
                     }
                     if (ytPinnedImgCache && ytPinnedImgCache.complete && ytPinnedImgCache.naturalWidth > 0) {
                         ctx.save();
-                        drawRoundRectPath(ctx, imgX, imgY, thumbSize, thumbSize, Math.round(10 * pScale));
+                        drawRoundRectPath(ctx, imgX, imgY, thumbSize, thumbSize, imgR);
                         ctx.clip();
                         const iw = ytPinnedImgCache.naturalWidth;
                         const ih = ytPinnedImgCache.naturalHeight;
@@ -4143,11 +4320,15 @@
                         const rh = ih * isc;
                         ctx.drawImage(ytPinnedImgCache, imgX + (thumbSize - rw) / 2, imgY + (thumbSize - rh) / 2, rw, rh);
                         ctx.restore();
+                        drawRoundRectPath(ctx, imgX, imgY, thumbSize, thumbSize, imgR);
+                        ctx.strokeStyle = isPinkTheme ? 'rgba(244, 114, 182, 0.78)' : (isWhiteTheme ? 'rgba(99, 102, 241, 0.55)' : 'rgba(129, 140, 248, 0.72)');
+                        ctx.lineWidth = Math.max(1.5, Math.round(2 * resScale));
+                        ctx.stroke();
                         drewThumb = true;
                     }
                 }
                 if (!drewThumb) {
-                    fillAndStrokeRoundRect(ctx, imgX, imgY, thumbSize, thumbSize, Math.round(10 * pScale), isWhiteTheme ? '#f1f5f9' : '#1e293b', 'rgba(148, 163, 184, 0.35)', 1);
+                    fillAndStrokeRoundRect(ctx, imgX, imgY, thumbSize, thumbSize, imgR, isWhiteTheme ? '#f1f5f9' : '#1e293b', 'rgba(148, 163, 184, 0.45)', 1.5);
                     ctx.font = `${Math.round(34 * pScale)}px sans-serif`;
                     ctx.textAlign = 'center';
                     ctx.textBaseline = 'middle';
@@ -4155,79 +4336,139 @@
                     ctx.textAlign = 'left';
                 }
 
-                // 우측 정보 영역
-                const tx = imgX + thumbSize + Math.round(16 * pScale);
-                const maxTw = cardX + cardW - pad - tx;
-                const pNum = activePinnedProduct.num || activePinnedProduct.db_id || 1;
+                // 우상단 대형 상품명 (가로 전체 폭 활용)
+                const tx = imgX + thumbSize + Math.round(14 * pScale);
+                const contentRight = cardX + cardW - pad;
+                const maxTw = Math.max(120, contentRight - tx);
                 const pName = `${pNum}번. ${activePinnedProduct.name || ''}`;
                 ctx.textBaseline = 'top';
-                ctx.fillStyle = isWhiteTheme ? '#0f172a' : '#f8fafc';
-                ctx.font = `800 ${Math.round(15 * pScale)}px Pretendard, sans-serif`;
-                const nameLines = wrapCanvasLines(ctx, pName, maxTw, 2);
-                let curY = cardY + pad;
-                nameLines.forEach((ln) => {
-                    ctx.fillText(ln, tx, curY);
-                    curY += Math.round(18 * pScale);
-                });
+                ctx.font = `900 ${Math.round((isVert ? 18 : 19.5) * pScale)}px Pretendard, sans-serif`;
+                ctx.fillStyle = isWhiteTheme ? '#0f172a' : '#ffffff';
+                if (!isWhiteTheme) {
+                    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+                    ctx.shadowBlur = Math.round(6 * resScale);
+                }
+                ctx.fillText(drawEllipsisText(ctx, pName, maxTw), tx, bodyTop + Math.round(2 * pScale));
+                ctx.shadowBlur = 0;
 
-                const sellPrice = Number(activePinnedProduct.live_price || activePinnedProduct.price || 0);
-                const consPrice = Number(activePinnedProduct.consumer_price || activePinnedProduct.price || 0);
-                curY += Math.round(4 * pScale);
+                // 우하단 우측: 강조 특가 콜아웃 박스 (오른쪽 여백 0% 채움)
+                const priceStr = `${sellPrice.toLocaleString()}원`;
+                const priceLabelTxt = '⚡ 라이브 특가';
+                const priceFont = `900 ${Math.round((isVert ? 22 : 24) * pScale)}px Pretendard, sans-serif`;
+                const priceLabelFont = `800 ${Math.round(10.5 * pScale)}px Pretendard, sans-serif`;
+                ctx.font = priceFont;
+                const priceTextW = ctx.measureText(priceStr).width;
+                ctx.font = priceLabelFont;
+                const priceLblW = ctx.measureText(priceLabelTxt).width;
+                const pricePadX = Math.round(12 * pScale);
+                const priceBoxW = Math.min(Math.round(maxTw * 0.56), Math.max(Math.round(122 * pScale), Math.round(Math.max(priceTextW, priceLblW) + pricePadX * 2)));
+                const priceBoxH = Math.round(52 * pScale);
+                const priceBoxX = contentRight - priceBoxW;
+                const priceBoxY = bodyTop + bodyH - priceBoxH;
+
+                const pBoxGrad = ctx.createLinearGradient(priceBoxX, priceBoxY, priceBoxX + priceBoxW, priceBoxY + priceBoxH);
+                if (isWhiteTheme) {
+                    pBoxGrad.addColorStop(0, '#fff1f2');
+                    pBoxGrad.addColorStop(1, '#ffe4e6');
+                } else if (isPinkTheme) {
+                    pBoxGrad.addColorStop(0, 'rgba(244, 114, 182, 0.28)');
+                    pBoxGrad.addColorStop(1, 'rgba(219, 39, 119, 0.14)');
+                } else {
+                    pBoxGrad.addColorStop(0, 'rgba(250, 204, 21, 0.22)');
+                    pBoxGrad.addColorStop(1, 'rgba(234, 179, 8, 0.08)');
+                }
+                const pBoxBorder = isWhiteTheme ? '#f43f5e' : (isPinkTheme ? 'rgba(244, 114, 182, 0.85)' : 'rgba(250, 204, 21, 0.80)');
+                fillAndStrokeRoundRect(ctx, priceBoxX, priceBoxY, priceBoxW, priceBoxH, Math.round(12 * pScale), pBoxGrad, pBoxBorder, 1.5);
+                ctx.textAlign = 'right';
+                ctx.textBaseline = 'top';
+                ctx.font = priceLabelFont;
+                ctx.fillStyle = isWhiteTheme ? '#e11d48' : (isPinkTheme ? '#fbcfe8' : '#fde047');
+                ctx.fillText(priceLabelTxt, priceBoxX + priceBoxW - pricePadX, priceBoxY + Math.round(7 * pScale));
+                ctx.textBaseline = 'bottom';
+                ctx.font = priceFont;
+                ctx.fillStyle = isWhiteTheme ? '#be123c' : (isPinkTheme ? '#f9a8d4' : '#fbbf24');
+                ctx.fillText(drawEllipsisText(ctx, priceStr, priceBoxW - pricePadX * 1.5), priceBoxX + priceBoxW - pricePadX, priceBoxY + priceBoxH - Math.round(6 * pScale));
+                ctx.textAlign = 'left';
+
+                // 우하단 좌측: 할인 배지 + 취소선 정가 / 옵션·사이즈 칩
+                const leftZoneMaxRight = priceBoxX - Math.round(10 * pScale);
+                const metaRowY = bodyTop + Math.round(32 * pScale);
+                ctx.textBaseline = 'middle';
                 if (consPrice > sellPrice && sellPrice > 0) {
                     const discPct = Math.round(((consPrice - sellPrice) / consPrice) * 100);
-                    ctx.font = `700 ${Math.round(11 * pScale)}px Pretendard, sans-serif`;
-                    const consText = `정가 ${consPrice.toLocaleString()}원`;
-                    ctx.fillStyle = '#94a3b8';
-                    ctx.fillText(consText, tx, curY);
-                    const consW = ctx.measureText(consText).width;
-                    ctx.strokeStyle = '#94a3b8';
-                    ctx.lineWidth = 1;
-                    ctx.beginPath();
-                    ctx.moveTo(tx, curY + Math.round(6 * pScale));
-                    ctx.lineTo(tx + consW, curY + Math.round(6 * pScale));
-                    ctx.stroke();
                     const discTxt = `${discPct}% OFF`;
-                    const discX = tx + consW + Math.round(6 * pScale);
-                    const discW = ctx.measureText(discTxt).width + Math.round(10 * pScale);
-                    fillAndStrokeRoundRect(ctx, discX, curY - Math.round(2 * pScale), discW, Math.round(16 * pScale), Math.round(4 * pScale), '#ef4444', null, 0);
+                    const discFont = `900 ${Math.round(11.5 * pScale)}px Pretendard, sans-serif`;
+                    ctx.font = discFont;
+                    const discW = Math.round(ctx.measureText(discTxt).width + 14 * pScale);
+                    const discH = Math.round(20 * pScale);
+                    const discGrad = ctx.createLinearGradient(tx, metaRowY, tx + discW, metaRowY + discH);
+                    discGrad.addColorStop(0, '#ef4444');
+                    discGrad.addColorStop(1, '#dc2626');
+                    fillAndStrokeRoundRect(ctx, tx, metaRowY, discW, discH, Math.round(6 * pScale), discGrad, null, 0);
                     ctx.fillStyle = '#ffffff';
-                    ctx.fillText(discTxt, discX + Math.round(5 * pScale), curY + Math.round(1 * pScale));
-                    curY += Math.round(18 * pScale);
+                    ctx.textAlign = 'center';
+                    ctx.fillText(discTxt, tx + discW / 2, metaRowY + discH / 2 + 1);
+                    ctx.textAlign = 'left';
+
+                    const consX = tx + discW + Math.round(8 * pScale);
+                    const consText = `정가 ${consPrice.toLocaleString()}원`;
+                    ctx.font = `700 ${Math.round(12 * pScale)}px Pretendard, sans-serif`;
+                    const availConsW = leftZoneMaxRight - consX;
+                    if (availConsW > 36) {
+                        const consDraw = drawEllipsisText(ctx, consText, availConsW);
+                        ctx.fillStyle = isWhiteTheme ? '#64748b' : '#94a3b8';
+                        ctx.fillText(consDraw, consX, metaRowY + discH / 2 + 1);
+                        const consW = ctx.measureText(consDraw).width;
+                        ctx.strokeStyle = isWhiteTheme ? '#64748b' : '#94a3b8';
+                        ctx.lineWidth = 1.2;
+                        ctx.beginPath();
+                        ctx.moveTo(consX, metaRowY + discH / 2 + 1);
+                        ctx.lineTo(consX + consW, metaRowY + discH / 2 + 1);
+                        ctx.stroke();
+                    }
+                } else {
+                    const promoTxt = '⚡ 방송 한정 특가';
+                    ctx.font = `800 ${Math.round(11 * pScale)}px Pretendard, sans-serif`;
+                    const promoW = Math.round(ctx.measureText(promoTxt).width + 14 * pScale);
+                    if (tx + promoW <= leftZoneMaxRight) {
+                        fillAndStrokeRoundRect(ctx, tx, metaRowY, promoW, Math.round(20 * pScale), Math.round(6 * pScale), isWhiteTheme ? '#eef2ff' : 'rgba(99, 102, 241, 0.25)', 'rgba(129, 140, 248, 0.5)', 1);
+                        ctx.fillStyle = isWhiteTheme ? '#4338ca' : '#c7d2fe';
+                        ctx.fillText(promoTxt, tx + Math.round(7 * pScale), metaRowY + Math.round(10.5 * pScale));
+                    }
                 }
 
-                ctx.font = `900 ${Math.round(19 * pScale)}px Pretendard, sans-serif`;
-                ctx.fillStyle = isPinkTheme ? '#f472b6' : (isWhiteTheme ? '#dc2626' : '#fde047');
-                ctx.fillText(`${sellPrice.toLocaleString()}원`, tx, curY);
-                curY += Math.round(25 * pScale);
-
-                const totalStock = Number(activePinnedProduct.total_stock || 0);
-                const stockLabel = totalStock === 0 ? '⚠️ 전량 품절' : (totalStock <= 5 ? `🔥 품절임박 (${totalStock}개)` : `잔여 ${totalStock}개`);
-                ctx.font = `800 ${Math.round(11 * pScale)}px Pretendard, sans-serif`;
-                const stW = ctx.measureText(stockLabel).width + Math.round(12 * pScale);
-                const stBg = totalStock <= 5 ? 'rgba(239, 68, 68, 0.22)' : 'rgba(16, 185, 129, 0.22)';
-                const stBorder = totalStock <= 5 ? '#ef4444' : '#10b981';
-                const stColor = totalStock <= 5 ? (isWhiteTheme ? '#b91c1c' : '#fca5a5') : (isWhiteTheme ? '#047857' : '#6ee7b7');
-                fillAndStrokeRoundRect(ctx, tx, curY, stW, Math.round(19 * pScale), Math.round(6 * pScale), stBg, stBorder, 1);
-                ctx.fillStyle = stColor;
-                ctx.fillText(stockLabel, tx + Math.round(6 * pScale), curY + Math.round(4 * pScale));
-                curY += Math.round(25 * pScale);
-
+                // 옵션/사이즈 칩 행
                 if (sizeEntries.length > 0) {
+                    const chipRowY = bodyTop + bodyH - Math.round(22 * pScale);
                     let sx = tx;
-                    ctx.font = `700 ${Math.round(10 * pScale)}px Pretendard, sans-serif`;
+                    const chipH = Math.round(21 * pScale);
+                    const optLbl = '옵션';
+                    ctx.font = `800 ${Math.round(10.5 * pScale)}px Pretendard, sans-serif`;
+                    const optLblW = Math.round(ctx.measureText(optLbl).width + 12 * pScale);
+                    if (sx + optLblW <= leftZoneMaxRight) {
+                        fillAndStrokeRoundRect(ctx, sx, chipRowY, optLblW, chipH, Math.round(6 * pScale), isWhiteTheme ? '#dbeafe' : 'rgba(59, 130, 246, 0.24)', isWhiteTheme ? '#93c5fd' : 'rgba(96, 165, 250, 0.52)', 1);
+                        ctx.fillStyle = isWhiteTheme ? '#1d4ed8' : '#93c5fd';
+                        ctx.textAlign = 'center';
+                        ctx.fillText(optLbl, sx + optLblW / 2, chipRowY + chipH / 2 + 1);
+                        ctx.textAlign = 'left';
+                        sx += optLblW + Math.round(5 * pScale);
+                    }
+                    ctx.font = `800 ${Math.round(10.5 * pScale)}px Pretendard, sans-serif`;
                     sizeEntries.forEach(({ sz, stk }) => {
                         const chipTxt = stk > 0 ? sz : `${sz}(품절)`;
-                        const cw = ctx.measureText(chipTxt).width + Math.round(10 * pScale);
-                        if (sx + cw > cardX + cardW - pad) return;
+                        const cw = Math.round(ctx.measureText(chipTxt).width + 12 * pScale);
+                        if (sx + cw > leftZoneMaxRight) return;
                         fillAndStrokeRoundRect(
-                            ctx, sx, curY, cw, Math.round(18 * pScale), Math.round(4 * pScale),
-                            stk > 0 ? (isWhiteTheme ? '#eef2ff' : 'rgba(51, 65, 85, 0.9)') : 'rgba(100, 116, 139, 0.28)',
-                            stk > 0 ? (isWhiteTheme ? '#c7d2fe' : 'rgba(148, 163, 184, 0.45)') : 'rgba(148, 163, 184, 0.25)',
+                            ctx, sx, chipRowY, cw, chipH, Math.round(6 * pScale),
+                            stk > 0 ? (isWhiteTheme ? '#f1f5f9' : 'rgba(255, 255, 255, 0.14)') : 'rgba(239, 68, 68, 0.16)',
+                            stk > 0 ? (isWhiteTheme ? '#cbd5e1' : 'rgba(255, 255, 255, 0.30)') : 'rgba(239, 68, 68, 0.45)',
                             1
                         );
-                        ctx.fillStyle = stk > 0 ? (isWhiteTheme ? '#3730a3' : '#f1f5f9') : '#94a3b8';
-                        ctx.fillText(chipTxt, sx + Math.round(5 * pScale), curY + Math.round(4 * pScale));
-                        sx += cw + Math.round(4 * pScale);
+                        ctx.fillStyle = stk > 0 ? (isWhiteTheme ? '#0f172a' : '#f8fafc') : '#fca5a5';
+                        ctx.textAlign = 'center';
+                        ctx.fillText(chipTxt, sx + cw / 2, chipRowY + chipH / 2 + 1);
+                        ctx.textAlign = 'left';
+                        sx += cw + Math.round(5 * pScale);
                     });
                 }
                 ctx.restore();

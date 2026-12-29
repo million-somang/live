@@ -119,6 +119,9 @@ def test_js_syntax_and_fullwidth_overlay_contract():
     assert "const marginX = Math.round(8 * resScale);" in obs_js
     assert "const cardW = Math.max(200, targetW - marginX * 2);" in obs_js
     assert "(isVert ? 330 : 390) * pScale" not in obs_js
+    # 방송급 와이드 3단 홈쇼핑 레이아웃 및 자막/타이머 배지 검증
+    for marker in ("현재 방송 상품", "⚡ 라이브 특가", "📢 LIVE 안내", "⚡ 타임특가", "priceBoxX", "createLinearGradient", "drawEllipsisText"):
+        assert marker in obs_js, f"RTMP 캔버스 디자인 요소 누락: {marker}"
 
     # 프리뷰/OBS HTML 좌우 8px(calc(100% - 16px)) 통일 검증
     with open(os.path.join(ROOT_DIR, "templates", "obs_overlay.html"), "r", encoding="utf-8") as fp:
