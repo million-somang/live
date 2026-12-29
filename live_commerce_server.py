@@ -5927,6 +5927,9 @@ def ensure_windows_firewall_edge_traversal(ports=(5443, 5000)):
     except Exception:
         pass
 
+    if os.getenv("DISABLE_FIREWALL_UAC", "0").strip() in ("1", "true", "True", "yes"):
+        return
+
     try:
         # 2차: 관리자 권한(RunAs) 1회 승격 실행
         import ctypes
@@ -19157,12 +19160,14 @@ if __name__ == '__main__':
 
     local_ip = get_local_ip()
 
-    # 기동 즉시 공유기 UPnP 대역 브릿지(192.168.0.69) 및 Windows 방화벽 Edge Traversal(edge=yes) 활성화
-    try:
-        setup_upnp_cross_subnet_bridge(local_ip, ports=(https_port, port))
-        ensure_windows_firewall_edge_traversal(ports=(https_port, port))
-    except Exception:
-        pass
+    # 기동 즉시 공유기 UPnP 대역 브릿지(192.168.0.69) 및 Windows 방화벽 Edge Traversal(edge=yes) 활성화 (비블로킹 백그라운드)
+    def _bg_net_setup():
+        try:
+            setup_upnp_cross_subnet_bridge(local_ip, ports=(https_port, port))
+            ensure_windows_firewall_edge_traversal(ports=(https_port, port))
+        except Exception:
+            pass
+    threading.Thread(target=_bg_net_setup, daemon=True).start()
 
     # 스마트폰 카메라 보안 컨텍스트(HTTPS) 로컬 포트 동시 가동
     https_thread = threading.Thread(target=run_https_cam_server, args=(host, https_port, local_ip), daemon=True)
