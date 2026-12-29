@@ -2140,12 +2140,15 @@ def init_excel():
     ]
     with file_lock:
         if not os.path.exists(EXCEL_FILE):
-            wb = Workbook()
-            ws = wb.active
-            ws.title = "실시간주문목록"
-            ws.append(headers)
-            wb.save(EXCEL_FILE)
-            print(f"✅ '{EXCEL_FILE}' 파일이 생성되었습니다.")
+            if Workbook is not None:
+                wb = Workbook()
+                ws = wb.active
+                ws.title = "실시간주문목록"
+                ws.append(headers)
+                wb.save(EXCEL_FILE)
+                print(f"✅ '{EXCEL_FILE}' 파일이 생성되었습니다.")
+            else:
+                print(f"⚠️ openpyxl 미설치로 '{EXCEL_FILE}' 생성을 건너뛰었습니다. 백업 CSV는 정상 동작합니다.", flush=True)
 
         if not os.path.exists(BACKUP_CSV_FILE):
             with open(BACKUP_CSV_FILE, "w", newline="", encoding="utf-8-sig") as f:
