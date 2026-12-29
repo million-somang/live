@@ -255,14 +255,18 @@ def test_unified_studio_obs_canvas_overlays_and_toggle_controls():
     # 고정 상품 카드 및 타이머 캔버스 렌더링 + 재전송 큐
     assert "let activePinnedProduct =" in obs_js
     assert "ytPinnedImgCache" in obs_js
-    assert "shouldUploadOverlay = forceOverlayUpload || ytPendingOverlayResync || (nowMs - ytLastOverlaySyncTs >= 700)" in obs_js
+    assert "shouldUploadOverlay = forceOverlayUpload || ytPendingOverlayResync || overlayChanged || needKeepalive" in obs_js
+    assert "STUDIO_OVERLAY_CLIENT_ID" in obs_js
+    assert "X-Overlay-Rev" in obs_js
+    assert "ytLastUploadedOverlayDigest" in obs_js
+    assert "data.overlay_visibility" in obs_js
     assert "captureAndSendCompositeFrame(true)" in obs_js
     # unified_studio.html 채널 자동 저장 및 캐시 버스팅
     st_html = _read_text("templates/unified_studio.html")
     assert 'id="ytChannelInput"' in st_html and 'onchange="saveYouTubeDirectConfig()"' in st_html
     assert 'id="ttChannelInput"' in st_html and 'onchange="saveTikTokDirectConfig()"' in st_html
-    assert "local_agent_bridge.js?v=20261229c" in st_html
-    assert "unified_studio_obs.js?v=20261229a" in st_html
+    assert "local_agent_bridge.js?v=20261229d" in st_html
+    assert "unified_studio_obs.js?v=20261229d" in st_html
 
 
 def test_server_skip_chat_poller_bridge_channels_and_compositor_guard(isolated_yt_env, monkeypatch):
@@ -377,7 +381,87 @@ def test_server_skip_chat_poller_bridge_channels_and_compositor_guard(isolated_y
     orig_yt_connect(p, "dQw4w9WgXcQ", persist_channel_input=False)
     assert database.get_overlay_state("youtube_channel_input", "") == "@original_channel"
 
-    # 8) 서버 소스 레벨 확인: 동적 INNERTUBE_CLIENT_VERSION, self.video_id 참조, youtube DOM 수집 분기
+    # 8) 다중 기기 / 구버전 탭 오버레이 깜빡임 차단 테스트
+    import io as _io
+    from PIL import Image as _Image
+    def _png(color):
+        buf = _io.BytesIO()
+        _Image.new("RGBA", (16, 16), color).save(buf, format="PNG")
+        return buf.getvalue()
+    png_red = _png((255, 0, 0, 255))
+    png_empty = _png((0, 0, 0, 0))
+    png_blue = _png((0, 0, 255, 255))
+
+    rv_set_a = client.post(
+        "/api/overlay/settings",
+        data=json.dumps({"show_pinned": True}),
+        content_type="application/json",
+        headers={"X-CSRF-Token": csrf, "X-Studio-Client-Id": "clientA"},
+    )
+    assert rv_set_a.status_code == 200
+    rev_a = rv_set_a.get_json()["overlay_rev"]
+    assert rev_a >= 1
+
+    rv_ov_a = client.post(
+        "/api/youtube/rtmp/overlay",
+        data=png_red,
+        content_type="image/png",
+        headers={"X-CSRF-Token": csrf, "X-Studio-Client-Id": "clientA", "X-Overlay-Rev": str(rev_a), "X-Overlay-Force": "1"},
+    )
+    assert rv_ov_a.status_code == 200 and rv_ov_a.get_json()["status"] == "ok"
+
+    # 구버전 탭(헤더 없음) 덮어쓰기 차단
+    rv_legacy = client.post(
+        "/api/youtube/rtmp/overlay",
+        data=png_empty,
+        content_type="image/png",
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert rv_legacy.status_code == 200
+    assert rv_legacy.get_json()["status"] == "ignored"
+    assert rv_legacy.get_json()["reason"] == "legacy_client_ignored"
+
+    # 구 리비전 탭 덮어쓰기 차단
+    rv_stale = client.post(
+        "/api/youtube/rtmp/overlay",
+        data=png_empty,
+        content_type="image/png",
+        headers={"X-CSRF-Token": csrf, "X-Studio-Client-Id": "clientB", "X-Overlay-Rev": str(rev_a - 1)},
+    )
+    assert rv_stale.status_code == 200
+    assert rv_stale.get_json()["status"] == "ignored"
+    assert rv_stale.get_json()["reason"] == "stale_rev_ignored"
+
+    # 비-오너 탭 주기 덮어쓰기 차단
+    rv_non_owner = client.post(
+        "/api/youtube/rtmp/overlay",
+        data=png_empty,
+        content_type="image/png",
+        headers={"X-CSRF-Token": csrf, "X-Studio-Client-Id": "clientB", "X-Overlay-Rev": str(rev_a)},
+    )
+    assert rv_non_owner.status_code == 200
+    assert rv_non_owner.get_json()["status"] == "ignored"
+    assert rv_non_owner.get_json()["reason"] == "non_owner_ignored"
+
+    # clientB가 직접 설정 변경 시 오너권 인계 & 새 리비전 업로드 허용
+    rv_set_b = client.post(
+        "/api/overlay/settings",
+        data=json.dumps({"show_ticker": True}),
+        content_type="application/json",
+        headers={"X-CSRF-Token": csrf, "X-Studio-Client-Id": "clientB"},
+    )
+    assert rv_set_b.status_code == 200
+    rev_b = rv_set_b.get_json()["overlay_rev"]
+    assert rev_b > rev_a
+    rv_ov_b = client.post(
+        "/api/youtube/rtmp/overlay",
+        data=png_blue,
+        content_type="image/png",
+        headers={"X-CSRF-Token": csrf, "X-Studio-Client-Id": "clientB", "X-Overlay-Rev": str(rev_b), "X-Overlay-Force": "1"},
+    )
+    assert rv_ov_b.status_code == 200 and rv_ov_b.get_json()["status"] == "ok"
+
+    # 9) 서버 소스 레벨 확인: 동적 INNERTUBE_CLIENT_VERSION, self.video_id 참조, youtube DOM 수집 분기
     srv_src = _read_text("live_commerce_server.py")
     assert 'known_vid = (self.video_id or "").strip()' in srv_src
     assert 'INNERTUBE_CLIENT_VERSION' in srv_src

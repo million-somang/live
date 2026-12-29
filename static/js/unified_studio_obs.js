@@ -1673,10 +1673,14 @@
         try {
             const res = await fetch('/api/overlay/pin-product', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({ product_num: num })
             });
             if (res.ok) {
+                try {
+                    const pJson = await res.json();
+                    updateStudioOverlayRevFromData(pJson);
+                } catch (e) {}
                 toast(isAuto ? `⚡ ${num}번 상품이 방송 화면에 즉시 표시되었습니다.` : `📌 ${num}번 상품이 방송 화면에 고정되었습니다.`);
                 syncChannel.postMessage({ type: 'PIN_PRODUCT', product_num: num });
                 const iframe = document.getElementById('overlayIframe');
@@ -1709,10 +1713,14 @@
         try {
             const res = await fetch('/api/overlay/pin-product', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({ product_num: null })
             });
             if (res.ok) {
+                try {
+                    const pJson = await res.json();
+                    updateStudioOverlayRevFromData(pJson);
+                } catch (e) {}
                 const sel = document.getElementById('productSelect');
                 if (!isAuto && sel) sel.value = '';
                 const card = document.getElementById('selectedProductStockCard');
@@ -1756,10 +1764,11 @@
             }
             const { ok, data } = await safeFetchJson('/api/overlay/timer', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({ active: true, minutes: minutes, label: label })
             });
             if (ok) {
+                updateStudioOverlayRevFromData(data);
                 toast(`⚡ ${minutes}분 특가 타이머가 시작되었습니다.`);
                 syncChannel.postMessage({ type: 'TIMER_CHANGE', active: true, minutes: minutes, label: label });
                 const iframe = document.getElementById('overlayIframe');
@@ -1782,10 +1791,11 @@
         try {
             const { ok, data } = await safeFetchJson('/api/overlay/timer', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({ active: false })
             });
             if (ok) {
+                updateStudioOverlayRevFromData(data);
                 toast('⏹️ 방송 화면 특가 타이머가 종료되었습니다.');
                 syncChannel.postMessage({ type: 'TIMER_CHANGE', active: false });
                 const iframe = document.getElementById('overlayIframe');
@@ -1823,10 +1833,11 @@
             }
             const { ok, data } = await safeFetchJson('/api/overlay/ticker', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({ message: msg })
             });
             if (ok) {
+                updateStudioOverlayRevFromData(data);
                 toast('📢 상단 안내 자막이 방송 화면에 적용되었습니다.');
                 syncChannel.postMessage({ type: 'TICKER_CHANGE', message: msg });
                 const iframe = document.getElementById('overlayIframe');
@@ -2161,10 +2172,14 @@
                 try {
                     const res = await fetch('/api/overlay/pin-product', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
                         body: JSON.stringify({ product_num: targetNum })
                     });
                     if (res.ok) {
+                        try {
+                            const pJson = await res.json();
+                            updateStudioOverlayRevFromData(pJson);
+                        } catch (e) {}
                         syncChannel.postMessage({ type: 'PIN_PRODUCT', product_num: targetNum });
                         const iframe = document.getElementById('overlayIframe');
                         if (iframe && iframe.contentWindow) {
@@ -2349,11 +2364,17 @@
             try { iframe.contentWindow.postMessage({ type: 'SETTINGS_UPDATE', settings: settings }, '*'); } catch (e) {}
         }
         try {
-            await fetch('/api/overlay/settings', {
+            const sRes = await fetch('/api/overlay/settings', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify(settings)
             });
+            if (sRes && sRes.ok) {
+                try {
+                    const sJson = await sRes.json();
+                    updateStudioOverlayRevFromData(sJson);
+                } catch (e) {}
+            }
         } catch (e) {}
         if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
     }
@@ -3316,7 +3337,7 @@
             const dim = getRtmpOutputDimensions();
             const { ok, data } = await safeFetchJson('/api/youtube/rtmp/start', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     title: document.getElementById('simulcastUnifiedTitleInput')?.value.trim() || '',
                     rtmp_url: rtmpUrl,
@@ -3612,7 +3633,7 @@
             const audioBitrate = parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128;
             const { ok, data } = await safeFetchJson('/api/simulcast/rtmp/start', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     title: document.getElementById('simulcastUnifiedTitleInput')?.value.trim() || '',
                     width: dim.w,
@@ -3688,6 +3709,10 @@
     // ------------------------------------------------------------------
     // 10. 실시간 캔버스 합성 루프 & 상태 텔레메트리
     // ------------------------------------------------------------------
+    const STUDIO_OVERLAY_CLIENT_ID = 'st_' + Math.random().toString(36).slice(2, 10) + '_' + Date.now().toString(36);
+    let currentStudioOverlayRev = 0;
+    let ytLastUploadedOverlayDigest = '';
+    let ytLastOverlayOwnerClientId = '';
     let ytUploadingFrame = false;
     let ytLastOverlaySyncTs = 0;
     let ytUploadingOverlay = false;
@@ -3697,6 +3722,27 @@
     let ytLoopWorker = null;
     const ytWorkerCbs = new Map();
     let ytWorkerSeq = 0;
+
+    function getOverlaySyncHeaders(extra = {}, isForce = false) {
+        return Object.assign(
+            {
+                'X-Studio-Client-Id': STUDIO_OVERLAY_CLIENT_ID,
+                'X-Overlay-Rev': String(currentStudioOverlayRev || 0),
+            },
+            isForce ? { 'X-Overlay-Force': '1' } : {},
+            extra
+        );
+    }
+
+    function updateStudioOverlayRevFromData(data) {
+        if (data && data.overlay_rev !== undefined) {
+            const nextRev = Number(data.overlay_rev) || 0;
+            if (nextRev >= currentStudioOverlayRev) {
+                currentStudioOverlayRev = nextRev;
+                ytLastUploadedOverlayDigest = '';
+            }
+        }
+    }
 
     function isAnyDirectRtmpActive() {
         return Boolean(isYouTubeRtmpActive || isTikTokRtmpActive || isInstagramRtmpActive);
@@ -3947,13 +3993,14 @@
 
             // 상단 자막 배너 (토글 ON일 때만 엄격하게 표시)
             let topUsedY = Math.round((isVert ? 24 : 20) * resScale);
+            let activeTickerText = '';
             const showTicker = Boolean(document.getElementById('toggleTicker')?.checked);
             if (showTicker) {
                 const tScaleRaw = parseInt(document.getElementById('tickerScaleSlider')?.value || '120', 10) || 120;
                 const tScale = Math.max(0.8, Math.min(1.8, tScaleRaw / 100)) * resScale;
                 const iframeTickerMsg = iframeDoc ? (iframeDoc.getElementById('tickerMessage')?.innerText || '').trim() : '';
                 const studioTickerMsg = (document.getElementById('tickerInput')?.value || '').trim();
-                const activeTickerText = studioTickerMsg || iframeTickerMsg || '';
+                activeTickerText = studioTickerMsg || iframeTickerMsg || '';
                 if (activeTickerText) {
                     const tkMarginX = Math.round((isVert ? 24 : 30) * resScale);
                     const tkW = targetW - tkMarginX * 2;
@@ -3978,6 +4025,7 @@
             }
 
             // 특가 타이머 배너 (토글 ON && 활성 타이머일 때만 표시)
+            let timerDigestSec = '';
             const showTimer = Boolean(document.getElementById('toggleTimerShow')?.checked);
             const timerObj = ovData && ovData.timer;
             if (showTimer && timerObj && timerObj.active) {
@@ -3985,6 +4033,7 @@
                 const isExpiredLong = Number.isFinite(endMs) && (Date.now() - endMs) > 10000;
                 if (!isExpiredLong) {
                     const remainingSec = Number.isFinite(endMs) ? Math.max(0, Math.floor((endMs - Date.now()) / 1000)) : 0;
+                    timerDigestSec = String(remainingSec);
                     const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
                     const ss = String(remainingSec % 60).padStart(2, '0');
                     const tmLabel = String(timerObj.label || '특가 마감까지').trim();
@@ -4246,12 +4295,35 @@
                 || (videoEl && videoEl.style.display !== 'none' && videoEl.readyState >= 2 && videoEl.videoWidth > 0)
             );
 
+            const pPosDigest = document.getElementById('productPosSelect')?.value || 'top-left';
+            const pScaleDigest = document.getElementById('productScaleSlider')?.value || '125';
+            const overlayDigest = JSON.stringify([
+                targetW, targetH, theme,
+                Boolean(showCustomImg), customImgUrl,
+                showTicker, activeTickerText,
+                showTimer, timerDigestSec,
+                showPinned,
+                activePinnedProduct ? (activePinnedProduct.num || activePinnedProduct.db_id || '') : '',
+                activePinnedProduct ? (activePinnedProduct.name || '') : '',
+                activePinnedProduct ? (activePinnedProduct.live_price || activePinnedProduct.price || 0) : 0,
+                activePinnedProduct ? (activePinnedProduct.total_stock || 0) : 0,
+                Boolean(ytPinnedImgCache && ytPinnedImgCache.complete && ytPinnedImgCache.naturalWidth > 0),
+                pPosDigest, pScaleDigest,
+                Boolean(showLogo), logoText,
+                Boolean(currentBurninTimecodeState),
+                currentStudioOverlayRev
+            ]);
             const nowMs = Date.now();
-            const shouldUploadOverlay = forceOverlayUpload || ytPendingOverlayResync || (nowMs - ytLastOverlaySyncTs >= 700);
+            const overlayChanged = (overlayDigest !== ytLastUploadedOverlayDigest);
+            const isOverlayOwnerOrUnassigned = (!ytLastOverlayOwnerClientId || ytLastOverlayOwnerClientId === STUDIO_OVERLAY_CLIENT_ID);
+            const needKeepalive = (!overlayChanged && isOverlayOwnerOrUnassigned && (nowMs - ytLastOverlaySyncTs >= 8000));
+            const shouldUploadOverlay = forceOverlayUpload || ytPendingOverlayResync || overlayChanged || needKeepalive;
+            const sendForceHeader = Boolean(forceOverlayUpload || overlayChanged);
             if (shouldUploadOverlay && !ytUploadingOverlay) {
                 ytPendingOverlayResync = false;
                 ytUploadingOverlay = true;
                 ytLastOverlaySyncTs = nowMs;
+                const uploadDigestSnapshot = overlayDigest;
                 ytOverlayOnlyCanvas.toBlob((ovBlob) => {
                     if (!ovBlob) {
                         ytUploadingOverlay = false;
@@ -4263,8 +4335,21 @@
                     }
                     fetch('/api/youtube/rtmp/overlay', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'image/png' },
+                        headers: getOverlaySyncHeaders({ 'Content-Type': 'image/png' }, sendForceHeader),
                         body: ovBlob
+                    }).then(async (r) => {
+                        if (!r || !r.ok) return;
+                        const respJson = await r.json().catch(() => null);
+                        if (!respJson) return;
+                        if (respJson.owner_client_id !== undefined) {
+                            ytLastOverlayOwnerClientId = String(respJson.owner_client_id || '');
+                        }
+                        if (respJson.overlay_rev !== undefined && Number(respJson.overlay_rev) > currentStudioOverlayRev) {
+                            currentStudioOverlayRev = Number(respJson.overlay_rev);
+                        }
+                        if (respJson.status === 'ok') {
+                            ytLastUploadedOverlayDigest = uploadDigestSnapshot;
+                        }
                     }).catch(() => {}).finally(() => {
                         ytUploadingOverlay = false;
                         if (ytPendingOverlayResync) {
@@ -4273,7 +4358,7 @@
                         }
                     });
                 }, 'image/png');
-            } else if (shouldUploadOverlay && ytUploadingOverlay) {
+            } else if ((forceOverlayUpload || overlayChanged) && ytUploadingOverlay) {
                 ytPendingOverlayResync = true;
             }
 
@@ -4630,6 +4715,40 @@
             const isIgVerifiedLive = Boolean(igRtmp.active && igRtmp.is_verified_live);
 
             const wasAnyRtmpActive = Boolean(isYouTubeRtmpActive || isTikTokRtmpActive || isInstagramRtmpActive);
+            if (data.overlay_owner_client_id !== undefined) {
+                ytLastOverlayOwnerClientId = String(data.overlay_owner_client_id || '');
+            }
+            if (data.overlay_rev !== undefined) {
+                const srvRev = Number(data.overlay_rev) || 0;
+                if (srvRev > currentStudioOverlayRev) {
+                    currentStudioOverlayRev = srvRev;
+                    const vis = data.overlay_visibility;
+                    if (vis && typeof vis === 'object') {
+                        const showPin = !!vis.show_pinned;
+                        ['togglePinnedShow', 'togglePinnedQuick', 'togglePinnedBottomQuick', 'toggleProductQuick', 'toggleProduct'].forEach((id) => {
+                            const el = document.getElementById(id);
+                            if (el) el.checked = showPin;
+                        });
+                        updatePinnedVisStatusUI(showPin);
+                        const showTk = !!vis.show_ticker;
+                        ['toggleTicker', 'toggleTickerQuick', 'toggleTickerStyle'].forEach((id) => {
+                            const el = document.getElementById(id);
+                            if (el) el.checked = showTk;
+                        });
+                        updateTickerStatusBadgeUI(showTk);
+                        const showTm = !!vis.show_timer;
+                        ['toggleTimerShow', 'toggleTimerQuick', 'toggleTimerBottomQuick'].forEach((id) => {
+                            const el = document.getElementById(id);
+                            if (el) el.checked = showTm;
+                        });
+                        if (vis.ticker_message) {
+                            const tInp = document.getElementById('tickerInput');
+                            if (tInp && document.activeElement !== tInp) tInp.value = String(vis.ticker_message);
+                        }
+                    }
+                    ytLastUploadedOverlayDigest = '';
+                }
+            }
             isYouTubeRtmpActive = !!rtmp.active;
             isTikTokRtmpActive = !!ttRtmp.active;
             isInstagramRtmpActive = !!igRtmp.active;

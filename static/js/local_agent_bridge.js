@@ -483,6 +483,8 @@
             mergedChat.video_id = localVid;
         }
 
+        const cloudRev = Number(cloudData.overlay_rev || 0);
+        const localRev = Number(localData.overlay_rev || 0);
         const merged = Object.assign({}, cloudData, {
             rtmp: mergedRtmp,
             tiktok_rtmp: mergedTtRtmp,
@@ -494,6 +496,11 @@
             instagram_chat: pickChat('instagram_chat'),
             simulcast_bridge: cloudData.simulcast_bridge || localData.simulcast_bridge,
             broadcast_reset_seq: (cloudData.broadcast_reset_seq !== undefined) ? cloudData.broadcast_reset_seq : localData.broadcast_reset_seq,
+            overlay_rev: Math.max(cloudRev, localRev),
+            overlay_owner_client_id: localRev >= cloudRev
+                ? (localData.overlay_owner_client_id || cloudData.overlay_owner_client_id || '')
+                : (cloudData.overlay_owner_client_id || localData.overlay_owner_client_id || ''),
+            overlay_visibility: cloudData.overlay_visibility || localData.overlay_visibility,
         });
         merged.broadcast_active = Boolean(
             (localData && localData.broadcast_active)

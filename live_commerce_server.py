@@ -922,7 +922,7 @@ def _add_private_network_cors_headers(response):
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, PATCH, OPTIONS"
     response.headers["Access-Control-Allow-Headers"] = (
         "Content-Type, Authorization, X-CSRF-Token, X-Requested-With, "
-        "X-Local-Agent-Bridge, X-Broadcast-Slot, X-Cam-Token, X-Overlay-Token, If-None-Match"
+        "X-Local-Agent-Bridge, X-Broadcast-Slot, X-Studio-Client-Id, X-Overlay-Rev, X-Overlay-Force, X-Cam-Token, X-Overlay-Token, If-None-Match"
     )
 
     allow_frame = request.path.startswith("/overlay/") or request.path.startswith("/cam")
@@ -5162,7 +5162,8 @@ def api_overlay_settings():
     else:
         merged["ticker_message"] = get_custom_live_ticker_message()
     database.set_overlay_state('overlay_settings', merged)
-    return jsonify({"status": "ok", "settings": merged}), 200
+    ov_rev = youtube_direct_streamer.bump_overlay_rev(request.headers.get("X-Studio-Client-Id", ""))
+    return jsonify({"status": "ok", "settings": merged, "overlay_rev": ov_rev}), 200
 
 
 @app.route('/api/overlay/upload-image', methods=['POST'])
@@ -5205,7 +5206,8 @@ def api_overlay_ticker():
     message = str(data.get("message") or "").strip()
     if message:
         message = set_custom_live_ticker_message(message)
-    return jsonify({"status": "ok", "message": message}), 200
+    ov_rev = youtube_direct_streamer.bump_overlay_rev(request.headers.get("X-Studio-Client-Id", ""))
+    return jsonify({"status": "ok", "message": message, "overlay_rev": ov_rev}), 200
 
 
 @app.route('/api/products', methods=['GET'])
@@ -5332,10 +5334,12 @@ def api_overlay_pin():
             database.sync_to_shopping_mall("upsert_product", {"product": matched_prod})
         except Exception:
             pass
+    ov_rev = youtube_direct_streamer.bump_overlay_rev(request.headers.get("X-Studio-Client-Id", ""))
     return jsonify({
         "status": "ok",
         "pinned_product_num": product_num,
-        "pinned_product": matched_prod
+        "pinned_product": matched_prod,
+        "overlay_rev": ov_rev
     }), 200
 
 
@@ -5750,7 +5754,8 @@ def api_overlay_timer():
         "minutes": minutes
     }
     database.set_overlay_state('flash_timer', timer_state)
-    return jsonify({"status": "ok", "timer": timer_state}), 200
+    ov_rev = youtube_direct_streamer.bump_overlay_rev(request.headers.get("X-Studio-Client-Id", ""))
+    return jsonify({"status": "ok", "timer": timer_state, "overlay_rev": ov_rev}), 200
 
 
 # ==========================================
@@ -9732,6 +9737,10 @@ class YouTubeDirectStreamer:
         self._latest_server_built_frame = None
         self._last_comp_cam_seq = -1
         self._last_comp_ov_ts = -1.0
+        self._overlay_rev = 0
+        self._overlay_owner_client_id = ""
+        self._overlay_owner_last_ts = 0.0
+        self._overlay_has_versioned_client = False
         # 실시간 마이크 오디오(48kHz 16-bit Signed Mono PCM) 소스별 지터 버퍼 & 크로스페이드 상태
         self._audio_lock = Lock()
         self._audio_buffer = bytearray()
@@ -10716,6 +10725,52 @@ class YouTubeDirectStreamer:
                 sec.update_frame(jpeg_bytes)
             except Exception:
                 pass
+
+    def bump_overlay_rev(self, client_id: str = "") -> int:
+        clean_cid = str(client_id or "").strip()[:64]
+        with self.lock:
+            self._overlay_rev += 1
+            if clean_cid:
+                self._overlay_owner_client_id = clean_cid
+                self._overlay_owner_last_ts = time.time()
+                self._overlay_has_versioned_client = True
+            return int(self._overlay_rev)
+
+    def get_overlay_sync_meta(self) -> dict:
+        with self.lock:
+            return {
+                "overlay_rev": int(self._overlay_rev),
+                "owner_client_id": str(self._overlay_owner_client_id or ""),
+            }
+
+    def should_accept_overlay_upload(self, client_id: str = "", client_rev=None, force: bool = False):
+        clean_cid = str(client_id or "").strip()[:64]
+        now_t = time.time()
+        with self.lock:
+            if client_rev is None and self._overlay_has_versioned_client:
+                return False, "legacy_client_ignored"
+            if client_rev is not None and int(client_rev) < int(self._overlay_rev):
+                return False, "stale_rev_ignored"
+            if (
+                self._overlay_owner_client_id
+                and clean_cid != self._overlay_owner_client_id
+                and not force
+                and (now_t - float(self._overlay_owner_last_ts or 0.0)) <= 12.0
+            ):
+                return False, "non_owner_ignored"
+
+            if client_rev is not None:
+                self._overlay_has_versioned_client = True
+                self._overlay_rev = max(int(self._overlay_rev), int(client_rev))
+            if clean_cid and (
+                force
+                or not self._overlay_owner_client_id
+                or (now_t - float(self._overlay_owner_last_ts or 0.0)) > 12.0
+                or clean_cid == self._overlay_owner_client_id
+            ):
+                self._overlay_owner_client_id = clean_cid
+                self._overlay_owner_last_ts = now_t
+            return True, "accepted"
 
     def update_overlay(self, png_bytes):
         if not png_bytes:
@@ -11995,6 +12050,7 @@ class YouTubeDirectStreamer:
                 self.latest_composite_frame = None
                 self._last_comp_cam_seq = -1
                 self._last_comp_ov_ts = -1.0
+                self._overlay_owner_last_ts = 0.0
 
         if audio_srv is not None:
             try:
@@ -14417,10 +14473,21 @@ def api_youtube_status():
     yt_state = youtube_direct_streamer.get_state()
     tt_state = tiktok_direct_streamer.get_state()
     ig_state = instagram_direct_streamer.get_state()
+    ov_meta = youtube_direct_streamer.get_overlay_sync_meta()
+    ov_settings = _get_merged_overlay_settings()
     return jsonify({
         "status": "ok",
         "broadcast_active": bool(yt_state.get("active") or tt_state.get("active") or ig_state.get("active")),
         "broadcast_reset_seq": _get_broadcast_reset_seq(),
+        "overlay_rev": ov_meta["overlay_rev"],
+        "overlay_owner_client_id": ov_meta["owner_client_id"],
+        "overlay_visibility": {
+            "show_pinned": bool(ov_settings.get("show_pinned", False)),
+            "show_ticker": bool(ov_settings.get("show_ticker", False)),
+            "show_timer": bool(ov_settings.get("show_timer", False)),
+            "pinned_product_num": database.get_overlay_state("pinned_product_num", None),
+            "ticker_message": str(ov_settings.get("ticker_message") or ""),
+        },
         "chat": youtube_chat_poller.get_state(),
         "rtmp": yt_state,
         "tiktok_chat": tiktok_chat_poller.get_state(),
@@ -14887,10 +14954,13 @@ def api_simulcast_rtmp_start():
     if is_any_platform_verified_live():
         mark_live_broadcast_started(title=title or None)
 
+    req_cid = str(request.headers.get("X-Studio-Client-Id") or "").strip()
+    ov_rev = youtube_direct_streamer.bump_overlay_rev(req_cid) if req_cid else youtube_direct_streamer.get_overlay_sync_meta()["overlay_rev"]
     return jsonify({
         "status": "ok",
         "started_platforms": started_platforms,
         "verified_live": is_any_platform_verified_live(),
+        "overlay_rev": ov_rev,
         "message": f"🟡 {' + '.join(started_platforms)} RTMP 신호 전송을 시작했습니다. 실제 라이브 온에어 여부를 확인 중입니다...",
         "rtmp": youtube_direct_streamer.get_state(),
         "chat": youtube_chat_poller.get_state(),
@@ -17167,6 +17237,9 @@ def api_youtube_rtmp_start():
     # 채널 URL이 입력되어 있고 아직 채팅 연결 전이라면 자동으로 채팅 수집도 함께 시작
     skip_chat_poller = bool(data.get("skip_chat_poller", False))
     if res.get("ok"):
+        req_cid = str(request.headers.get("X-Studio-Client-Id") or "").strip()
+        if req_cid:
+            youtube_direct_streamer.bump_overlay_rev(req_cid)
         _trigger_youtube_background_onair()
         if is_any_platform_verified_live():
             mark_live_broadcast_started(title=title or None)
@@ -17177,6 +17250,7 @@ def api_youtube_rtmp_start():
     return jsonify({
         "status": "ok" if res.get("ok") else "error",
         "message": res.get("message", ""),
+        "overlay_rev": youtube_direct_streamer.get_overlay_sync_meta()["overlay_rev"],
         "rtmp": youtube_direct_streamer.get_state(),
         "chat": youtube_chat_poller.get_state()
     }), code
@@ -17229,8 +17303,31 @@ def api_youtube_rtmp_overlay():
     if not ov_bytes and request.files and 'overlay' in request.files:
         ov_bytes = request.files['overlay'].read()
     if ov_bytes:
+        cid = str(request.headers.get("X-Studio-Client-Id") or "").strip()
+        raw_rev = request.headers.get("X-Overlay-Rev")
+        c_rev = None
+        if raw_rev is not None and str(raw_rev).strip() != "":
+            try:
+                c_rev = int(str(raw_rev).strip())
+            except (TypeError, ValueError):
+                c_rev = None
+        is_force = str(request.headers.get("X-Overlay-Force") or "").strip() == "1"
+        accepted, reason = youtube_direct_streamer.should_accept_overlay_upload(
+            client_id=cid,
+            client_rev=c_rev,
+            force=is_force,
+        )
+        if not accepted:
+            return jsonify({
+                "status": "ignored",
+                "reason": reason,
+                **youtube_direct_streamer.get_overlay_sync_meta(),
+            }), 200
         youtube_direct_streamer.update_overlay(ov_bytes)
-        return jsonify({"status": "ok"}), 200
+        return jsonify({
+            "status": "ok",
+            **youtube_direct_streamer.get_overlay_sync_meta(),
+        }), 200
     return jsonify({"status": "error", "message": "no overlay"}), 400
 
 
