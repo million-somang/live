@@ -10741,8 +10741,8 @@ CAMERA_COLOR_PRESET_META = {
 }
 
 DEFAULT_CAMERA_COLOR_PROFILE = {
-    "enabled": True,
-    "preset": "bright",
+    "enabled": False,
+    "preset": "off",
     "auto_wb": True,
     "rev": 1,
 }
@@ -10750,7 +10750,7 @@ DEFAULT_CAMERA_COLOR_PROFILE = {
 
 def _normalize_camera_color_profile(raw):
     src = raw if isinstance(raw, dict) else {}
-    preset = str(src.get("preset", DEFAULT_CAMERA_COLOR_PROFILE["preset"]) or "bright").strip().lower()
+    preset = str(src.get("preset", DEFAULT_CAMERA_COLOR_PROFILE["preset"]) or "off").strip().lower()
     if preset not in CAMERA_COLOR_PRESET_META:
         preset = DEFAULT_CAMERA_COLOR_PROFILE["preset"]
     enabled = bool(src.get("enabled", preset != "off"))
@@ -10809,7 +10809,7 @@ class YouTubeDirectStreamer:
     def __init__(self, tenant_slug: str = "", obs_db_path: Optional[str] = None):
         self._init_streamer_state(
             rtmp_url="rtmp://a.rtmp.youtube.com/live2",
-            video_bitrate_kbps=4500,
+            video_bitrate_kbps=5000,
             keyframe_interval_sec=1,
             scope_seconds=10,
             start_telemetry_thread=True,
@@ -10820,7 +10820,7 @@ class YouTubeDirectStreamer:
     def _init_streamer_state(
         self,
         rtmp_url: str = "rtmp://a.rtmp.youtube.com/live2",
-        video_bitrate_kbps: int = 4500,
+        video_bitrate_kbps: int = 5000,
         keyframe_interval_sec: int = 1,
         scope_seconds: int = 10,
         start_telemetry_thread: bool = True,
@@ -10845,6 +10845,7 @@ class YouTubeDirectStreamer:
         self.last_error = ""
         self.latest_composite_frame = None
         self.latest_composite_ts = 0.0
+        self._last_pushed_frame_seq = 0
         self.latest_overlay_rgba = None
         self.latest_overlay_ts = 0.0
         self._proc = None
@@ -11713,6 +11714,27 @@ class YouTubeDirectStreamer:
             fb_w = int(self.width or 720)
             fb_h = int(self.height or 1280)
 
+            # Zero-Reencode Fast-Path: 단독 카메라 + 오버레이/타임코드/미러 없음 + 해상도 일치 시 원본 JPEG 무손실 직통 전달
+            if (
+                layout_mode == "single"
+                and ov_rgba is None
+                and not do_burnin
+                and not main_mirrored
+                and main_bytes
+                and main_bytes.startswith(b"\xff\xd8\xff")
+            ):
+                try:
+                    with Image.open(io.BytesIO(main_bytes)) as _hdr_im:
+                        if _hdr_im.size == (fb_w, fb_h):
+                            comp_ms = (time.perf_counter() - t_comp0) * 1000.0
+                            with self.lock:
+                                self._comp_build_samples_ms.append(comp_ms)
+                                if len(self._comp_build_samples_ms) > 30:
+                                    del self._comp_build_samples_ms[:-30]
+                            return main_bytes
+                except Exception:
+                    pass
+
             def _decode_and_fit(raw_b, target_w, target_h, mirrored=False):
                 if not raw_b:
                     return None
@@ -11824,7 +11846,7 @@ class YouTubeDirectStreamer:
                     draw.text((bx0 + 12, by0 + 10), banner_txt, fill=(52, 211, 153))
 
             buf = io.BytesIO()
-            base_img.save(buf, format="JPEG", quality=78, subsampling=1)
+            base_img.save(buf, format="JPEG", quality=88, subsampling=0)
             out_bytes = buf.getvalue()
             comp_ms = (time.perf_counter() - t_comp0) * 1000.0
             with self.lock:
@@ -11835,11 +11857,22 @@ class YouTubeDirectStreamer:
         except Exception:
             return None
 
-    def update_frame(self, jpeg_bytes):
+    def update_frame(self, jpeg_bytes, seq=None):
         if not jpeg_bytes:
-            return
+            return False
         now_t = time.time()
         with self.lock:
+            if seq is not None:
+                try:
+                    seq_int = int(seq)
+                except (TypeError, ValueError):
+                    seq_int = None
+                if seq_int is not None:
+                    prev_seq = int(getattr(self, "_last_pushed_frame_seq", 0) or 0)
+                    prev_ts = float(self.latest_composite_ts or 0.0)
+                    if not (seq_int <= 20 or seq_int >= prev_seq or (prev_seq - seq_int) > 15 or (now_t - prev_ts) > 1.2):
+                        return False
+                    self._last_pushed_frame_seq = seq_int
             self.latest_composite_frame = jpeg_bytes
             self.latest_composite_ts = now_t
             # 과거 프레임이 큐에 쌓여 딜레이를 유발하지 않도록 최신 1프레임만 유지
@@ -11847,9 +11880,10 @@ class YouTubeDirectStreamer:
             self._video_sync_queue.append((now_t, jpeg_bytes))
         for sec in getattr(self, "_secondary_streamers", []):
             try:
-                sec.update_frame(jpeg_bytes)
+                sec.update_frame(jpeg_bytes, seq=seq)
             except Exception:
                 pass
+        return True
 
     def bump_overlay_rev(self, client_id: str = "") -> int:
         clean_cid = str(client_id or "").strip()[:64]
@@ -12081,15 +12115,15 @@ class YouTubeDirectStreamer:
             return {"ok": False, "message": "유튜브 스트림 키(Stream Key)를 입력해 주세요."}
 
         if persist_yt:
-            saved_v_kbps = database.get_overlay_state("youtube_video_bitrate_kbps", 4500)
+            saved_v_kbps = database.get_overlay_state("youtube_video_bitrate_kbps", 5000)
             if saved_v_kbps == 6800 and video_bitrate_kbps is None:
-                saved_v_kbps = 4500
+                saved_v_kbps = 5000
             saved_a_kbps = database.get_overlay_state("youtube_audio_bitrate_kbps", 128)
             saved_kf_sec = database.get_overlay_state("youtube_keyframe_sec", 1)
             if saved_kf_sec == 2 and keyframe_interval_sec is None:
                 saved_kf_sec = 1
         else:
-            saved_v_kbps = self.video_bitrate_kbps or 4500
+            saved_v_kbps = self.video_bitrate_kbps or 5000
             saved_a_kbps = self.audio_bitrate_kbps or 128
             saved_kf_sec = self.keyframe_interval_sec or 1
         saved_gain_pct = database.get_overlay_state("youtube_audio_gain_pct", 240)
@@ -12124,6 +12158,7 @@ class YouTubeDirectStreamer:
                 self.height += 1
             self.fps = max(15, min(60, int(fps or 30)))
             self.video_bitrate_kbps = v_kbps
+            self._last_pushed_frame_seq = 0
             self.audio_bitrate_kbps = a_kbps
             self.keyframe_interval_sec = kf_sec
             self._stop_flag = False
@@ -12967,11 +13002,13 @@ class YouTubeDirectStreamer:
                                 self._latest_server_built_frame = built
                                 self._last_comp_cam_seq = cur_cam_seq
                                 self._last_comp_ov_ts = cur_ov_ts
-                            time.sleep(0.025 if not do_burnin else 0.030)
-                            continue
+                        if do_burnin:
+                            time.sleep(0.028)
+                        continue
                 except Exception:
                     pass
-                time.sleep(0.020)
+                with latest_camera_cond:
+                    latest_camera_cond.wait(timeout=0.025)
 
     def _feeder_loop(self, proc):
         with _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path):
@@ -18690,7 +18727,8 @@ def api_youtube_rtmp_frame():
     if not frame_bytes and request.files and 'frame' in request.files:
         frame_bytes = request.files['frame'].read()
     if frame_bytes:
-        youtube_direct_streamer.update_frame(frame_bytes)
+        seq = request.args.get('seq', type=int)
+        youtube_direct_streamer.update_frame(frame_bytes, seq=seq)
         return jsonify({"status": "ok"}), 200
     return jsonify({"status": "error", "message": "no frame"}), 400
 

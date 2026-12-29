@@ -110,8 +110,8 @@ sandbox.globalThis = sandbox.window;
 vm.runInNewContext(code, sandbox);
 const wb = sandbox.window.PrismWhiteBalance;
 assert.ok(wb, 'PrismWhiteBalance exported');
-assert.strictEqual(wb.DEFAULT_PROFILE.enabled, true);
-assert.strictEqual(wb.DEFAULT_PROFILE.preset, 'bright');
+assert.strictEqual(wb.DEFAULT_PROFILE.enabled, false);
+assert.strictEqual(wb.DEFAULT_PROFILE.preset, 'off');
 
 // 1) 누런 실내 조명 프레임 (R=185, G=150, B=110) -> 자동 WB 중화 + 밝기 톤업 검증
 const pixelCount = 48 * 48;
@@ -185,8 +185,8 @@ def test_camera_color_profile_api_auth_cam_token_and_tenant_isolation(monkeypatc
         r_tok = anon.get(f"/api/camera/color-profile?cam_token={tok}")
         assert r_tok.status_code == 200
         d_tok = r_tok.get_json()
-        assert d_tok["profile"]["enabled"] is True
-        assert d_tok["profile"]["preset"] == "bright"
+        assert d_tok["profile"]["enabled"] is False
+        assert d_tok["profile"]["preset"] == "off"
         assert d_tok["profile"]["auto_wb"] is True
 
         # 3) 관리자 세션 POST 변경 & rev 증가, 잘못된 preset 400
@@ -239,8 +239,8 @@ def test_camera_color_profile_api_auth_cam_token_and_tenant_isolation(monkeypatc
         _set_session(t_client, t_user, csrf="t-csrf")
         r_t_get = t_client.get("/wbshop/obs/api/camera/color-profile")
         assert r_t_get.status_code == 200
-        # 루트를 off로 바꿨어도 테넌트 기본값은 bright ON 유지
-        assert r_t_get.get_json()["profile"]["enabled"] is True
-        assert r_t_get.get_json()["profile"]["preset"] == "bright"
+        # 루트를 변경했어도 테넌트 기본값은 off(원본) 유지
+        assert r_t_get.get_json()["profile"]["enabled"] is False
+        assert r_t_get.get_json()["profile"]["preset"] == "off"
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

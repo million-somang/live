@@ -3714,6 +3714,9 @@
     let ytLastUploadedOverlayDigest = '';
     let ytLastOverlayOwnerClientId = '';
     let ytUploadingFrame = false;
+    let ytRtmpFrameSeq = 0;
+    let ytRtmpInFlight = 0;
+    const MAX_RTMP_IN_FLIGHT = 2;
     let ytLastOverlaySyncTs = 0;
     let ytUploadingOverlay = false;
     let ytPendingOverlayResync = false;
@@ -4613,13 +4616,21 @@
                 ytPendingOverlayResync = true;
             }
 
-            if (hasLocalBrowserVideo) {
-                const blob = await new Promise((resolve) => ytCompositeCanvas.toBlob(resolve, 'image/jpeg', 0.84));
+            if (hasLocalBrowserVideo && ytRtmpInFlight < MAX_RTMP_IN_FLIGHT) {
+                const blob = await new Promise((resolve) => ytCompositeCanvas.toBlob(resolve, 'image/jpeg', 0.88));
                 if (blob) {
-                    await fetch('/api/youtube/rtmp/frame', {
+                    const seq = ++ytRtmpFrameSeq;
+                    ytRtmpInFlight++;
+                    const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                    const tId = controller ? setTimeout(() => controller.abort(), 1500) : null;
+                    fetch(`/api/youtube/rtmp/frame?seq=${seq}`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'image/jpeg' },
-                        body: blob
+                        body: blob,
+                        signal: controller ? controller.signal : undefined
+                    }).catch(() => {}).finally(() => {
+                        if (tId) clearTimeout(tId);
+                        ytRtmpInFlight = Math.max(0, ytRtmpInFlight - 1);
                     });
                 }
             }

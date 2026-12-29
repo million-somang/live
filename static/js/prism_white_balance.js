@@ -53,8 +53,8 @@
     };
 
     const DEFAULT_PROFILE = {
-        enabled: true,
-        preset: 'bright',
+        enabled: false,
+        preset: 'off',
         auto_wb: true,
         rev: 1,
     };
@@ -68,9 +68,9 @@
     function normalizeProfile(raw, base) {
         const src = (raw && typeof raw === 'object') ? raw : {};
         const b = (base && typeof base === 'object') ? base : DEFAULT_PROFILE;
-        const presetRaw = String(src.preset !== undefined ? src.preset : (b.preset || 'bright')).trim().toLowerCase();
-        const preset = PRESETS[presetRaw] ? presetRaw : 'bright';
-        const enabled = src.enabled !== undefined ? Boolean(src.enabled) : (preset === 'off' ? false : Boolean(b.enabled !== undefined ? b.enabled : true));
+        const presetRaw = String(src.preset !== undefined ? src.preset : (b.preset || 'off')).trim().toLowerCase();
+        const preset = PRESETS[presetRaw] ? presetRaw : 'off';
+        const enabled = src.enabled !== undefined ? Boolean(src.enabled) : (preset === 'off' ? false : Boolean(b.enabled !== undefined ? b.enabled : false));
         const autoWb = src.auto_wb !== undefined ? Boolean(src.auto_wb) : Boolean(b.auto_wb !== undefined ? b.auto_wb : true);
         const revNum = Number(src.rev !== undefined ? src.rev : (b.rev || 1));
         return {

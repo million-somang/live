@@ -189,7 +189,7 @@
         }
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
-    <script src="/static/js/prism_white_balance.js?v=1"></script>
+    <script src="/static/js/prism_white_balance.js?v=2"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
 </head>
 <body>
@@ -780,7 +780,7 @@
                     facingMode: { ideal: currentFacingMode },
                     width: { ideal: targetW },
                     height: { ideal: targetH },
-                    frameRate: { ideal: 24, max: 30 }
+                    frameRate: { ideal: 30, max: 30 }
                 };
 
                 const candidates = isMicMuted
@@ -852,64 +852,84 @@
         let frameLoopRunning = false;
         let webrtcPollRunning = false;
 
-        // 1) 원격 프레임 전송 루프 (모든 NAT/방화벽 100% 통과 보장)
+        // 1) 원격 프레임 30FPS 병렬 파이프라이닝 전송 루프 (모든 NAT/방화벽 통과 + RTT 지연 흡수)
         async function startFrameUploadLoop() {
             if (frameLoopRunning) return;
             frameLoopRunning = true;
-            let busy = false;
-            setInterval(() => {
-                if (!isStreaming || busy || !videoEl.videoWidth || !videoEl.videoHeight) return;
-                busy = true;
+            const MAX_IN_FLIGHT = 3;
+            const minIntervalMs = 33;
+            let inFlightCount = 0;
+            let encodingInProgress = false;
+            let lastCaptureTime = 0;
 
-                const vw = videoEl.videoWidth;
-                const vh = videoEl.videoHeight;
-                const maxDim = isHighQuality ? 854 : 640;
-                const scale = Math.min(maxDim / Math.max(vw, vh), 1);
-                const cw = Math.round(vw * scale);
-                const ch = Math.round(vh * scale);
+            function sendRemoteFrameBlob(blob, seq) {
+                if (!blob) return;
+                inFlightCount++;
+                const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                const abortTimer = controller ? setTimeout(() => controller.abort(), 1500) : null;
+                fetch(buildApiUrl(`/api/remote-cam/frame?seq=${seq}&src=remote_cam_${currentCamSlot}`), {
+                    method: 'POST',
+                    body: blob,
+                    headers: { 'Content-Type': 'image/jpeg' },
+                    signal: controller ? controller.signal : undefined
+                }).then((res) => {
+                    if (res && res.ok) sentFramesInSec++;
+                }).catch(() => {
+                }).finally(() => {
+                    if (abortTimer) clearTimeout(abortTimer);
+                    inFlightCount = Math.max(0, inFlightCount - 1);
+                });
+            }
 
-                if (canvasEl.width !== cw || canvasEl.height !== ch) {
-                    canvasEl.width = cw;
-                    canvasEl.height = ch;
-                }
+            function loopTick() {
+                const now = Date.now();
+                if (
+                    isStreaming &&
+                    !encodingInProgress &&
+                    inFlightCount < MAX_IN_FLIGHT &&
+                    (now - lastCaptureTime) >= minIntervalMs &&
+                    videoEl.videoWidth > 0 &&
+                    videoEl.videoHeight > 0
+                ) {
+                    lastCaptureTime = now;
+                    encodingInProgress = true;
+                    const vw = videoEl.videoWidth;
+                    const vh = videoEl.videoHeight;
+                    const maxDim = isHighQuality ? 1280 : 854;
+                    const scale = Math.min(maxDim / Math.max(vw, vh), 1);
+                    const cw = Math.round(vw * scale);
+                    const ch = Math.round(vh * scale);
 
-                if (isMirrored) {
-                    ctx.save();
-                    ctx.scale(-1, 1);
-                    ctx.drawImage(videoEl, -cw, 0, cw, ch);
-                    ctx.restore();
-                } else {
-                    ctx.drawImage(videoEl, 0, 0, cw, ch);
-                }
-                if (remoteColorProcessor) {
-                    remoteColorProcessor.applyToCanvas(ctx, cw, ch, videoEl);
-                    remoteColorProcessor.applyPreviewFilter(videoEl);
-                }
-
-                const quality = isHighQuality ? 0.66 : 0.56;
-                canvasEl.toBlob(async (blob) => {
-                    if (!blob) {
-                        busy = false;
-                        return;
+                    if (canvasEl.width !== cw || canvasEl.height !== ch) {
+                        canvasEl.width = cw;
+                        canvasEl.height = ch;
                     }
+
+                    if (isMirrored) {
+                        ctx.save();
+                        ctx.scale(-1, 1);
+                        ctx.drawImage(videoEl, -cw, 0, cw, ch);
+                        ctx.restore();
+                    } else {
+                        ctx.drawImage(videoEl, 0, 0, cw, ch);
+                    }
+                    if (remoteColorProcessor && remoteColorProcessor.isActive()) {
+                        remoteColorProcessor.applyToCanvas(ctx, cw, ch, videoEl);
+                        remoteColorProcessor.applyPreviewFilter(videoEl);
+                    } else if (videoEl && videoEl.style && videoEl.style.filter) {
+                        videoEl.style.filter = '';
+                    }
+
+                    const quality = isHighQuality ? 0.86 : 0.80;
                     const seq = ++frameSeq;
-                    const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-                    const abortTimer = controller ? setTimeout(() => controller.abort(), 3000) : null;
-                    try {
-                        await fetch(buildApiUrl(`/api/remote-cam/frame?seq=${seq}&src=remote_cam_${currentCamSlot}`), {
-                            method: 'POST',
-                            body: blob,
-                            headers: { 'Content-Type': 'image/jpeg' },
-                            signal: controller ? controller.signal : undefined
-                        });
-                        sentFramesInSec++;
-                    } catch (e) {
-                    } finally {
-                        if (abortTimer) clearTimeout(abortTimer);
-                        busy = false;
-                    }
-                }, 'image/jpeg', quality);
-            }, 50);
+                    canvasEl.toBlob((blob) => {
+                        encodingInProgress = false;
+                        if (blob) sendRemoteFrameBlob(blob, seq);
+                    }, 'image/jpeg', quality);
+                }
+                requestAnimationFrame(loopTick);
+            }
+            requestAnimationFrame(loopTick);
         }
 
         function cleanupRemotePeers(excludePrefix = null) {
@@ -988,7 +1008,21 @@
                 pc.oniceconnectionstatechange = () => cleanupRemotePeers();
 
                 // 오디오는 전용 AudioWorklet + Web Worker가 48kHz 무손실 PCM으로 전송하므로 WebRTC에는 비디오 트랙만 연결하여 모바일 VoIP 세션 전환 및 중복 유입 원천 차단
-                mediaStream.getVideoTracks().forEach(track => pc.addTrack(track, mediaStream));
+                mediaStream.getVideoTracks().forEach(track => {
+                    const sender = pc.addTrack(track, mediaStream);
+                    try {
+                        if (sender && typeof sender.getParameters === 'function' && typeof sender.setParameters === 'function') {
+                            const params = sender.getParameters() || {};
+                            if (!Array.isArray(params.encodings) || params.encodings.length === 0) {
+                                params.encodings = [{}];
+                            }
+                            params.encodings[0].maxBitrate = 4000000;
+                            params.encodings[0].maxFramerate = 30;
+                            params.degradationPreference = 'maintain-framerate';
+                            sender.setParameters(params).catch(() => {});
+                        }
+                    } catch (e) {}
+                });
                 await pc.setRemoteDescription(new RTCSessionDescription(offer));
                 const answer = await pc.createAnswer();
                 await pc.setLocalDescription(answer);

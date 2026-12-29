@@ -288,7 +288,7 @@
         }
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
-    <script src="/static/js/prism_white_balance.js?v=1"></script>
+    <script src="/static/js/prism_white_balance.js?v=2"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
 </head>
 <body>
@@ -581,12 +581,12 @@
         // 사용자 조절 가능한 FPS / 해상도 / 압축 품질 설정 (터널 경유 시 버퍼블로트 30초 지연 방지를 위해 초경량 무지연 모드 자동 적용)
         let targetFps = IS_TUNNEL_HOST ? 15 : 30;
         let targetResHeight = IS_TUNNEL_HOST ? 480 : 720; // 360, 480, 720, 1080
-        let targetJpegQuality = IS_TUNNEL_HOST ? 0.56 : 0.72;
+        let targetJpegQuality = IS_TUNNEL_HOST ? 0.74 : 0.86;
 
-        // 파이프라이닝 및 통계 변수 (MAX_IN_FLIGHT = 1 로 최신 프레임만 무지연 전송하여 30초 TCP 큐 적체 원천 차단)
+        // 병렬 파이프라이닝(MAX_IN_FLIGHT = 3)으로 RTT 지연 중에도 30FPS 유지 (역순 프레임은 서버 seq 가드로 차단)
         let inFlightCount = 0;
         let encodingInProgress = false;
-        const MAX_IN_FLIGHT = 1;
+        const MAX_IN_FLIGHT = 3;
         let frameSeq = 0;
         let sentFramesInSec = 0;
         let lastFpsTime = Date.now();
@@ -683,10 +683,10 @@
                 }
                 if (!IS_TUNNEL_HOST && savedRes && [360, 480, 720, 1080].includes(savedRes)) {
                     targetResHeight = savedRes;
-                    if (savedQual > 0.3 && savedQual <= 0.80) {
+                    if (savedQual > 0.3 && savedQual <= 0.95) {
                         targetJpegQuality = savedQual;
                     } else {
-                        targetJpegQuality = targetResHeight >= 1080 ? 0.80 : (targetResHeight >= 720 ? 0.74 : 0.68);
+                        targetJpegQuality = targetResHeight >= 1080 ? 0.88 : (targetResHeight >= 720 ? 0.86 : 0.80);
                     }
                     document.querySelectorAll('#resChipsGroup .perf-chip').forEach(btn => {
                         btn.classList.toggle('active', Number(btn.dataset.res) === targetResHeight);
@@ -1640,7 +1640,19 @@
 
                 // 오디오는 전용 AudioWorklet + Web Worker가 48kHz 무손실 PCM으로 전송하므로 WebRTC에는 비디오 트랙만 연결
                 currentStream.getVideoTracks().forEach(track => {
-                    pc.addTrack(track, currentStream);
+                    const sender = pc.addTrack(track, currentStream);
+                    try {
+                        if (sender && typeof sender.getParameters === 'function' && typeof sender.setParameters === 'function') {
+                            const params = sender.getParameters() || {};
+                            if (!Array.isArray(params.encodings) || params.encodings.length === 0) {
+                                params.encodings = [{}];
+                            }
+                            params.encodings[0].maxBitrate = 4000000;
+                            params.encodings[0].maxFramerate = 30;
+                            params.degradationPreference = 'maintain-framerate';
+                            sender.setParameters(params).catch(() => {});
+                        }
+                    } catch (e) {}
                 });
 
                 await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
@@ -1808,9 +1820,11 @@
                     } else {
                         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
                     }
-                    if (camColorProcessor) {
+                    if (camColorProcessor && camColorProcessor.isActive()) {
                         camColorProcessor.applyToCanvas(ctx, canvas.width, canvas.height, video);
                         camColorProcessor.applyPreviewFilter(video);
+                    } else if (video && video.style && video.style.filter) {
+                        video.style.filter = '';
                     }
 
                     if (typeof canvas.toBlob === 'function') {
