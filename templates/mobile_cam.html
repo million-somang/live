@@ -288,6 +288,7 @@
         }
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
+    <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
 </head>
 <body>
 
@@ -864,6 +865,10 @@
         // WakeLock 화면 꺼짐 방지
         async function requestWakeLock() {
             try {
+                if (window.MobileScreenWakeLock) {
+                    await window.MobileScreenWakeLock.enable();
+                    return;
+                }
                 if ('wakeLock' in navigator) {
                     await navigator.wakeLock.request('screen');
                 }
@@ -1822,6 +1827,9 @@
         // 모바일 브라우저 자동 재연결 후 화면 터치 시 AudioContext 즉시 활성화
         ['touchend', 'pointerup', 'click', 'touchstart'].forEach(evtName => {
             window.addEventListener(evtName, () => {
+                if (window.MobileScreenWakeLock) {
+                    window.MobileScreenWakeLock.request();
+                }
                 if (audioCtx && audioCtx.state === 'suspended' && !isMicMuted) {
                     audioCtx.resume().then(() => {
                         updateMicButtonUi();
@@ -1830,6 +1838,7 @@
                 }
             }, { passive: true });
         });
+        requestWakeLock();
     </script>
 </body>
 </html>

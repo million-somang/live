@@ -1201,6 +1201,7 @@
 
     <div id="hostMobileBootstrap" hidden data-obs-base="{{ (obs_base_url or '') | forceescape }}"></div>
     <script src="/static/js/studio_common.js"></script>
+    <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script>
         (function () {
             const boot = document.getElementById('hostMobileBootstrap');
@@ -3501,6 +3502,9 @@
                 audioCtx.resume().catch(() => {});
             }
             if (document.visibilityState === 'visible') {
+                if (window.MobileScreenWakeLock) {
+                    window.MobileScreenWakeLock.request();
+                }
                 fetchHostData(true);
                 if (isLocalCameraActive) {
                     if (cameraUploadTimer) {
@@ -3527,6 +3531,9 @@
 
         ['pointerdown', 'click', 'touchstart', 'keydown'].forEach(evtName => {
             window.addEventListener(evtName, () => {
+                if (!isPageUnloading && window.MobileScreenWakeLock) {
+                    window.MobileScreenWakeLock.request();
+                }
                 if (!isPageUnloading && isLocalCameraActive && !isHostMicMuted && hasHostAudioTrack && audioCtx && audioCtx.state === 'suspended') {
                     audioCtx.resume().catch(() => {});
                 }
@@ -3536,6 +3543,9 @@
         function cleanupAllResources() {
             if (isPageUnloading) return;
             isPageUnloading = true;
+            if (window.MobileScreenWakeLock) {
+                window.MobileScreenWakeLock.disable();
+            }
             if (hostDataPollTimer) {
                 clearInterval(hostDataPollTimer);
                 hostDataPollTimer = null;
@@ -3562,6 +3572,9 @@
         window.addEventListener('beforeunload', cleanupAllResources);
 
         // 초기 구동
+        if (window.MobileScreenWakeLock) {
+            window.MobileScreenWakeLock.enable();
+        }
         setActiveBottomPanel('chat');
         updateCamControlButtons();
         updateVideoVisibility();

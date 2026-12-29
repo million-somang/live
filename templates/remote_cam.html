@@ -189,6 +189,7 @@
         }
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
+    <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
 </head>
 <body>
 
@@ -829,6 +830,9 @@
                 document.getElementById('startOverlay').style.display = 'none';
                 document.getElementById('topLiveDot').classList.add('live');
                 isStreaming = true;
+                if (window.MobileScreenWakeLock) {
+                    window.MobileScreenWakeLock.request();
+                }
 
                 await setupRemoteAudioCapture(mediaStream);
                 const micTag = (hasAudioTrack && !isMicMuted) ? ' (🎤음성ON)' : '';
@@ -1016,6 +1020,9 @@
         }
 
         window.addEventListener('pagehide', () => {
+            if (window.MobileScreenWakeLock) {
+                window.MobileScreenWakeLock.disable();
+            }
             for (const pc of activePeers.values()) {
                 try { pc.close(); } catch (e) {}
             }
@@ -1066,6 +1073,9 @@
             }, { passive: true });
         });
 
+        if (window.MobileScreenWakeLock) {
+            window.MobileScreenWakeLock.enable();
+        }
         updateRemoteMicButtonUi();
         reportClientState('page_loaded', '원격 카메라 페이지(/remote-cam) 열림');
     </script>
