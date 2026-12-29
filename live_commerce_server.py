@@ -17832,7 +17832,8 @@ def _trigger_youtube_background_onair():
 @app.route('/api/youtube/oauth/config', methods=['GET', 'POST'])
 def api_youtube_oauth_config():
     """YouTube Data API v3 (Google OAuth 2.0) 공식 채팅 직송 설정 조회·저장·해제."""
-    obs_base = _current_obs_base_url() if "_current_obs_base_url" in globals() else ""
+    _slug = _current_runtime_slug()
+    obs_base = f"/{_slug}/obs" if _slug else ""
     scheme, host = _extract_request_hostname_and_scheme()
     redirect_uri = f"{scheme}://{host}{obs_base}/api/youtube/oauth/callback"
 
@@ -17871,7 +17872,8 @@ def api_youtube_oauth_authorize():
     creds = youtube_oauth_client._get_creds()
     if not creds["client_id"] or not creds["client_secret"]:
         return jsonify({"status": "error", "message": "먼저 Client ID와 Client Secret을 저장해 주세요."}), 400
-    obs_base = _current_obs_base_url() if "_current_obs_base_url" in globals() else ""
+    _slug = _current_runtime_slug()
+    obs_base = f"/{_slug}/obs" if _slug else ""
     scheme, host = _extract_request_hostname_and_scheme()
     redirect_uri = f"{scheme}://{host}{obs_base}/api/youtube/oauth/callback"
     state_tok = uuid.uuid4().hex
@@ -17901,6 +17903,7 @@ def api_youtube_oauth_authorize():
 @app.route('/api/youtube/oauth/callback', methods=['GET'])
 def api_youtube_oauth_callback():
     """Google OAuth 2.0 인가 코드를 refresh_token으로 교환하여 테넌트 DB에 저장합니다."""
+    import html as _html
     state_tok = str(request.args.get("state") or "").strip()
     code = str(request.args.get("code") or "").strip()
     err_param = str(request.args.get("error") or "").strip()
@@ -17909,13 +17912,13 @@ def api_youtube_oauth_callback():
     if not meta or (time.time() - float(meta.get("ts") or 0.0)) > 600:
         return "<html><body style='font-family:sans-serif;padding:24px;'><h3>⚠️ 인증 세션이 만료되었거나 유효하지 않습니다.</h3><p>스튜디오에서 다시 시도해 주세요.</p></body></html>", 400
     if err_param or not code:
-        return f"<html><body style='font-family:sans-serif;padding:24px;'><h3>⚠️ Google 인증이 취소되었습니다.</h3><p>{escape(err_param or 'code 없음')}</p></body></html>", 400
+        return f"<html><body style='font-family:sans-serif;padding:24px;'><h3>⚠️ Google 인증이 취소되었습니다.</h3><p>{_html.escape(err_param or 'code 없음')}</p></body></html>", 400
     slug = str(meta.get("tenant_slug") or "").strip()
     obs_db_path = str(meta.get("obs_db_path") or "").strip() or None
     with _bind_tenant_runtime_context(slug, obs_db_path):
         ok_ex, msg_ex = youtube_oauth_client.exchange_code(code, meta["redirect_uri"])
     if not ok_ex:
-        return f"<html><body style='font-family:sans-serif;padding:24px;'><h3>⚠️ YouTube OAuth 연동 실패</h3><p>{escape(msg_ex)}</p></body></html>", 400
+        return f"<html><body style='font-family:sans-serif;padding:24px;'><h3>⚠️ YouTube OAuth 연동 실패</h3><p>{_html.escape(msg_ex)}</p></body></html>", 400
     return (
         "<html><body style='font-family:sans-serif;padding:24px;text-align:center;'>"
         "<h3>✅ YouTube 공식 채팅 API(OAuth) 연동 완료!</h3>"
