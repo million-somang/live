@@ -5245,3 +5245,137 @@ details.advanced-accordion > .advanced-accordion-body {
         display: none;
     }
 }
+
+/* ==================================================================
+   송출 미리보기 하단 1줄 초경량 GPU 필터 퀵바 & AI 보정 분리 박스
+   ================================================================== */
+.monitor-filter-quick-bar {
+    height: 26px;
+    min-height: 26px;
+    flex-shrink: 0;
+    margin-top: 4px;
+    padding: 0 5px;
+    border-radius: 6px;
+    background: #0f172a;
+    border: 1px solid #334155;
+    color: #e2e8f0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    font-size: 0.65rem;
+    font-weight: 700;
+}
+
+.filter-quick-left,
+.filter-quick-right {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+}
+
+.filter-quick-left {
+    overflow: hidden;
+    flex: 1 1 auto;
+}
+
+.filter-quick-right {
+    flex-shrink: 0;
+}
+
+.filter-quick-label {
+    color: #a5b4fc;
+    font-weight: 800;
+    font-size: 0.64rem;
+    flex-shrink: 0;
+    margin-right: 1px;
+}
+
+.filter-quick-btn {
+    height: 19px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid #334155;
+    background: #1e293b;
+    color: #e2e8f0;
+    font-size: 0.62rem;
+    font-weight: 800;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.filter-quick-btn:hover {
+    border-color: #818cf8;
+    background: #312e81;
+}
+
+.filter-quick-btn.is-active {
+    background: #4f46e5;
+    border-color: #818cf8;
+    color: #ffffff;
+}
+
+.filter-quick-select {
+    height: 19px;
+    min-width: 0;
+    max-width: 108px;
+    flex: 0 1 108px;
+    padding: 0 3px;
+    border-radius: 4px;
+    border: 1px solid #334155;
+    background: #1e293b;
+    color: #e2e8f0;
+    font-size: 0.61rem;
+    font-weight: 700;
+    cursor: pointer;
+    outline: none;
+}
+
+.filter-quick-select:hover,
+.filter-quick-select:focus {
+    border-color: #818cf8;
+}
+
+.beauty-ai-optin-box {
+    margin-top: 6px;
+    padding: 8px;
+    border-radius: 8px;
+    background: #f8fafc;
+    border: 1px dashed #c7d2fe;
+}
+
+.beauty-ai-sliders-wrap {
+    margin-top: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: opacity 0.15s ease;
+}
+
+.beauty-ai-sliders-wrap.is-disabled {
+    opacity: 0.48;
+    pointer-events: none;
+}
+
+.beauty-signed-val {
+    font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1460px) {
+    .filter-quick-label {
+        display: none;
+    }
+    .filter-quick-select {
+        max-width: 86px;
+        flex-basis: 86px;
+    }
+    .filter-quick-btn {
+        padding: 0 4px;
+        font-size: 0.60rem;
+    }
+}

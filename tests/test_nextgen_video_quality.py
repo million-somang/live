@@ -152,38 +152,46 @@ def test_beauty_denoise_and_independent_lut_persistence(monkeypatch):
     monkeypatch.setattr(srv.database, "get_overlay_state", lambda k, d=None: store.get(k, d))
     monkeypatch.setattr(srv.database, "set_overlay_state", lambda k, v: store.__setitem__(k, v))
 
-    # Default presets have denoise=25 on active presets, 0 on off
-    assert srv.STUDIO_BEAUTY_PRESETS["off"]["denoise"] == 0
-    assert srv.STUDIO_BEAUTY_PRESETS["beauty"]["denoise"] == 25
-    assert srv.STUDIO_BEAUTY_PRESETS["fashion"]["denoise"] == 25
-    assert srv.STUDIO_BEAUTY_PRESETS["prism"]["denoise"] == 25
+    # GPU-first presets default to denoise=0 & aiEnabled=False for true zero-copy 1-pass 30FPS
+    for pk in ("off", "beauty", "fashion", "prism"):
+        assert srv.STUDIO_BEAUTY_PRESETS[pk]["denoise"] == 0, pk
+        assert srv.STUDIO_BEAUTY_PRESETS[pk]["aiEnabled"] is False, pk
 
     # Default profile starts OFF (zero overhead) with lutPreset='none', lutIntensity=75
     dflt = srv.get_studio_beauty_filter()
     assert dflt["preset"] == "off"
     assert dflt["enabled"] is False
+    assert dflt["aiEnabled"] is False
     assert dflt["lutPreset"] == "none"
     assert dflt["lutIntensity"] == 75
     assert dflt["denoise"] == 0
 
-    # Activating 'beauty' gives denoise=25
+    # Activating 'beauty' enables GPU beauty with oilControl & brightness/contrast/warmth/sharpen
     pb = srv.save_studio_beauty_filter({"preset": "beauty"})
     assert pb["preset"] == "beauty"
     assert pb["enabled"] is True
-    assert pb["denoise"] == 25
+    assert pb["aiEnabled"] is False
+    assert pb["denoise"] == 0
+    assert pb["oilControl"] == 30
+    assert pb["sharpen"] == 25
 
-    # Updating only LUT keeps beauty preset & enabled intact
-    p1 = srv.save_studio_beauty_filter({"lutPreset": "dept_beauty", "lutIntensity": 82})
-    assert p1["preset"] == "beauty"
-    assert p1["enabled"] is True
-    assert p1["lutPreset"] == "dept_beauty"
-    assert p1["lutIntensity"] == 82
+    # Manual denoise persists when user opts in for low-light scenes
+    pd = srv.save_studio_beauty_filter({"denoise": 25})
+    assert pd["denoise"] == 25
+
+    # Updating only LUT keeps beauty preset & enabled intact (including new LUTs)
+    for lk in ("clean_white", "dept_beauty", "peach_portrait", "cool_studio"):
+        p1 = srv.save_studio_beauty_filter({"lutPreset": lk, "lutIntensity": 82})
+        assert p1["lutPreset"] == lk
+        assert p1["lutIntensity"] == 82
+        assert p1["enabled"] is True
 
     # Switching beauty preset preserves independent LUT tone
     p2 = srv.save_studio_beauty_filter({"preset": "fashion"})
     assert p2["preset"] == "fashion"
-    assert p2["lutPreset"] == "dept_beauty"
+    assert p2["lutPreset"] == "cool_studio"
     assert p2["lutIntensity"] == 82
+    assert p2["denoise"] == 0
 
     # Invalid LUT falls back to 'none'; out-of-range intensity clamps
     p3 = srv.save_studio_beauty_filter({"lutPreset": "invalid_xyz", "lutIntensity": 150, "denoise": -10})

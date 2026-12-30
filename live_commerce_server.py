@@ -11129,12 +11129,19 @@ def save_camera_color_profile(updates):
     return norm
 
 
+STUDIO_BEAUTY_SIGNED_KEYS = ("brightness", "contrast", "warmth")
+
 STUDIO_BEAUTY_SLIDER_KEYS = (
     "productGlow",
     "colorPop",
+    "brightness",
+    "contrast",
+    "warmth",
+    "sharpen",
     "skinSmooth",
     "skinBright",
     "rosyTint",
+    "oilControl",
     "jawSlim",
     "faceSlim",
     "eyeEnlarge",
@@ -11144,18 +11151,32 @@ STUDIO_BEAUTY_SLIDER_KEYS = (
     "lutIntensity",
 )
 
-STUDIO_LUT_PRESETS = ("none", "dept_beauty", "daylight_fashion", "warm_food")
+STUDIO_LUT_PRESETS = (
+    "none",
+    "clean_white",
+    "dept_beauty",
+    "peach_portrait",
+    "daylight_fashion",
+    "warm_food",
+    "cool_studio",
+)
 
 STUDIO_BEAUTY_PRESETS = {
     "off": {
         "label": "원본(OFF)",
         "enabled": False,
+        "aiEnabled": False,
+        "autoWb": False,
         "productGlow": 0,
         "colorPop": 0,
-        "autoWb": False,
+        "brightness": 0,
+        "contrast": 0,
+        "warmth": 0,
+        "sharpen": 0,
         "skinSmooth": 0,
         "skinBright": 0,
         "rosyTint": 0,
+        "oilControl": 0,
         "jawSlim": 0,
         "faceSlim": 0,
         "eyeEnlarge": 0,
@@ -11166,50 +11187,68 @@ STUDIO_BEAUTY_PRESETS = {
     "beauty": {
         "label": "✨ 뷰티·화장품",
         "enabled": True,
-        "productGlow": 35,
-        "colorPop": 22,
+        "aiEnabled": False,
         "autoWb": True,
+        "productGlow": 35,
+        "colorPop": 20,
+        "brightness": 4,
+        "contrast": 5,
+        "warmth": 2,
+        "sharpen": 25,
         "skinSmooth": 45,
         "skinBright": 25,
-        "rosyTint": 20,
-        "jawSlim": 30,
-        "faceSlim": 20,
-        "eyeEnlarge": 12,
-        "noseSlim": 10,
-        "bodySlim": 10,
-        "denoise": 25,
+        "rosyTint": 18,
+        "oilControl": 30,
+        "jawSlim": 0,
+        "faceSlim": 0,
+        "eyeEnlarge": 0,
+        "noseSlim": 0,
+        "bodySlim": 0,
+        "denoise": 0,
     },
     "fashion": {
         "label": "👗 패션·의류",
         "enabled": True,
-        "productGlow": 20,
-        "colorPop": 10,
+        "aiEnabled": False,
         "autoWb": True,
-        "skinSmooth": 35,
+        "productGlow": 22,
+        "colorPop": 14,
+        "brightness": 5,
+        "contrast": 8,
+        "warmth": -2,
+        "sharpen": 35,
+        "skinSmooth": 32,
         "skinBright": 15,
-        "rosyTint": 15,
-        "jawSlim": 25,
-        "faceSlim": 20,
-        "eyeEnlarge": 10,
-        "noseSlim": 8,
-        "bodySlim": 25,
-        "denoise": 25,
+        "rosyTint": 12,
+        "oilControl": 25,
+        "jawSlim": 0,
+        "faceSlim": 0,
+        "eyeEnlarge": 0,
+        "noseSlim": 0,
+        "bodySlim": 0,
+        "denoise": 0,
     },
     "prism": {
         "label": "🌟 프리즘 글로우",
         "enabled": True,
-        "productGlow": 45,
-        "colorPop": 30,
+        "aiEnabled": False,
         "autoWb": True,
-        "skinSmooth": 60,
+        "productGlow": 48,
+        "colorPop": 26,
+        "brightness": 8,
+        "contrast": 6,
+        "warmth": 0,
+        "sharpen": 20,
+        "skinSmooth": 58,
         "skinBright": 35,
-        "rosyTint": 28,
-        "jawSlim": 45,
-        "faceSlim": 35,
-        "eyeEnlarge": 20,
-        "noseSlim": 15,
-        "bodySlim": 25,
-        "denoise": 25,
+        "rosyTint": 24,
+        "oilControl": 40,
+        "jawSlim": 0,
+        "faceSlim": 0,
+        "eyeEnlarge": 0,
+        "noseSlim": 0,
+        "bodySlim": 0,
+        "denoise": 0,
     },
 }
 
@@ -11239,6 +11278,7 @@ def _normalize_studio_beauty_filter(raw):
     enabled = bool(src.get("enabled", base_preset["enabled"]))
     if preset == "off":
         enabled = False
+    ai_enabled = bool(src.get("aiEnabled", src.get("ai_enabled", base_preset.get("aiEnabled", False))))
     auto_wb = bool(src.get("autoWb", src.get("auto_wb", base_preset["autoWb"])))
     raw_lut = str(src.get("lutPreset", src.get("lut_preset", "none")) or "none").strip().lower()
     lut_preset = raw_lut if raw_lut in STUDIO_LUT_PRESETS else "none"
@@ -11246,6 +11286,7 @@ def _normalize_studio_beauty_filter(raw):
     out = {
         "preset": preset,
         "enabled": enabled,
+        "aiEnabled": ai_enabled,
         "autoWb": auto_wb,
         "lutPreset": lut_preset,
         "rev": rev,
@@ -11255,8 +11296,10 @@ def _normalize_studio_beauty_filter(raw):
             raw_li = src.get("lutIntensity", src.get("lut_intensity", 75))
             out["lutIntensity"] = _clamp_beauty_int(raw_li, fallback=75, lo=0, hi=100)
             continue
+        lo = -50 if k in STUDIO_BEAUTY_SIGNED_KEYS else 0
+        hi = 50 if k in STUDIO_BEAUTY_SIGNED_KEYS else 100
         fb = int(base_preset.get(k, 0))
-        out[k] = _clamp_beauty_int(src.get(k, fb), fallback=fb, lo=0, hi=100)
+        out[k] = _clamp_beauty_int(src.get(k, fb), fallback=fb, lo=lo, hi=hi)
     return out
 
 
@@ -11294,6 +11337,10 @@ def save_studio_beauty_filter(updates):
             merged["lutIntensity"] = updates.get("lutIntensity", updates.get("lut_intensity", 75))
         if "enabled" in updates:
             merged["enabled"] = bool(updates["enabled"])
+        if "aiEnabled" in updates:
+            merged["aiEnabled"] = bool(updates["aiEnabled"])
+        elif "ai_enabled" in updates:
+            merged["aiEnabled"] = bool(updates["ai_enabled"])
         if "autoWb" in updates:
             merged["autoWb"] = bool(updates["autoWb"])
         elif "auto_wb" in updates:
@@ -19229,12 +19276,13 @@ def api_camera_color_profile():
 
 @app.route('/api/studio/beauty-filter', methods=['GET', 'POST'])
 def api_studio_beauty_filter():
-    """스튜디오 전용 뷰티·상품 광채·AI 얼굴형/상반신 슬림 필터 프로파일 조회/저장 (테넌트별 영구 보존)"""
+    """스튜디오 전용 초경량 30FPS GPU 뷰티·상품 광채 + 선택적 AI 보정 필터 프로파일 조회/저장 (테넌트별 영구 보존)"""
     if request.method == 'GET':
         return jsonify({
             "status": "ok",
             "profile": get_studio_beauty_filter(),
             "presets": STUDIO_BEAUTY_PRESETS,
+            "lut_presets": list(STUDIO_LUT_PRESETS),
         }), 200
 
     data, err = studio_common.read_json_dict()
@@ -19249,6 +19297,7 @@ def api_studio_beauty_filter():
         "status": "ok",
         "profile": saved,
         "presets": STUDIO_BEAUTY_PRESETS,
+        "lut_presets": list(STUDIO_LUT_PRESETS),
     }), 200
 
 

@@ -95,37 +95,69 @@ def test_beauty_filter_api_auth_defaults_clamping_and_presets(isolated_env):
     adm = _make_admin_client(app, admin_user)
     hdrs = {"X-CSRF-Token": "csrf-beauty-ok"}
 
-    # 초기 기본값: off (원본 FPS 우선, 사용자가 프리셋 선택 시 활성화)
+    # 초기 기본값: off (원본 FPS 우선, AI 기본 꺼짐)
     r_get = adm.get("/api/studio/beauty-filter", environ_base=ext)
     assert r_get.status_code == 200
     d_get = r_get.get_json()
     assert d_get["status"] == "ok"
     prof = d_get["profile"]
     assert prof["enabled"] is False
+    assert prof["aiEnabled"] is False
     assert prof["preset"] == "off"
     assert prof["productGlow"] == 0
+    assert prof["oilControl"] == 0
+    assert prof["brightness"] == 0
+    assert prof["contrast"] == 0
+    assert prof["warmth"] == 0
+    assert prof["sharpen"] == 0
     assert prof["skinSmooth"] == 0
     assert prof["jawSlim"] == 0
     assert prof["bodySlim"] == 0
     assert set(d_get["presets"].keys()) == {"off", "beauty", "fashion", "prism"}
+    assert set(d_get["lut_presets"]) == {
+        "none", "clean_white", "dept_beauty", "peach_portrait",
+        "daylight_fashion", "warm_food", "cool_studio",
+    }
+    for pk, pval in d_get["presets"].items():
+        assert pval["aiEnabled"] is False, pk
+        assert pval["denoise"] == 0, pk
+        assert pval["jawSlim"] == 0, pk
+        assert pval["faceSlim"] == 0, pk
+        assert pval["bodySlim"] == 0, pk
 
     # 잘못된 프리셋 거부 (400)
     r_bad = adm.post("/api/studio/beauty-filter", json={"preset": "unknown_xyz"}, headers=hdrs, environ_base=ext)
     assert r_bad.status_code == 400
 
-    # 슬라이더 클램핑(0..100) 및 custom 전환 저장
+    # 슬라이더 클램핑(unsigned 0..100, signed -50..50) 및 custom 전환 저장
     r_custom = adm.post(
         "/api/studio/beauty-filter",
-        json={"jawSlim": 999, "skinSmooth": -5, "bodySlim": 32},
+        json={
+            "jawSlim": 999,
+            "skinSmooth": -5,
+            "bodySlim": 32,
+            "oilControl": 140,
+            "sharpen": -9,
+            "brightness": 99,
+            "contrast": -99,
+            "warmth": 12,
+            "aiEnabled": True,
+        },
         headers=hdrs,
         environ_base=ext,
     )
     assert r_custom.status_code == 200
     cp = r_custom.get_json()["profile"]
     assert cp["preset"] == "custom"
+    assert cp["aiEnabled"] is True
     assert cp["jawSlim"] == 100
     assert cp["skinSmooth"] == 0
     assert cp["bodySlim"] == 32
+    assert cp["oilControl"] == 100
+    assert cp["sharpen"] == 0
+    assert cp["brightness"] == 50
+    assert cp["contrast"] == -50
+    assert cp["warmth"] == 12
 
     # off 프리셋 전환
     r_off = adm.post("/api/studio/beauty-filter", json={"preset": "off"}, headers=hdrs, environ_base=ext)
@@ -133,19 +165,31 @@ def test_beauty_filter_api_auth_defaults_clamping_and_presets(isolated_env):
     op = r_off.get_json()["profile"]
     assert op["preset"] == "off"
     assert op["enabled"] is False
+    assert op["aiEnabled"] is False
     assert op["productGlow"] == 0
 
-    # prism 프리셋 전환 및 재조회 유지
-    r_prism = adm.post("/api/studio/beauty-filter", json={"preset": "prism"}, headers=hdrs, environ_base=ext)
+    # prism 프리셋 전환 (GPU 전용, AI 기본 꺼짐) 및 신규 LUT 독립 저장
+    r_prism = adm.post(
+        "/api/studio/beauty-filter",
+        json={"preset": "prism", "lutPreset": "clean_white", "lutIntensity": 80},
+        headers=hdrs,
+        environ_base=ext,
+    )
     assert r_prism.status_code == 200
     pp = r_prism.get_json()["profile"]
     assert pp["preset"] == "prism"
     assert pp["enabled"] is True
-    assert pp["skinSmooth"] == 60
-    assert pp["jawSlim"] == 45
+    assert pp["aiEnabled"] is False
+    assert pp["skinSmooth"] == 58
+    assert pp["oilControl"] == 40
+    assert pp["brightness"] == 8
+    assert pp["jawSlim"] == 0
+    assert pp["lutPreset"] == "clean_white"
+    assert pp["lutIntensity"] == 80
 
     r_check = adm.get("/api/studio/beauty-filter", environ_base=ext)
     assert r_check.get_json()["profile"]["preset"] == "prism"
+    assert r_check.get_json()["profile"]["lutPreset"] == "clean_white"
 
 
 def test_studio_beauty_filter_js_syntax_vm_and_webgl_fallback():
@@ -165,12 +209,28 @@ const ctx = { window: {}, globalThis: {} };
 vm.runInNewContext(code, ctx);
 const api = ctx.window.StudioBeautyFilter;
 if (!api) process.exit(1);
-if (api.DEFAULT_BEAUTY_PROFILE.preset !== 'off' || api.DEFAULT_BEAUTY_PROFILE.enabled !== false) process.exit(2);
+if (api.DEFAULT_BEAUTY_PROFILE.preset !== 'off' || api.DEFAULT_BEAUTY_PROFILE.enabled !== false || api.DEFAULT_BEAUTY_PROFILE.aiEnabled !== false) process.exit(2);
 for (const p of ['off', 'beauty', 'fashion', 'prism']) {
   if (!api.BEAUTY_PRESETS[p]) process.exit(3);
+  if (api.BEAUTY_PRESETS[p].aiEnabled !== false) process.exit(8);
+  if (api.BEAUTY_PRESETS[p].jawSlim !== 0 || api.BEAUTY_PRESETS[p].bodySlim !== 0) process.exit(9);
 }
-const n = api.normalizeProfile({ preset: 'custom', enabled: true, jawSlim: 250, skinSmooth: -12, bodySlim: 44.6 });
+for (const l of ['none', 'clean_white', 'dept_beauty', 'peach_portrait', 'daylight_fashion', 'warm_food', 'cool_studio']) {
+  if (!api.LUT_PRESETS[l]) process.exit(10);
+}
+const n = api.normalizeProfile({
+  preset: 'custom', enabled: true, aiEnabled: false,
+  jawSlim: 250, skinSmooth: -12, bodySlim: 44.6,
+  oilControl: 130, sharpen: -4,
+  brightness: 88, contrast: -77, warmth: 14.4
+});
 if (n.jawSlim !== 100 || n.skinSmooth !== 0 || n.bodySlim !== 45) process.exit(4);
+if (n.oilControl !== 100 || n.sharpen !== 0) process.exit(11);
+if (n.brightness !== 50 || n.contrast !== -50 || n.warmth !== 14) process.exit(12);
+// AI guard: even when warp sliders > 0, aiEnabled=false MUST disable AI warp
+if (api.hasFaceWarp(n) !== false || api.hasBodyWarp(n) !== false) process.exit(13);
+const nAi = api.normalizeProfile({ preset: 'custom', enabled: true, aiEnabled: true, jawSlim: 50, bodySlim: 20 });
+if (api.hasFaceWarp(nAi) !== true || api.hasBodyWarp(nAi) !== true) process.exit(14);
 const off = api.normalizeProfile({ preset: 'off', enabled: true });
 if (off.enabled !== false) process.exit(5);
 const pipe = api.createBeautyPipeline();
@@ -189,14 +249,21 @@ pipe.dispose();
 def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
     html = _read("templates/unified_studio.html")
     required_tokens = (
-        "studio_beauty_filter.js?v=20261230h",
-        "unified_studio_obs.js?v=20261230o",
+        "studio_beauty_filter.js?v=20261230i",
+        "unified_studio_obs.js?v=20261230p",
+        "unified_studio.css?v=20261230m",
         'id="monitorBeautyPreviewCanvas"',
+        'id="monitorFilterQuickBar"',
+        'id="quickBarLutSelect"',
+        'id="btnQuickBeautyBeforeAfter"',
+        'id="btnQuickBeautySettings"',
         'id="prismWhiteBalanceCard"',
         'id="wbEnabledToggle"',
         'id="wbSyncStatusText"',
         'id="beautyFilterStatusBadge"',
         'id="beautyMasterToggle"',
+        'id="beautyAiEnabledToggle"',
+        'id="beautyAiSlidersWrap"',
         'id="btnBeautyBeforeAfter"',
         'id="beautyPresetGroup"',
         'id="beautyAdvancedAccordion"',
@@ -205,12 +272,23 @@ def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
         'data-beauty-preset="beauty"',
         'data-beauty-preset="fashion"',
         'data-beauty-preset="prism"',
+        'data-quick-beauty-preset="off"',
+        'data-quick-beauty-preset="beauty"',
+        'data-quick-beauty-preset="fashion"',
+        'data-quick-beauty-preset="prism"',
+        'data-lut-preset="clean_white"',
+        'data-lut-preset="dept_beauty"',
+        'data-lut-preset="peach_portrait"',
+        'data-lut-preset="daylight_fashion"',
+        'data-lut-preset="warm_food"',
+        'data-lut-preset="cool_studio"',
     )
     for tok in required_tokens:
         assert tok in html, f"Missing token in unified_studio.html: {tok}"
 
     for slider_key in (
-        "productGlow", "colorPop", "skinSmooth", "skinBright", "rosyTint",
+        "productGlow", "colorPop", "brightness", "contrast", "warmth", "sharpen",
+        "skinSmooth", "skinBright", "rosyTint", "oilControl",
         "jawSlim", "faceSlim", "eyeEnlarge", "noseSlim", "bodySlim",
     ):
         assert f'id="beautySlider_{slider_key}"' in html, slider_key
@@ -221,8 +299,10 @@ def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
         "initStudioBeautyFilter",
         "selectStudioBeautyPreset",
         "toggleStudioBeautyEnabled",
+        "toggleStudioBeautyAiEnabled",
         "onStudioBeautySliderInput",
         "onStudioBeautyAutoWbChange",
         "resetStudioBeautyPreset",
+        "openStudioBeautySettings",
     ):
         assert fn in obs_js, fn

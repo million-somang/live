@@ -1,19 +1,30 @@
 /**
- * Live Bridge Studio Beauty & Product Filter Engine (Phase A + B + C)
- * - Phase A: Highlight-protected Product Glow, Auto WB, Selective Color Pop, YCbCr Skin Bilateral Smoothing,
- *            Skin Brightening, Rosy Tint, Integrated Subtle Unsharp (all 30fps GPU, zero extra server cost)
- * - Phase B: Lazy-loaded MediaPipe Face Landmarker (478 pts) -> Product-Safe V-Line Jaw, Face Slim, Eye Enlarge, Nose Slim
- * - Phase C: Lazy-loaded MediaPipe Pose + Selfie Segmenter -> Background-Locked Upper Body Slim (max 6%)
+ * Live Bridge Studio Beauty & Product Filter Engine (Priority 1 Zero-Copy GPU + Opt-in AI)
+ * - Priority 1 (100% GPU Zero-Copy 1-pass, 30FPS safe):
+ *   Highlight-protected Product Glow, Auto WB, Selective Color Pop,
+ *   YCbCr Skin Bilateral Smoothing, Skin Brightening, Rosy Tint, Oil/Shine Control,
+ *   Brightness / Contrast / Warmth, Skin-Guarded Sharpen, 6 Live-Commerce 3D LUT Tones
+ * - Optional Denoise (Pass 0 motion-aware temporal denoise when denoise > 0)
+ * - Opt-in AI (only when aiEnabled === true):
+ *   Phase B: Lazy-loaded MediaPipe Face Landmarker (478 pts) -> V-Line Jaw, Face Slim, Eye Enlarge, Nose Slim
+ *   Phase C: Lazy-loaded MediaPipe Pose + Selfie Segmenter -> Background-Locked Upper Body Slim (max 6%)
  */
 (function (global) {
     'use strict';
 
+    const SIGNED_SLIDER_KEYS = ['brightness', 'contrast', 'warmth'];
+
     const BEAUTY_SLIDER_KEYS = [
         'productGlow',
         'colorPop',
+        'brightness',
+        'contrast',
+        'warmth',
+        'sharpen',
         'skinSmooth',
         'skinBright',
         'rosyTint',
+        'oilControl',
         'jawSlim',
         'faceSlim',
         'eyeEnlarge',
@@ -25,9 +36,12 @@
 
     const LUT_PRESETS = {
         none: { label: '원본 톤', mode: 0 },
+        clean_white: { label: '🤍 클린 화이트', mode: 4 },
         dept_beauty: { label: '🏬 백화점 뷰티', mode: 1 },
+        peach_portrait: { label: '🍑 복숭아 생기', mode: 5 },
         daylight_fashion: { label: '☀️ 자연광 패션', mode: 2 },
-        warm_food: { label: '🍊 웜 푸드/리빙', mode: 3 }
+        warm_food: { label: '🍊 웜 푸드/리빙', mode: 3 },
+        cool_studio: { label: '❄️ 쿨 스튜디오', mode: 6 }
     };
 
     const isLowEndPc = (typeof navigator !== 'undefined' && (Number(navigator.hardwareConcurrency) || 4) < 4);
@@ -36,12 +50,18 @@
         off: {
             label: '원본(OFF)',
             enabled: false,
+            aiEnabled: false,
+            autoWb: false,
             productGlow: 0,
             colorPop: 0,
-            autoWb: false,
+            brightness: 0,
+            contrast: 0,
+            warmth: 0,
+            sharpen: 0,
             skinSmooth: 0,
             skinBright: 0,
             rosyTint: 0,
+            oilControl: 0,
             jawSlim: 0,
             faceSlim: 0,
             eyeEnlarge: 0,
@@ -52,50 +72,68 @@
         beauty: {
             label: '✨ 뷰티·화장품',
             enabled: true,
-            productGlow: 35,
-            colorPop: 22,
+            aiEnabled: false,
             autoWb: true,
+            productGlow: 35,
+            colorPop: 20,
+            brightness: 4,
+            contrast: 5,
+            warmth: 2,
+            sharpen: 25,
             skinSmooth: 45,
             skinBright: 25,
-            rosyTint: 20,
-            jawSlim: 30,
-            faceSlim: 20,
-            eyeEnlarge: 12,
-            noseSlim: 10,
-            bodySlim: 10,
-            denoise: 25
+            rosyTint: 18,
+            oilControl: 30,
+            jawSlim: 0,
+            faceSlim: 0,
+            eyeEnlarge: 0,
+            noseSlim: 0,
+            bodySlim: 0,
+            denoise: 0
         },
         fashion: {
             label: '👗 패션·의류',
             enabled: true,
-            productGlow: 20,
-            colorPop: 10,
+            aiEnabled: false,
             autoWb: true,
-            skinSmooth: 35,
+            productGlow: 22,
+            colorPop: 14,
+            brightness: 5,
+            contrast: 8,
+            warmth: -2,
+            sharpen: 35,
+            skinSmooth: 32,
             skinBright: 15,
-            rosyTint: 15,
-            jawSlim: 25,
-            faceSlim: 20,
-            eyeEnlarge: 10,
-            noseSlim: 8,
-            bodySlim: 25,
-            denoise: 25
+            rosyTint: 12,
+            oilControl: 25,
+            jawSlim: 0,
+            faceSlim: 0,
+            eyeEnlarge: 0,
+            noseSlim: 0,
+            bodySlim: 0,
+            denoise: 0
         },
         prism: {
             label: '🌟 프리즘 글로우',
             enabled: true,
-            productGlow: 45,
-            colorPop: 30,
+            aiEnabled: false,
             autoWb: true,
-            skinSmooth: 60,
+            productGlow: 48,
+            colorPop: 26,
+            brightness: 8,
+            contrast: 6,
+            warmth: 0,
+            sharpen: 20,
+            skinSmooth: 58,
             skinBright: 35,
-            rosyTint: 28,
-            jawSlim: 45,
-            faceSlim: 35,
-            eyeEnlarge: 20,
-            noseSlim: 15,
-            bodySlim: 25,
-            denoise: 25
+            rosyTint: 24,
+            oilControl: 40,
+            jawSlim: 0,
+            faceSlim: 0,
+            eyeEnlarge: 0,
+            noseSlim: 0,
+            bodySlim: 0,
+            denoise: 0
         }
     };
 
@@ -132,6 +170,7 @@
         const out = {
             preset: preset,
             enabled: src.enabled !== undefined ? Boolean(src.enabled) : (preset === 'off' ? false : Boolean(presetVals.enabled !== undefined ? presetVals.enabled : true)),
+            aiEnabled: src.aiEnabled !== undefined ? Boolean(src.aiEnabled) : Boolean(src.ai_enabled !== undefined ? src.ai_enabled : (presetVals.aiEnabled !== undefined ? presetVals.aiEnabled : false)),
             autoWb: src.autoWb !== undefined ? Boolean(src.autoWb) : Boolean(src.auto_wb !== undefined ? src.auto_wb : (presetVals.autoWb !== undefined ? presetVals.autoWb : true)),
             lutPreset: lutPreset,
             rev: clampInt(src.rev !== undefined ? src.rev : (b.rev || 1), 1, 9999999, 1)
@@ -147,10 +186,25 @@
                 out.lutIntensity = clampInt(rawVal !== undefined ? rawVal : fb, 0, 100, fb);
                 continue;
             }
+            const isSigned = SIGNED_SLIDER_KEYS.indexOf(k) !== -1;
+            const lo = isSigned ? -50 : 0;
+            const hi = isSigned ? 50 : 100;
             const fb = presetVals[k] !== undefined ? presetVals[k] : (DEFAULT_BEAUTY_PROFILE[k] || 0);
-            out[k] = clampInt(src[k] !== undefined ? src[k] : fb, 0, 100, fb);
+            out[k] = clampInt(src[k] !== undefined ? src[k] : fb, lo, hi, fb);
         }
         return out;
+    }
+
+    function buildProfileSignature(profile) {
+        if (!profile) return 'none';
+        let s = (profile.enabled ? '1' : '0')
+            + '|' + (profile.aiEnabled ? '1' : '0')
+            + '|' + (profile.autoWb ? '1' : '0')
+            + '|' + (profile.lutPreset || 'none');
+        for (let i = 0; i < BEAUTY_SLIDER_KEYS.length; i++) {
+            s += '|' + String(profile[BEAUTY_SLIDER_KEYS[i]] || 0);
+        }
+        return s;
     }
 
     function isEffectActive(profile) {
@@ -162,12 +216,12 @@
     }
 
     function hasFaceWarp(profile) {
-        if (!profile || !profile.enabled) return false;
+        if (!profile || !profile.enabled || profile.aiEnabled !== true) return false;
         return (profile.jawSlim > 0 || profile.faceSlim > 0 || profile.eyeEnlarge > 0 || profile.noseSlim > 0);
     }
 
     function hasBodyWarp(profile) {
-        if (!profile || !profile.enabled) return false;
+        if (!profile || !profile.enabled || profile.aiEnabled !== true) return false;
         return profile.bodySlim > 0;
     }
 
@@ -629,8 +683,12 @@
                 const vsSrc = [
                     'attribute vec2 aPos;',
                     'varying vec2 vUv;',
+                    'uniform vec4 uUvRect;',
+                    'uniform float uMirror;',
                     'void main() {',
-                    '  vUv = aPos * 0.5 + 0.5;',
+                    '  vec2 uv = aPos * 0.5 + 0.5;',
+                    '  if (uMirror > 0.5) uv.x = 1.0 - uv.x;',
+                    '  vUv = uUvRect.xy + uv * uUvRect.zw;',
                     '  gl_Position = vec4(aPos, 0.0, 1.0);',
                     '}'
                 ].join('\n');
@@ -743,7 +801,8 @@
                     '}'
                 ].join('\n');
 
-                // Pass 2: Skin-Masked Bilateral Smoothing + Brightening + Rosy Tint + Product Glow + Auto WB + Color Pop + 3D LUT Tone + Unsharp
+                // Pass 2: Skin-Masked Bilateral Smoothing + Oil Control + Brightening + Rosy Tint +
+                //         Brightness/Contrast/Warmth + Product Glow + Auto WB + Color Pop + 6-LUT Tone + Skin-Guarded Unsharp
                 const fsGrade = [
                     'precision mediump float;',
                     'varying vec2 vUv;',
@@ -753,9 +812,13 @@
                     'uniform float uBeautyActive;',
                     'uniform float uProductGlow;',
                     'uniform float uColorPop;',
+                    'uniform float uBrightness;',
+                    'uniform float uContrast;',
+                    'uniform float uWarmth;',
                     'uniform float uSkinSmooth;',
                     'uniform float uSkinBright;',
                     'uniform float uRosyTint;',
+                    'uniform float uOilControl;',
                     'uniform float uLutMode;',
                     'uniform float uLutIntensity;',
                     'uniform float uSharpen;',
@@ -785,7 +848,7 @@
                     '    float nl = dot(outCol, vec3(0.299, 0.587, 0.114));',
                     '    outCol = mix(vec3(nl), outCol, 1.06);',
                     '    outCol = clamp((outCol - 0.5) * 1.03 + 0.5, 0.0, 1.0);',
-                    '  } else if (mode > 2.5) {',
+                    '  } else if (mode > 2.5 && mode < 3.5) {',
                     '    // 3: warm_food - golden-amber midtone warmth, selective red/orange vibrancy',
                     '    float mid = sin(luma * 3.14159);',
                     '    outCol += vec3(0.048, 0.020, -0.026) * mid;',
@@ -793,6 +856,29 @@
                     '    float wl = dot(outCol, vec3(0.299, 0.587, 0.114));',
                     '    outCol = mix(vec3(wl), outCol, 1.10 + warmKey * 0.22);',
                     '    outCol = clamp((outCol - 0.5) * 1.05 + 0.5, 0.0, 1.0);',
+                    '  } else if (mode > 3.5 && mode < 4.5) {',
+                    '    // 4: clean_white - PRISM-style bright transparent white, neutral highlights, clean skin lift',
+                    '    outCol = pow(max(outCol, vec3(0.0001)), vec3(0.92));',
+                    '    float shLift = (1.0 - smoothstep(0.0, 0.45, luma)) * 0.05;',
+                    '    outCol = outCol + shLift * (1.0 - outCol);',
+                    '    outCol *= vec3(0.985, 1.005, 1.028);',
+                    '    float cl = dot(outCol, vec3(0.299, 0.587, 0.114));',
+                    '    outCol = mix(vec3(cl), outCol, 0.96);',
+                    '    outCol = clamp((outCol - 0.5) * 1.04 + 0.51, 0.0, 1.0);',
+                    '  } else if (mode > 4.5 && mode < 5.5) {',
+                    '    // 5: peach_portrait - TikTok-style bright soft peach portrait tone',
+                    '    outCol = pow(max(outCol, vec3(0.0001)), vec3(0.94));',
+                    '    float mid = sin(luma * 3.14159);',
+                    '    outCol += vec3(0.042, 0.016, 0.008) * mid;',
+                    '    float pl = dot(outCol, vec3(0.299, 0.587, 0.114));',
+                    '    outCol = mix(vec3(pl), outCol, 1.05);',
+                    '    outCol = clamp((outCol - 0.5) * 1.03 + 0.51, 0.0, 1.0);',
+                    '  } else if (mode > 5.5) {',
+                    '    // 6: cool_studio - crisp cool studio daylight for jewelry/electronics/white backdrops',
+                    '    outCol = outCol * vec3(0.955, 0.995, 1.045);',
+                    '    float sl = dot(outCol, vec3(0.299, 0.587, 0.114));',
+                    '    outCol = mix(vec3(sl), outCol, 1.04);',
+                    '    outCol = clamp((outCol - 0.5) * 1.09 + 0.5, 0.0, 1.0);',
                     '  }',
                     '  return clamp(outCol, 0.0, 1.0);',
                     '}',
@@ -820,6 +906,20 @@
                     '      vec3 smoothed = acc / wsum;',
                     '      col = mix(base, smoothed, sw * uSkinSmooth * 0.85);',
                     '    }',
+                    '    if (uOilControl > 0.001 && sw > 0.02) {',
+                    '      float l0 = dot(col, vec3(0.299, 0.587, 0.114));',
+                    '      float shineMask = smoothstep(0.65, 0.90, l0) * sw;',
+                    '      if (shineMask > 0.002) {',
+                    '        vec3 softAvg = (',
+                    '          texture2D(uTex, vUv + vec2(-2.2, 0.0) * uTexel).rgb +',
+                    '          texture2D(uTex, vUv + vec2( 2.2, 0.0) * uTexel).rgb +',
+                    '          texture2D(uTex, vUv + vec2(0.0, -2.2) * uTexel).rgb +',
+                    '          texture2D(uTex, vUv + vec2(0.0,  2.2) * uTexel).rgb',
+                    '        ) * 0.25;',
+                    '        vec3 matte = min(col, mix(col, softAvg, 0.55) * 0.94 + vec3(0.03));',
+                    '        col = mix(col, matte, shineMask * uOilControl * 0.72);',
+                    '      }',
+                    '    }',
                     '    if (uSkinBright > 0.001 && sw > 0.02) {',
                     '      float bLift = uSkinBright * 0.14 * sw;',
                     '      col = mix(col, pow(max(col, vec3(0.0001)), vec3(1.0 - bLift * 1.4)) + bLift * 0.35, sw);',
@@ -829,6 +929,19 @@
                     '      col.b += uRosyTint * 0.012 * sw;',
                     '    }',
                     '    col *= uWbGain;',
+                    '    if (abs(uWarmth) > 0.001) {',
+                    '      col.r += uWarmth * 0.12;',
+                    '      col.g += uWarmth * 0.02;',
+                    '      col.b -= uWarmth * 0.12;',
+                    '    }',
+                    '    if (abs(uBrightness) > 0.001) {',
+                    '      float gExp = clamp(1.0 - uBrightness * 0.55, 0.65, 1.45);',
+                    '      col = pow(max(col, vec3(0.0001)), vec3(gExp)) + uBrightness * 0.08;',
+                    '    }',
+                    '    if (abs(uContrast) > 0.001) {',
+                    '      col = (col - 0.5) * (1.0 + uContrast * 0.65) + 0.5;',
+                    '    }',
+                    '    col = clamp(col, 0.0, 1.0);',
                     '    if (uProductGlow > 0.001) {',
                     '      float g = uProductGlow * 0.22;',
                     '      vec3 lifted = col + g * col * (1.0 - col) * 1.6;',
@@ -934,6 +1047,22 @@
             return Boolean(gl && progDenoise && progWarp && progGrade);
         }
 
+        function setUvTransform(prog, ox, oy, sx, sy, mirrorFlag) {
+            gl.uniform4f(gl.getUniformLocation(prog, 'uUvRect'), ox, oy, sx, sy);
+            gl.uniform1f(gl.getUniformLocation(prog, 'uMirror'), mirrorFlag ? 1.0 : 0.0);
+        }
+
+        function computeCoverUvRect(sw, sh, targetW, targetH) {
+            const srcAspect = sw / Math.max(1, sh);
+            const dstAspect = targetW / Math.max(1, targetH);
+            if (srcAspect > dstAspect) {
+                const scaleX = dstAspect / srcAspect;
+                return [(1.0 - scaleX) * 0.5, 0.0, scaleX, 1.0];
+            }
+            const scaleY = srcAspect / dstAspect;
+            return [0.0, (1.0 - scaleY) * 0.5, 1.0, scaleY];
+        }
+
         function processSource(sourceEl, targetW, targetH, rawProfile, opts) {
             if (!sourceEl || !isAvailable()) return null;
             const sw = sourceEl.videoWidth || sourceEl.naturalWidth || sourceEl.width || 0;
@@ -941,18 +1070,22 @@
             if (sw <= 0 || sh <= 0 || targetW <= 0 || targetH <= 0) return null;
 
             const profile = normalizeProfile(rawProfile);
+            const profileSig = buildProfileSignature(profile);
             const o = opts && typeof opts === 'object' ? opts : {};
             const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
             const mirror = Boolean(o.mirror);
-            const sharpen = Number(o.sharpenStrength || 0);
+            const profileSharpen = profile.enabled ? ((profile.sharpen || 0) / 100.0) * 0.55 : 0;
+            const totalSharpen = Math.min(0.75, profileSharpen + Number(o.sharpenStrength || 0));
             const bypass = Boolean(o.bypass);
+            const frameSeq = Number(sourceEl.__beautyVideoFrameSeq || 0);
             const videoTime = (typeof sourceEl.currentTime === 'number' && Number.isFinite(sourceEl.currentTime)) ? sourceEl.currentTime : -1;
             const rawImgSrc = (videoTime < 0 && typeof sourceEl.src === 'string') ? (sourceEl.currentSrc || sourceEl.src || '') : '';
             const isMjpegStreamImg = rawImgSrc.indexOf('/api/camera/stream') !== -1;
             const imgSrcKey = isMjpegStreamImg ? '' : rawImgSrc;
 
-            // Single-pass frame cache: skip redundant GPU/AI re-render for same video or <img> frame
-            const sameFrame = (videoTime >= 0 && lastRenderMeta && lastRenderMeta.videoTime === videoTime && (nowMs - lastRenderMeta.ts) < 40)
+            // Single-pass frame cache: skip redundant GPU/AI re-render for same video frame & identical profileSig
+            const sameFrame = (frameSeq > 0 && lastRenderMeta && lastRenderMeta.frameSeq === frameSeq)
+                || (frameSeq <= 0 && videoTime >= 0 && lastRenderMeta && lastRenderMeta.videoTime === videoTime && (nowMs - lastRenderMeta.ts) < 40)
                 || Boolean(imgSrcKey && lastRenderMeta && lastRenderMeta.imgSrcKey === imgSrcKey);
             if (
                 !bypass
@@ -961,9 +1094,9 @@
                 && sameFrame
                 && lastRenderMeta.w === targetW
                 && lastRenderMeta.h === targetH
-                && lastRenderMeta.rev === profile.rev
+                && lastRenderMeta.profileSig === profileSig
                 && lastRenderMeta.mirror === mirror
-                && lastRenderMeta.sharpen === sharpen
+                && lastRenderMeta.sharpen === totalSharpen
                 && lastRenderMeta.bypass === bypass
             ) {
                 return glCanvas;
@@ -978,115 +1111,153 @@
                     prevMirror = mirror;
                 }
 
-                // Cover crop + optional mirror into stageCanvas
-                stageCtx.save();
-                stageCtx.imageSmoothingEnabled = true;
-                stageCtx.imageSmoothingQuality = 'high';
-                if (mirror) {
-                    stageCtx.translate(targetW, 0);
-                    stageCtx.scale(-1, 1);
-                }
-                const sc = Math.max(targetW / sw, targetH / sh);
-                const rw = sw * sc, rh = sh * sc;
-                stageCtx.drawImage(sourceEl, (targetW - rw) * 0.5, (targetH - rh) * 0.5, rw, rh);
-                stageCtx.restore();
-
                 const effectActive = isEffectActive(profile);
                 if (!effectActive || bypass) {
+                    stageCtx.save();
+                    stageCtx.imageSmoothingEnabled = true;
+                    stageCtx.imageSmoothingQuality = 'high';
+                    if (mirror) {
+                        stageCtx.translate(targetW, 0);
+                        stageCtx.scale(-1, 1);
+                    }
+                    const sc = Math.max(targetW / sw, targetH / sh);
+                    const rw = sw * sc, rh = sh * sc;
+                    stageCtx.drawImage(sourceEl, (targetW - rw) * 0.5, (targetH - rh) * 0.5, rw, rh);
+                    stageCtx.restore();
                     prevFrameValid = false;
                     return stageCanvas;
                 }
 
                 const beautyActive = Boolean(profile.enabled);
                 const effectiveDenoise = (!isLowEndPc && profile.denoise > 0) ? (profile.denoise / 100.0) : 0.0;
+                const needsAi = beautyActive && (hasFaceWarp(profile) || hasBodyWarp(profile));
+                const useZeroCopy = !needsAi && effectiveDenoise <= 0.001;
                 const lutCfg = LUT_PRESETS[profile.lutPreset] || LUT_PRESETS.none;
                 const lutMode = lutCfg.mode;
                 const lutIntensity = lutMode > 0 ? (profile.lutIntensity / 100.0) : 0.0;
 
-                if (beautyActive) {
-                    aiTracker.updateFromSource(stageCanvas, profile, nowMs);
-                }
-                const face = beautyActive ? aiTracker.getFaceState(nowMs) : null;
-                const body = beautyActive ? aiTracker.getBodyState(nowMs) : null;
-                const maskInfo = beautyActive ? aiTracker.getPersonMask() : null;
-                const wbGain = (beautyActive && profile.autoWb) ? wbEstimator.update(stageCanvas, nowMs) : [1.0, 1.0, 1.0];
+                let face = null;
+                let body = null;
+                let maskInfo = null;
+                let wbGain = [1.0, 1.0, 1.0];
+                let texForGrade = texSrc;
+                let gradeUvRect = [0.0, 0.0, 1.0, 1.0];
+                let gradeMirror = false;
+                let texelW = targetW;
+                let texelH = targetH;
 
-                gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, texSrc);
-                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, stageCanvas);
-
-                // Pass 0: Motion-Aware Temporal Denoise (ping-pong FBO)
-                let srcTexForNext = texSrc;
-                if (effectiveDenoise > 0.001) {
-                    const readIdx = prevDenoiseIdx;
-                    const writeIdx = 1 - prevDenoiseIdx;
-                    gl.bindFramebuffer(gl.FRAMEBUFFER, fboDenoise[writeIdx]);
-                    gl.viewport(0, 0, targetW, targetH);
-                    gl.useProgram(progDenoise);
-                    bindQuad(progDenoise);
+                if (useZeroCopy) {
+                    // True Zero-Copy 1-pass WebGL: upload <video>/<img> directly to GPU, crop & mirror in vertex shader
+                    prevFrameValid = false;
+                    wbGain = (beautyActive && profile.autoWb) ? wbEstimator.update(sourceEl, nowMs) : [1.0, 1.0, 1.0];
                     gl.activeTexture(gl.TEXTURE0);
                     gl.bindTexture(gl.TEXTURE_2D, texSrc);
-                    gl.uniform1i(gl.getUniformLocation(progDenoise, 'uCurr'), 0);
-                    gl.activeTexture(gl.TEXTURE1);
-                    gl.bindTexture(gl.TEXTURE_2D, texDenoise[readIdx]);
-                    gl.uniform1i(gl.getUniformLocation(progDenoise, 'uPrev'), 1);
-                    gl.uniform1f(gl.getUniformLocation(progDenoise, 'uHasPrev'), prevFrameValid ? 1.0 : 0.0);
-                    gl.uniform1f(gl.getUniformLocation(progDenoise, 'uDenoise'), effectiveDenoise);
-                    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-                    prevDenoiseIdx = writeIdx;
-                    prevFrameValid = true;
-                    srcTexForNext = texDenoise[writeIdx];
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceEl);
+                    gradeUvRect = computeCoverUvRect(sw, sh, targetW, targetH);
+                    gradeMirror = mirror;
+                    texelW = sw;
+                    texelH = sh;
                 } else {
-                    prevFrameValid = false;
-                }
+                    // Stage via 2D canvas only when temporal denoise or opt-in AI warp needs it
+                    stageCtx.save();
+                    stageCtx.imageSmoothingEnabled = true;
+                    stageCtx.imageSmoothingQuality = 'high';
+                    if (mirror) {
+                        stageCtx.translate(targetW, 0);
+                        stageCtx.scale(-1, 1);
+                    }
+                    const sc = Math.max(targetW / sw, targetH / sh);
+                    const rw = sw * sc, rh = sh * sc;
+                    stageCtx.drawImage(sourceEl, (targetW - rw) * 0.5, (targetH - rh) * 0.5, rw, rh);
+                    stageCtx.restore();
 
-                // Pass 1: Product-Safe Face/Body Warp (only when beauty is active and warp is needed)
-                let texForGrade = srcTexForNext;
-                if (beautyActive && (face || body)) {
-                    if (maskInfo && maskInfo.version !== lastUploadedMaskVer) {
-                        lastUploadedMaskVer = maskInfo.version;
+                    if (needsAi) {
+                        aiTracker.updateFromSource(stageCanvas, profile, nowMs);
+                        face = aiTracker.getFaceState(nowMs);
+                        body = aiTracker.getBodyState(nowMs);
+                        maskInfo = aiTracker.getPersonMask();
+                    }
+                    wbGain = (beautyActive && profile.autoWb) ? wbEstimator.update(stageCanvas, nowMs) : [1.0, 1.0, 1.0];
+
+                    gl.activeTexture(gl.TEXTURE0);
+                    gl.bindTexture(gl.TEXTURE_2D, texSrc);
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, stageCanvas);
+
+                    // Pass 0: Motion-Aware Temporal Denoise (ping-pong FBO)
+                    let srcTexForNext = texSrc;
+                    if (effectiveDenoise > 0.001) {
+                        const readIdx = prevDenoiseIdx;
+                        const writeIdx = 1 - prevDenoiseIdx;
+                        gl.bindFramebuffer(gl.FRAMEBUFFER, fboDenoise[writeIdx]);
+                        gl.viewport(0, 0, targetW, targetH);
+                        gl.useProgram(progDenoise);
+                        bindQuad(progDenoise);
+                        setUvTransform(progDenoise, 0.0, 0.0, 1.0, 1.0, false);
+                        gl.activeTexture(gl.TEXTURE0);
+                        gl.bindTexture(gl.TEXTURE_2D, texSrc);
+                        gl.uniform1i(gl.getUniformLocation(progDenoise, 'uCurr'), 0);
+                        gl.activeTexture(gl.TEXTURE1);
+                        gl.bindTexture(gl.TEXTURE_2D, texDenoise[readIdx]);
+                        gl.uniform1i(gl.getUniformLocation(progDenoise, 'uPrev'), 1);
+                        gl.uniform1f(gl.getUniformLocation(progDenoise, 'uHasPrev'), prevFrameValid ? 1.0 : 0.0);
+                        gl.uniform1f(gl.getUniformLocation(progDenoise, 'uDenoise'), effectiveDenoise);
+                        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                        prevDenoiseIdx = writeIdx;
+                        prevFrameValid = true;
+                        srcTexForNext = texDenoise[writeIdx];
+                    } else {
+                        prevFrameValid = false;
+                    }
+
+                    // Pass 1: Product-Safe Face/Body Warp (only when opt-in AI is active and landmarks exist)
+                    texForGrade = srcTexForNext;
+                    if (needsAi && (face || body)) {
+                        if (maskInfo && maskInfo.version !== lastUploadedMaskVer) {
+                            lastUploadedMaskVer = maskInfo.version;
+                            gl.activeTexture(gl.TEXTURE1);
+                            gl.bindTexture(gl.TEXTURE_2D, texMask);
+                            gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, maskInfo.width, maskInfo.height, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, maskInfo.data);
+                        }
+                        gl.bindFramebuffer(gl.FRAMEBUFFER, fboMid);
+                        gl.viewport(0, 0, targetW, targetH);
+                        gl.useProgram(progWarp);
+                        bindQuad(progWarp);
+                        setUvTransform(progWarp, 0.0, 0.0, 1.0, 1.0, false);
+                        gl.uniform1i(gl.getUniformLocation(progWarp, 'uTex'), 0);
+                        gl.uniform1i(gl.getUniformLocation(progWarp, 'uPersonMask'), 1);
+                        gl.activeTexture(gl.TEXTURE0);
+                        gl.bindTexture(gl.TEXTURE_2D, srcTexForNext);
                         gl.activeTexture(gl.TEXTURE1);
                         gl.bindTexture(gl.TEXTURE_2D, texMask);
-                        gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, maskInfo.width, maskInfo.height, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, maskInfo.data);
-                    }
-                    gl.bindFramebuffer(gl.FRAMEBUFFER, fboMid);
-                    gl.viewport(0, 0, targetW, targetH);
-                    gl.useProgram(progWarp);
-                    bindQuad(progWarp);
-                    gl.uniform1i(gl.getUniformLocation(progWarp, 'uTex'), 0);
-                    gl.uniform1i(gl.getUniformLocation(progWarp, 'uPersonMask'), 1);
-                    gl.activeTexture(gl.TEXTURE0);
-                    gl.bindTexture(gl.TEXTURE_2D, srcTexForNext);
-                    gl.activeTexture(gl.TEXTURE1);
-                    gl.bindTexture(gl.TEXTURE_2D, texMask);
 
-                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasFace'), face ? 1.0 : 0.0);
-                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasBody'), body ? 1.0 : 0.0);
-                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasMask'), maskInfo ? 1.0 : 0.0);
-                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uJawSlim'), profile.jawSlim / 100.0);
-                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uFaceSlim'), profile.faceSlim / 100.0);
-                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uEyeEnlarge'), profile.eyeEnlarge / 100.0);
-                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uNoseSlim'), profile.noseSlim / 100.0);
-                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uBodySlim'), profile.bodySlim / 100.0);
+                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasFace'), face ? 1.0 : 0.0);
+                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasBody'), body ? 1.0 : 0.0);
+                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasMask'), maskInfo ? 1.0 : 0.0);
+                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uJawSlim'), profile.jawSlim / 100.0);
+                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uFaceSlim'), profile.faceSlim / 100.0);
+                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uEyeEnlarge'), profile.eyeEnlarge / 100.0);
+                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uNoseSlim'), profile.noseSlim / 100.0);
+                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uBodySlim'), profile.bodySlim / 100.0);
 
-                    if (face) {
-                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uFaceCenter'), face.center.x, 1.0 - face.center.y);
-                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uJawL'), face.jawL.x, 1.0 - face.jawL.y);
-                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uJawR'), face.jawR.x, 1.0 - face.jawR.y);
-                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uChin'), face.chin.x, 1.0 - face.chin.y);
-                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uCheekL'), face.cheekL.x, 1.0 - face.cheekL.y);
-                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uCheekR'), face.cheekR.x, 1.0 - face.cheekR.y);
-                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uEyeL'), face.eyeL.x, 1.0 - face.eyeL.y);
-                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uEyeR'), face.eyeR.x, 1.0 - face.eyeR.y);
-                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uNoseL'), face.noseL.x, 1.0 - face.noseL.y);
-                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uNoseR'), face.noseR.x, 1.0 - face.noseR.y);
-                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uFaceRadius'), face.radius);
+                        if (face) {
+                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uFaceCenter'), face.center.x, 1.0 - face.center.y);
+                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uJawL'), face.jawL.x, 1.0 - face.jawL.y);
+                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uJawR'), face.jawR.x, 1.0 - face.jawR.y);
+                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uChin'), face.chin.x, 1.0 - face.chin.y);
+                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uCheekL'), face.cheekL.x, 1.0 - face.cheekL.y);
+                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uCheekR'), face.cheekR.x, 1.0 - face.cheekR.y);
+                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uEyeL'), face.eyeL.x, 1.0 - face.eyeL.y);
+                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uEyeR'), face.eyeR.x, 1.0 - face.eyeR.y);
+                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uNoseL'), face.noseL.x, 1.0 - face.noseL.y);
+                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uNoseR'), face.noseR.x, 1.0 - face.noseR.y);
+                            gl.uniform1f(gl.getUniformLocation(progWarp, 'uFaceRadius'), face.radius);
+                        }
+                        if (body) {
+                            gl.uniform4f(gl.getUniformLocation(progWarp, 'uBodyRect'), body.cx, 1.0 - body.botY, 1.0 - body.topY, body.halfW);
+                        }
+                        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                        texForGrade = texMid;
                     }
-                    if (body) {
-                        gl.uniform4f(gl.getUniformLocation(progWarp, 'uBodyRect'), body.cx, 1.0 - body.botY, 1.0 - body.topY, body.halfW);
-                    }
-                    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-                    texForGrade = texMid;
                 }
 
                 // Pass 2 -> glCanvas
@@ -1094,32 +1265,40 @@
                 gl.viewport(0, 0, targetW, targetH);
                 gl.useProgram(progGrade);
                 bindQuad(progGrade);
+                setUvTransform(progGrade, gradeUvRect[0], gradeUvRect[1], gradeUvRect[2], gradeUvRect[3], gradeMirror);
                 gl.activeTexture(gl.TEXTURE0);
                 gl.bindTexture(gl.TEXTURE_2D, texForGrade);
                 gl.uniform1i(gl.getUniformLocation(progGrade, 'uTex'), 0);
-                gl.uniform2f(gl.getUniformLocation(progGrade, 'uTexel'), 1.0 / targetW, 1.0 / targetH);
+                gl.uniform2f(gl.getUniformLocation(progGrade, 'uTexel'), 1.0 / Math.max(1, texelW), 1.0 / Math.max(1, texelH));
                 gl.uniform3f(gl.getUniformLocation(progGrade, 'uWbGain'), wbGain[0], wbGain[1], wbGain[2]);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uBeautyActive'), beautyActive ? 1.0 : 0.0);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uProductGlow'), profile.productGlow / 100.0);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uColorPop'), profile.colorPop / 100.0);
+                gl.uniform1f(gl.getUniformLocation(progGrade, 'uBrightness'), (profile.brightness || 0) / 100.0);
+                gl.uniform1f(gl.getUniformLocation(progGrade, 'uContrast'), (profile.contrast || 0) / 100.0);
+                gl.uniform1f(gl.getUniformLocation(progGrade, 'uWarmth'), (profile.warmth || 0) / 100.0);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uSkinSmooth'), profile.skinSmooth / 100.0);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uSkinBright'), profile.skinBright / 100.0);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uRosyTint'), profile.rosyTint / 100.0);
+                gl.uniform1f(gl.getUniformLocation(progGrade, 'uOilControl'), (profile.oilControl || 0) / 100.0);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uLutMode'), lutMode);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uLutIntensity'), lutIntensity);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uSharpen'), sharpen);
+                gl.uniform1f(gl.getUniformLocation(progGrade, 'uSharpen'), totalSharpen);
                 gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
                 lastRenderMeta = {
                     srcEl: sourceEl,
+                    frameSeq: frameSeq,
                     videoTime: videoTime,
                     imgSrcKey: imgSrcKey,
                     w: targetW,
                     h: targetH,
+                    profileSig: profileSig,
                     rev: profile.rev,
                     mirror: mirror,
-                    sharpen: sharpen,
+                    sharpen: totalSharpen,
                     bypass: bypass,
+                    zeroCopy: useZeroCopy,
                     ts: nowMs
                 };
                 return glCanvas;
@@ -1143,8 +1322,7 @@
             if (ai === 'active_all') return 'AI 478점·슬림 활성';
             if (ai === 'active_face') return 'AI 478점 얼굴형 활성';
             if (ai === 'loading') return 'AI 모델 로딩 중...';
-            if (ai === 'offline_fallback') return 'GPU 광채·피부 활성';
-            return 'GPU 광채·피부 활성';
+            return '⚡ GPU 30FPS 활성';
         }
 
         function dispose() {
@@ -1182,11 +1360,14 @@
 
     global.StudioBeautyFilter = {
         BEAUTY_SLIDER_KEYS: BEAUTY_SLIDER_KEYS.slice(),
+        SIGNED_SLIDER_KEYS: SIGNED_SLIDER_KEYS.slice(),
         BEAUTY_PRESETS: BEAUTY_PRESETS,
         LUT_PRESETS: LUT_PRESETS,
         DEFAULT_BEAUTY_PROFILE: Object.assign({}, DEFAULT_BEAUTY_PROFILE),
         normalizeProfile: normalizeProfile,
         isEffectActive: isEffectActive,
+        hasFaceWarp: hasFaceWarp,
+        hasBodyWarp: hasBodyWarp,
         createBeautyPipeline: createBeautyPipeline
     };
 })(typeof window !== 'undefined' ? window : globalThis);
