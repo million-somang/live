@@ -1,0 +1,87 @@
+# -*- coding: utf-8 -*-
+"""
+모바일 호스트(host_mobile.html) 잔상 방지 · 720p 30FPS · WebRTC + TURN(coturn) 송출 및
+스튜디오(unified_studio_obs.js) 자동 WebRTC 업그레이드 재시도 검증 테스트
+"""
+
+import os
+import re
+import subprocess
+import tempfile
+
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+HOST_MOBILE_PATH = os.path.join(ROOT_DIR, "templates", "host_mobile.html")
+STUDIO_JS_PATH = os.path.join(ROOT_DIR, "static", "js", "unified_studio_obs.js")
+STUDIO_HTML_PATH = os.path.join(ROOT_DIR, "templates", "unified_studio.html")
+
+
+def _read(path: str) -> str:
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def test_host_mobile_has_webrtc_turn_anti_blur_and_hd_30fps_pipeline():
+    html = _read(HOST_MOBILE_PATH)
+
+    required_tokens = (
+        "/static/js/webrtc_motion_helper.js",
+        'id="btnMobileHostAntiBlur"',
+        "applyMotionHint",
+        "preferH264OnPeer",
+        "applyAntiBlurSenderParams",
+        "applyAntiBlurCameraConstraints",
+        "obsUrl('/api/camera/webrtc/ice-config')",
+        "obsUrl('/api/camera/webrtc/offers?cam=1')",
+        "obsUrl('/api/camera/webrtc/answer?cam=1')",
+        "maxDim = 1280",
+        "'image/jpeg', 0.86",
+        "HOST_MAX_FRAME_IN_FLIGHT = 3",
+        "HOST_FALLBACK_FRAME_INTERVAL_MS = 33",
+        "HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 1000",
+        "frameRate: { ideal: 30, max: 30 }",
+        "credentials: 'same-origin'",
+        "X-CSRF-Token",
+    )
+    for tok in required_tokens:
+        assert tok in html, f"Missing expected token in host_mobile.html: {tok}"
+
+    # 기존 구버전 저화질·저프레임 잔재 제거 확인
+    assert "maxDim = 540" not in html
+    assert "'image/jpeg', 0.58" not in html
+    # AudioWorklet 마이크 캡처 유지 확인
+    assert "audioWorklet.addModule" in html
+    assert "mic-worklet.js" in html
+
+
+def test_host_mobile_inline_scripts_pass_node_syntax_check():
+    html = _read(HOST_MOBILE_PATH)
+    scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, flags=re.DOTALL | re.IGNORECASE)
+    assert scripts, "No inline <script> blocks found in host_mobile.html"
+
+    for idx, script in enumerate(scripts):
+        sanitized = re.sub(r"\{\{.*?\}\}", '""', script, flags=re.DOTALL)
+        sanitized = re.sub(r"\{%.*?%\}", "", sanitized, flags=re.DOTALL)
+        with tempfile.NamedTemporaryFile("w", suffix=f"_mh_{idx}.js", encoding="utf-8", delete=False) as tf:
+            tf.write(sanitized)
+            tmp_path = tf.name
+        try:
+            proc = subprocess.run(["node", "--check", tmp_path], capture_output=True, text=True)
+            assert proc.returncode == 0, f"JS syntax error in inline script #{idx}: {proc.stderr}"
+        finally:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def test_studio_auto_webrtc_retry_and_cache_buster():
+    studio_js = _read(STUDIO_JS_PATH)
+    assert "lastStudioWebRtcAutoRetryTs" in studio_js
+    assert "connectStudioMobileWebRtc();" in studio_js
+    assert "12000" in studio_js
+
+    proc = subprocess.run(["node", "--check", STUDIO_JS_PATH], capture_output=True, text=True)
+    assert proc.returncode == 0, f"JS syntax error in unified_studio_obs.js: {proc.stderr}"
+
+    studio_html = _read(STUDIO_HTML_PATH)
+    assert "unified_studio_obs.js?v=20261230a" in studio_html

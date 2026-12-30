@@ -530,6 +530,7 @@
     let studioWebRtcRetryTimer = null;
     let studioWebRtcAttempts = 0;
     const MAX_STUDIO_WEBRTC_ATTEMPTS = 4;
+    let lastStudioWebRtcAutoRetryTs = 0;
     let userManuallyDisabledMobileCam = false;
     let cachedStudioIceServers = null;
     let cachedStudioIceTs = 0;
@@ -825,6 +826,11 @@
                     const hasVideo = !isVdoConnected && video && video.srcObject && video.style.display !== 'none' && video.readyState >= 2 && video.videoWidth > 0 && _isMediaStreamLive(video.srcObject);
                     if (!hasVideo && img) {
                         if (video && video.style.display !== 'none') video.style.display = 'none';
+                        if (!isVdoConnected && !studioWebRtcPc && (Date.now() - lastStudioWebRtcAutoRetryTs) >= 12000) {
+                            lastStudioWebRtcAutoRetryTs = Date.now();
+                            studioWebRtcAttempts = 0;
+                            connectStudioMobileWebRtc();
+                        }
                         const mainSlot = Number((data.switcher && data.switcher.active_main_cam) || camSwitcherState.active_main_cam || 1);
                         const mvImg = document.getElementById(mainSlot === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
                         if (mvImg && mvImg.src && mvImg.complete && mvImg.naturalWidth > 0) {

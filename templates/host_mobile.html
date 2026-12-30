@@ -1037,6 +1037,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=1"></script>
 </head>
 <body>
     <div id="mobileHostShell">
@@ -1065,6 +1066,7 @@
                     <button type="button" id="btnMobileHostMicToggle" class="mh-cam-pill" aria-label="🎤 마이크 켜기/끄기" title="🎤 마이크 켜기/끄기" aria-pressed="true">🎤 마이크 켜기/끄기</button>
                     <button type="button" id="btnMobileHostCamFlip" class="mh-cam-pill">🔄 전환</button>
                     <button type="button" id="btnMobileHostWbToggle" class="mh-cam-pill" data-no-panel-toggle="true" aria-pressed="true" title="프리즘 자동 화이트 보정 켜기/끄기">✨ 화사 ON</button>
+                    <button type="button" id="btnMobileHostAntiBlur" class="mh-cam-pill active" data-no-panel-toggle="true" aria-pressed="true" title="고속 셔터·H.264 잔상 방지 모드 켜기/끄기">⚡ 잔상방지 ON</button>
                     <button type="button" id="btnMobileHostCamToggle" class="mh-cam-pill">📷 카메라 켜기</button>
                 </div>
                 <div id="mobileHostCamHint" role="status" aria-live="polite">
@@ -1295,6 +1297,29 @@
         let monitorFrameAbortCtrl = null;
         let monitorPrevBlobUrl = '';
         let monitorWebRtcPc = null;
+
+        // 모바일 호스트 고화질 720p 30FPS 파이프라인 & WebRTC TURN(coturn) + 잔상방지 상태
+        const HOST_MAX_FRAME_IN_FLIGHT = 3;
+        const HOST_FALLBACK_FRAME_INTERVAL_MS = 33;
+        const HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 1000;
+        let cameraUploadInFlightCount = 0;
+        let cameraUploadLastSentAt = 0;
+        let cameraUploadRafId = null;
+        const cameraUploadAbortCtrls = new Set();
+
+        const hostWebRtcPeers = new Map();
+        const MAX_HOST_WEBRTC_PEERS = 4;
+        let hostWebRtcConnectedCount = 0;
+        let hostWebRtcPollTimer = null;
+        let hostWebRtcOffersInFlight = false;
+        let cachedHostIceServers = null;
+        let cachedHostIceTs = 0;
+        let hostAntiBlurEnabled = true;
+        try {
+            const savedAntiBlur = localStorage.getItem('mobile_host_anti_blur');
+            if (savedAntiBlur === '0') hostAntiBlurEnabled = false;
+            else if (savedAntiBlur === '1') hostAntiBlurEnabled = true;
+        } catch (e) {}
 
         let hostSyncChannel = null;
 
@@ -2309,15 +2334,28 @@
             micRequestSeq++;
             stopHostAudioPipeline({ closeContext: true });
             hasHostAudioTrack = false;
+            stopHostWebRtcSignaling();
+            if (cameraUploadRafId !== null && typeof cancelAnimationFrame === 'function') {
+                try { cancelAnimationFrame(cameraUploadRafId); } catch (e) {}
+                cameraUploadRafId = null;
+            }
             if (cameraUploadTimer) {
                 clearTimeout(cameraUploadTimer);
                 cameraUploadTimer = null;
+            }
+            if (cameraUploadAbortCtrls.size > 0) {
+                cameraUploadAbortCtrls.forEach((ctrl) => {
+                    try { ctrl.abort(); } catch (e) {}
+                });
+                cameraUploadAbortCtrls.clear();
             }
             if (cameraUploadAbortCtrl) {
                 try { cameraUploadAbortCtrl.abort(); } catch (e) {}
                 cameraUploadAbortCtrl = null;
             }
             cameraUploadInFlight = false;
+            cameraUploadInFlightCount = 0;
+            cameraUploadLastSentAt = 0;
 
             if (localMediaStream) {
                 try {
@@ -2383,19 +2421,258 @@
             return '';
         }
 
+        function updateHostAntiBlurButtonUI() {
+            const btn = document.getElementById('btnMobileHostAntiBlur');
+            if (!btn) return;
+            btn.classList.toggle('active', hostAntiBlurEnabled);
+            btn.setAttribute('aria-pressed', hostAntiBlurEnabled ? 'true' : 'false');
+            btn.textContent = hostAntiBlurEnabled ? '⚡ 잔상방지 ON' : '⚡ 잔상방지 OFF';
+        }
+
+        function applyHostAntiBlurToAllSenders() {
+            for (const pc of hostWebRtcPeers.values()) {
+                if (!pc || typeof pc.getSenders !== 'function') continue;
+                try {
+                    const senders = pc.getSenders() || [];
+                    for (const sender of senders) {
+                        if (sender && sender.track && sender.track.kind === 'video') {
+                            if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams === 'function') {
+                                window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, hostAntiBlurEnabled);
+                            } else if (typeof sender.getParameters === 'function' && typeof sender.setParameters === 'function') {
+                                try {
+                                    const params = sender.getParameters() || {};
+                                    if (!Array.isArray(params.encodings) || params.encodings.length === 0) params.encodings = [{}];
+                                    params.encodings[0].maxBitrate = hostAntiBlurEnabled ? 5500000 : 4000000;
+                                    params.encodings[0].maxFramerate = 30;
+                                    params.degradationPreference = 'balanced';
+                                    sender.setParameters(params).catch(() => {});
+                                } catch (e) {}
+                            }
+                        }
+                    }
+                } catch (e) {}
+            }
+        }
+
+        async function fetchHostWebRtcIceServers() {
+            const fallback = [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' }
+            ];
+            if (cachedHostIceServers && (Date.now() - cachedHostIceTs) < 600000) {
+                return cachedHostIceServers;
+            }
+            try {
+                const res = await fetch(obsUrl('/api/camera/webrtc/ice-config'), {
+                    credentials: 'same-origin'
+                });
+                if (res && res.ok) {
+                    const data = await res.json();
+                    if (data && Array.isArray(data.ice_servers) && data.ice_servers.length > 0) {
+                        cachedHostIceServers = data.ice_servers;
+                        cachedHostIceTs = Date.now();
+                        return cachedHostIceServers;
+                    }
+                }
+            } catch (e) {}
+            return fallback;
+        }
+
+        function cleanupHostWebRtcPeers(excludePrefix) {
+            const now = Date.now();
+            let connectedCnt = 0;
+            for (const [pid, pc] of hostWebRtcPeers.entries()) {
+                const cs = pc ? pc.connectionState : 'closed';
+                const ics = pc ? pc.iceConnectionState : 'closed';
+                const isConn = (cs === 'connected' || ics === 'connected' || ics === 'completed');
+                const isDead = (cs === 'failed' || cs === 'closed' || cs === 'disconnected' || ics === 'failed' || ics === 'closed');
+                const isStale = !isConn && (now - (pc._createdAt || 0) > 12000);
+                const isSamePrefixStale = Boolean(excludePrefix && pid.startsWith(excludePrefix) && !isConn);
+                if (isDead || isStale || isSamePrefixStale) {
+                    try { pc.close(); } catch (e) {}
+                    hostWebRtcPeers.delete(pid);
+                } else if (isConn) {
+                    connectedCnt += 1;
+                }
+            }
+            hostWebRtcConnectedCount = connectedCnt;
+        }
+
+        function stopHostWebRtcSignaling() {
+            if (hostWebRtcPollTimer) {
+                clearTimeout(hostWebRtcPollTimer);
+                hostWebRtcPollTimer = null;
+            }
+            for (const pc of hostWebRtcPeers.values()) {
+                try { pc.close(); } catch (e) {}
+            }
+            hostWebRtcPeers.clear();
+            hostWebRtcConnectedCount = 0;
+            hostWebRtcOffersInFlight = false;
+        }
+
+        async function answerHostViewerOffer(peerId, offerSdp) {
+            if (!localMediaStream || !isLocalCameraActive || !peerId || hostWebRtcPeers.has(peerId) || !window.RTCPeerConnection) return;
+            const prefix = String(peerId).split('_')[0] + '_';
+            cleanupHostWebRtcPeers(prefix);
+
+            while (hostWebRtcPeers.size >= MAX_HOST_WEBRTC_PEERS) {
+                const oldestKey = hostWebRtcPeers.keys().next().value;
+                if (!oldestKey) break;
+                const oldPc = hostWebRtcPeers.get(oldestKey);
+                try { if (oldPc) oldPc.close(); } catch (e) {}
+                hostWebRtcPeers.delete(oldestKey);
+            }
+
+            let pc = null;
+            try {
+                const iceServers = await fetchHostWebRtcIceServers();
+                if (!localMediaStream || !isLocalCameraActive || isPageUnloading) return;
+                pc = new RTCPeerConnection({ iceServers: iceServers });
+                pc._createdAt = Date.now();
+                hostWebRtcPeers.set(peerId, pc);
+                pc.onconnectionstatechange = () => cleanupHostWebRtcPeers();
+                pc.oniceconnectionstatechange = () => cleanupHostWebRtcPeers();
+
+                localMediaStream.getVideoTracks().forEach((track) => {
+                    const sender = pc.addTrack(track, localMediaStream);
+                    if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams === 'function') {
+                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, hostAntiBlurEnabled);
+                    } else if (sender && typeof sender.getParameters === 'function' && typeof sender.setParameters === 'function') {
+                        try {
+                            const params = sender.getParameters() || {};
+                            if (!Array.isArray(params.encodings) || params.encodings.length === 0) params.encodings = [{}];
+                            params.encodings[0].maxBitrate = hostAntiBlurEnabled ? 5500000 : 4000000;
+                            params.encodings[0].maxFramerate = 30;
+                            params.degradationPreference = 'balanced';
+                            sender.setParameters(params).catch(() => {});
+                        } catch (e) {}
+                    }
+                });
+                if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.preferH264OnPeer === 'function') {
+                    window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
+                }
+
+                await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                await new Promise((resolve) => {
+                    if (pc.iceGatheringState === 'complete') return resolve();
+                    const timer = setTimeout(resolve, 2500);
+                    pc.onicegatheringstatechange = () => {
+                        if (pc.iceGatheringState === 'complete') {
+                            clearTimeout(timer);
+                            resolve();
+                        }
+                    };
+                });
+                if (!isLocalCameraActive || isPageUnloading || hostWebRtcPeers.get(peerId) !== pc) return;
+
+                const hdrs = { 'Content-Type': 'application/json' };
+                const csrfToken = getCameraCsrfToken();
+                if (csrfToken) hdrs['X-CSRF-Token'] = csrfToken;
+
+                await fetch(obsUrl('/api/camera/webrtc/answer?cam=1'), {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: hdrs,
+                    body: JSON.stringify({
+                        peer_id: peerId,
+                        cam: 1,
+                        answer: pc.localDescription
+                    })
+                });
+                cleanupHostWebRtcPeers();
+                setTimeout(cleanupHostWebRtcPeers, 12500);
+            } catch (e) {
+                if (pc) {
+                    try { pc.close(); } catch (err) {}
+                }
+                hostWebRtcPeers.delete(peerId);
+                cleanupHostWebRtcPeers();
+            }
+        }
+
+        function scheduleHostWebRtcPoll(delayMs) {
+            if (hostWebRtcPollTimer) {
+                clearTimeout(hostWebRtcPollTimer);
+                hostWebRtcPollTimer = null;
+            }
+            if (isPageUnloading || !isLocalCameraActive || !localMediaStream) return;
+            hostWebRtcPollTimer = setTimeout(pollHostWebRtcOffersOnce, delayMs);
+        }
+
+        async function pollHostWebRtcOffersOnce() {
+            if (isPageUnloading || !isLocalCameraActive || !localMediaStream || !window.RTCPeerConnection) return;
+            if (hostWebRtcOffersInFlight) {
+                scheduleHostWebRtcPoll(hostWebRtcConnectedCount > 0 ? 4500 : 2000);
+                return;
+            }
+            hostWebRtcOffersInFlight = true;
+            cleanupHostWebRtcPeers();
+            try {
+                const res = await fetch(obsUrl('/api/camera/webrtc/offers?cam=1'), {
+                    credentials: 'same-origin'
+                });
+                if (res && res.ok) {
+                    const data = await res.json();
+                    const offers = (data && Array.isArray(data.offers)) ? data.offers : [];
+                    for (const item of offers) {
+                        if (item && item.peer_id && item.offer && !hostWebRtcPeers.has(item.peer_id)) {
+                            await answerHostViewerOffer(item.peer_id, item.offer);
+                        }
+                    }
+                }
+            } catch (e) {
+            } finally {
+                hostWebRtcOffersInFlight = false;
+                scheduleHostWebRtcPoll(hostWebRtcConnectedCount > 0 ? 4500 : 2000);
+            }
+        }
+
+        function startHostWebRtcSignalingLoop() {
+            if (hostWebRtcPollTimer) {
+                clearTimeout(hostWebRtcPollTimer);
+                hostWebRtcPollTimer = null;
+            }
+            if (isPageUnloading || !isLocalCameraActive || !localMediaStream || !window.RTCPeerConnection) return;
+            pollHostWebRtcOffersOnce();
+        }
+
         function scheduleCameraFrameUpload() {
             if (isPageUnloading || !isLocalCameraActive) return;
-            if (cameraUploadTimer) clearTimeout(cameraUploadTimer);
-            const delayMs = document.visibilityState === 'visible' ? 100 : 250;
-            cameraUploadTimer = setTimeout(uploadLocalCameraFrameOnce, delayMs);
+            if (document.visibilityState === 'visible' && typeof requestAnimationFrame === 'function') {
+                if (cameraUploadRafId !== null) return;
+                cameraUploadRafId = requestAnimationFrame(() => {
+                    cameraUploadRafId = null;
+                    uploadLocalCameraFrameOnce();
+                });
+            } else {
+                if (cameraUploadTimer) return;
+                cameraUploadTimer = setTimeout(() => {
+                    cameraUploadTimer = null;
+                    uploadLocalCameraFrameOnce();
+                }, document.visibilityState === 'visible' ? HOST_FALLBACK_FRAME_INTERVAL_MS : 250);
+            }
         }
 
         function uploadLocalCameraFrameOnce() {
             if (isPageUnloading || !isLocalCameraActive) return;
-            if (cameraUploadInFlight || !camVideoEl || !captureCanvasEl || !camVideoEl.videoWidth || !camVideoEl.videoHeight) {
+            if (!camVideoEl || !captureCanvasEl || !camVideoEl.videoWidth || !camVideoEl.videoHeight) {
                 scheduleCameraFrameUpload();
                 return;
             }
+            const targetIntervalMs = hostWebRtcConnectedCount > 0
+                ? HOST_WEBRTC_KEEPALIVE_INTERVAL_MS
+                : (document.visibilityState === 'visible' ? HOST_FALLBACK_FRAME_INTERVAL_MS : 250);
+            const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+                ? performance.now()
+                : Date.now();
+            if ((nowMs - cameraUploadLastSentAt) < targetIntervalMs || cameraUploadInFlightCount >= HOST_MAX_FRAME_IN_FLIGHT) {
+                scheduleCameraFrameUpload();
+                return;
+            }
+
             const vw = camVideoEl.videoWidth;
             const vh = camVideoEl.videoHeight;
             const targetRatio = 9 / 16;
@@ -2413,7 +2690,7 @@
                 sh = Math.max(1, Math.min(vh, Math.round(vw / targetRatio)));
                 sy = Math.max(0, Math.floor((vh - sh) / 2));
             }
-            const maxDim = 540;
+            const maxDim = 1280;
             const scale = Math.min(maxDim / Math.max(sw, sh), 1);
             const cw = Math.max(1, Math.round(sw * scale));
             const ch = Math.max(1, Math.round(sh * scale));
@@ -2439,16 +2716,21 @@
                 hostColorProcessor.applyPreviewFilter(camVideoEl);
             }
 
-            cameraUploadInFlight = true;
+            cameraUploadLastSentAt = nowMs;
+            cameraUploadInFlightCount += 1;
+            cameraUploadInFlight = cameraUploadInFlightCount >= HOST_MAX_FRAME_IN_FLIGHT;
+            scheduleCameraFrameUpload();
+
             captureCanvasEl.toBlob(async (blob) => {
                 if (!blob || isPageUnloading || !isLocalCameraActive) {
-                    cameraUploadInFlight = false;
-                    scheduleCameraFrameUpload();
+                    cameraUploadInFlightCount = Math.max(0, cameraUploadInFlightCount - 1);
+                    cameraUploadInFlight = cameraUploadInFlightCount >= HOST_MAX_FRAME_IN_FLIGHT;
                     return;
                 }
                 const seq = ++cameraFrameSeq;
                 const reqSeq = cameraRequestSeq;
                 const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                if (ctrl) cameraUploadAbortCtrls.add(ctrl);
                 cameraUploadAbortCtrl = ctrl;
                 const timeoutId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 2500) : null;
                 try {
@@ -2483,11 +2765,12 @@
                 } catch (e) {
                 } finally {
                     if (timeoutId) clearTimeout(timeoutId);
-                    cameraUploadAbortCtrl = null;
-                    cameraUploadInFlight = false;
-                    scheduleCameraFrameUpload();
+                    if (ctrl) cameraUploadAbortCtrls.delete(ctrl);
+                    if (cameraUploadAbortCtrl === ctrl) cameraUploadAbortCtrl = null;
+                    cameraUploadInFlightCount = Math.max(0, cameraUploadInFlightCount - 1);
+                    cameraUploadInFlight = cameraUploadInFlightCount >= HOST_MAX_FRAME_IN_FLIGHT;
                 }
-            }, 'image/jpeg', 0.58);
+            }, 'image/jpeg', 0.86);
         }
 
         function getHostAudioConstraints() {
@@ -3076,16 +3359,16 @@
             try {
                 const audioConstraints = getHostAudioConstraints();
                 const videoOnlyCandidates = [
-                    { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 } }, audio: false },
-                    { video: { facingMode: { ideal: currentFacingMode }, aspectRatio: { ideal: 9 / 16 } }, audio: false },
+                    { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: false },
+                    { video: { facingMode: { ideal: currentFacingMode }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: false },
                     { video: { facingMode: currentFacingMode }, audio: false },
                     { video: true, audio: false }
                 ];
                 const constraintsList = isHostMicMuted
                     ? videoOnlyCandidates
                     : [
-                        { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 } }, audio: audioConstraints },
-                        { video: { facingMode: { ideal: currentFacingMode }, aspectRatio: { ideal: 9 / 16 } }, audio: audioConstraints },
+                        { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: audioConstraints },
+                        { video: { facingMode: { ideal: currentFacingMode }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: audioConstraints },
                         { video: { facingMode: currentFacingMode }, audio: true },
                         { video: true, audio: true },
                         ...videoOnlyCandidates
@@ -3132,6 +3415,15 @@
                 }
 
                 localMediaStream = stream;
+                if (window.LiveBridgeWebRtcHelper) {
+                    if (typeof window.LiveBridgeWebRtcHelper.applyMotionHint === 'function') {
+                        window.LiveBridgeWebRtcHelper.applyMotionHint(stream);
+                    }
+                    const vt = stream.getVideoTracks()[0];
+                    if (vt && hostAntiBlurEnabled && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints === 'function') {
+                        window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(vt, true).catch(() => {});
+                    }
+                }
                 if (camVideoEl) {
                     camVideoEl.muted = true;
                     camVideoEl.srcObject = stream;
@@ -3158,6 +3450,7 @@
                 }
                 updateCamControlButtons();
                 updateVideoVisibility();
+                startHostWebRtcSignalingLoop();
                 scheduleCameraFrameUpload();
                 startMonitorFallback();
                 if (hasHostAudioTrack && !isHostMicMuted) {
@@ -3583,6 +3876,7 @@
             }
             stopMonitorFramePolling();
             stopMonitorWebRtc();
+            stopHostWebRtcSignaling();
             stopLocalCameraTracks();
             revokeMonitorBlobUrl();
             if (hostSyncChannel) {
@@ -3644,6 +3938,23 @@
                 });
                 hostColorSync.start();
             }
+        }
+
+        const btnMobileHostAntiBlurEl = document.getElementById('btnMobileHostAntiBlur');
+        if (btnMobileHostAntiBlurEl) {
+            btnMobileHostAntiBlurEl.addEventListener('click', () => {
+                hostAntiBlurEnabled = !hostAntiBlurEnabled;
+                try { localStorage.setItem('mobile_host_anti_blur', hostAntiBlurEnabled ? '1' : '0'); } catch (e) {}
+                updateHostAntiBlurButtonUI();
+                if (localMediaStream && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints === 'function') {
+                    const vt = localMediaStream.getVideoTracks()[0];
+                    if (vt) {
+                        window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(vt, hostAntiBlurEnabled).catch(() => {});
+                    }
+                }
+                applyHostAntiBlurToAllSenders();
+            });
+            updateHostAntiBlurButtonUI();
         }
 
         // 초기 구동
