@@ -816,6 +816,7 @@
                                     <div class="checkerboard-pattern" id="checkerPattern"></div>
                                     <video id="monitorVideo" class="preview-video-layer" autoplay playsinline muted></video>
                                     <img id="monitorStreamImg" class="preview-video-layer" alt="스마트폰 카메라 송출 화면">
+                                    <canvas id="monitorBeautyPreviewCanvas" class="preview-video-layer" style="display:none; pointer-events:none; z-index:1;"></canvas>
                                     <div id="subCamLayerWrap" style="display:none; position:absolute; z-index:2; overflow:hidden; pointer-events:none; background:#020617; box-sizing:border-box;">
                                         <video id="subMonitorVideo" style="width:100%; height:100%; object-fit:cover; display:none;" autoplay playsinline muted></video>
                                         <img id="subMonitorStreamImg" style="width:100%; height:100%; object-fit:cover; display:block;" alt="보조 카메라 화면">
@@ -1289,25 +1290,61 @@
                                     </div>
                                 </div>
 
-                                <!-- 프리즘 스타일 실시간 자동 화이트 보정 카드 (#prismWhiteBalanceCard) -->
+                                <!-- 뷰티 · 상품 스튜디오 필터 통합 카드 (#prismWhiteBalanceCard 하위 호환 유지) -->
                                 <div id="prismWhiteBalanceCard" class="control-card" style="border-color:#c7d2fe;">
                                     <div class="card-header">
-                                        <span class="card-title">✨ 프리즘 자동 화이트 보정 (조명·화사함)</span>
-                                        <span id="wbSyncStatusText" style="font-size:0.68rem; color:#4f46e5; font-weight:800;">실시간 동기화</span>
+                                        <span class="card-title">✨ 뷰티 · 상품 스튜디오 필터</span>
+                                        <div style="display:flex; align-items:center; gap:5px;">
+                                            <span id="beautyFilterStatusBadge" style="font-size:0.65rem; background:rgba(79,70,229,0.1); color:#4f46e5; padding:2px 6px; border-radius:999px; font-weight:800;">✨ 뷰티 ON</span>
+                                            <span id="wbSyncStatusText" style="font-size:0.66rem; color:#64748b; font-weight:700;">동기화</span>
+                                        </div>
                                     </div>
-                                    <div style="display:flex; align-items:center; justify-content:space-between; font-size:0.73rem; font-weight:700; color:#334155;">
-                                        <span>자동 화이트밸런스 + 맑은 화사함</span>
-                                        <label class="switch" style="margin:0;">
-                                            <input type="checkbox" role="switch" aria-label="프리즘 자동 화이트 보정" id="wbEnabledToggle" checked onchange="toggleCameraColorEnabled(this.checked)">
-                                            <span class="slider"></span>
-                                        </label>
+                                    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:0.72rem; font-weight:700; color:#334155; margin-bottom:6px;">
+                                        <span>상품 광채 · 피부 · AI 얼굴형/슬림</span>
+                                        <div style="display:flex; align-items:center; gap:6px;">
+                                            <button type="button" id="btnBeautyBeforeAfter" class="voice-preset-btn" style="padding:3px 7px; font-size:0.67rem;" title="누르고 있는 동안 원본 화면과 비교">👁️ 원본 비교</button>
+                                            <label class="switch" style="margin:0;">
+                                                <input type="checkbox" role="switch" aria-label="뷰티 · 상품 스튜디오 필터" id="beautyMasterToggle" checked onchange="toggleStudioBeautyEnabled(this.checked)">
+                                                <span class="slider"></span>
+                                            </label>
+                                        </div>
                                     </div>
-                                    <div class="voice-preset-grid" role="group" aria-label="화이트 보정 강도 프리셋">
-                                        <button type="button" class="voice-preset-btn" data-wb-preset="natural" onclick="selectCameraColorPreset('natural')">🌿 자연스럽게</button>
-                                        <button type="button" class="voice-preset-btn is-active" data-wb-preset="bright" onclick="selectCameraColorPreset('bright')">✨ 화사하게</button>
-                                        <button type="button" class="voice-preset-btn" data-wb-preset="vivid" onclick="selectCameraColorPreset('vivid')">💎 강하게</button>
-                                        <button type="button" class="voice-preset-btn" data-wb-preset="off" onclick="selectCameraColorPreset('off')">원본(끔)</button>
+                                    <input type="checkbox" id="wbEnabledToggle" style="display:none;" aria-hidden="true" tabindex="-1" onchange="toggleCameraColorEnabled(this.checked)">
+                                    <div id="beautyPresetGroup" class="voice-preset-grid" role="group" aria-label="뷰티 · 상품 스튜디오 프리셋">
+                                        <button type="button" class="voice-preset-btn" data-beauty-preset="off" onclick="selectStudioBeautyPreset('off')">원본(OFF)</button>
+                                        <button type="button" class="voice-preset-btn is-active" data-beauty-preset="beauty" onclick="selectStudioBeautyPreset('beauty')">✨ 뷰티·화장품</button>
+                                        <button type="button" class="voice-preset-btn" data-beauty-preset="fashion" onclick="selectStudioBeautyPreset('fashion')">👗 패션·의류</button>
+                                        <button type="button" class="voice-preset-btn" data-beauty-preset="prism" onclick="selectStudioBeautyPreset('prism')">🌟 프리즘 글로우</button>
                                     </div>
+                                    <details class="advanced-accordion" id="beautyAdvancedAccordion" style="margin-top:6px;">
+                                        <summary>
+                                            <span>🎛️ 세부 보정 조절 (광채 · 피부 · V라인 · 슬림)</span>
+                                            <span style="font-size:0.68rem; color:#64748b;">펼치기 ▾</span>
+                                        </summary>
+                                        <div class="advanced-accordion-body" style="display:flex; flex-direction:column; gap:6px; font-size:0.71rem; color:#334155;">
+                                            <div style="font-weight:800; color:#4f46e5; margin-top:2px;">🛍️ 상품 광채 · 색감</div>
+                                            <label style="display:grid; grid-template-columns:1fr 30px; align-items:center; gap:4px;"><span>스튜디오 톤업(광채)</span><span id="beautyVal_productGlow" style="text-align:right; font-weight:700;">35</span><input type="range" id="beautySlider_productGlow" min="0" max="100" value="35" style="grid-column:1 / -1;" oninput="onStudioBeautySliderInput('productGlow', this.value)"></label>
+                                            <label style="display:grid; grid-template-columns:1fr 30px; align-items:center; gap:4px;"><span>컬러 팝(생기)</span><span id="beautyVal_colorPop" style="text-align:right; font-weight:700;">22</span><input type="range" id="beautySlider_colorPop" min="0" max="100" value="22" style="grid-column:1 / -1;" oninput="onStudioBeautySliderInput('colorPop', this.value)"></label>
+                                            <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox" id="beautyCheck_autoWb" checked onchange="onStudioBeautyAutoWbChange(this.checked)"><span>자동 화이트밸런스 (형광등 누런 끼 제거)</span></label>
+
+                                            <div style="font-weight:800; color:#4f46e5; margin-top:4px;">✨ 스마트 피부 보정 (글씨·눈 보존)</div>
+                                            <label style="display:grid; grid-template-columns:1fr 30px; align-items:center; gap:4px;"><span>잡티 · 모공 매끄러움</span><span id="beautyVal_skinSmooth" style="text-align:right; font-weight:700;">45</span><input type="range" id="beautySlider_skinSmooth" min="0" max="100" value="45" style="grid-column:1 / -1;" oninput="onStudioBeautySliderInput('skinSmooth', this.value)"></label>
+                                            <label style="display:grid; grid-template-columns:1fr 30px; align-items:center; gap:4px;"><span>피부 화이트닝(톤업)</span><span id="beautyVal_skinBright" style="text-align:right; font-weight:700;">25</span><input type="range" id="beautySlider_skinBright" min="0" max="100" value="25" style="grid-column:1 / -1;" oninput="onStudioBeautySliderInput('skinBright', this.value)"></label>
+                                            <label style="display:grid; grid-template-columns:1fr 30px; align-items:center; gap:4px;"><span>혈색 · 입술 생기</span><span id="beautyVal_rosyTint" style="text-align:right; font-weight:700;">20</span><input type="range" id="beautySlider_rosyTint" min="0" max="100" value="20" style="grid-column:1 / -1;" oninput="onStudioBeautySliderInput('rosyTint', this.value)"></label>
+
+                                            <div style="font-weight:800; color:#4f46e5; margin-top:4px;">💎 AI 얼굴형 보정 (478점 · 상품 보호)</div>
+                                            <label style="display:grid; grid-template-columns:1fr 30px; align-items:center; gap:4px;"><span>V라인 턱 갸름하게</span><span id="beautyVal_jawSlim" style="text-align:right; font-weight:700;">30</span><input type="range" id="beautySlider_jawSlim" min="0" max="100" value="30" style="grid-column:1 / -1;" oninput="onStudioBeautySliderInput('jawSlim', this.value)"></label>
+                                            <label style="display:grid; grid-template-columns:1fr 30px; align-items:center; gap:4px;"><span>작은 얼굴 · 볼살 슬림</span><span id="beautyVal_faceSlim" style="text-align:right; font-weight:700;">20</span><input type="range" id="beautySlider_faceSlim" min="0" max="100" value="20" style="grid-column:1 / -1;" oninput="onStudioBeautySliderInput('faceSlim', this.value)"></label>
+                                            <label style="display:grid; grid-template-columns:1fr 30px; align-items:center; gap:4px;"><span>눈매 또렷/크게</span><span id="beautyVal_eyeEnlarge" style="text-align:right; font-weight:700;">12</span><input type="range" id="beautySlider_eyeEnlarge" min="0" max="100" value="12" style="grid-column:1 / -1;" oninput="onStudioBeautySliderInput('eyeEnlarge', this.value)"></label>
+                                            <label style="display:grid; grid-template-columns:1fr 30px; align-items:center; gap:4px;"><span>콧대 슬림</span><span id="beautyVal_noseSlim" style="text-align:right; font-weight:700;">10</span><input type="range" id="beautySlider_noseSlim" min="0" max="100" value="10" style="grid-column:1 / -1;" oninput="onStudioBeautySliderInput('noseSlim', this.value)"></label>
+
+                                            <div style="font-weight:800; color:#4f46e5; margin-top:4px;">🧍 AI 상반신 슬림 (배경 고정)</div>
+                                            <label style="display:grid; grid-template-columns:1fr 30px; align-items:center; gap:4px;"><span>상반신 미세 슬림</span><span id="beautyVal_bodySlim" style="text-align:right; font-weight:700;">10</span><input type="range" id="beautySlider_bodySlim" min="0" max="100" value="10" style="grid-column:1 / -1;" oninput="onStudioBeautySliderInput('bodySlim', this.value)"></label>
+                                            <div style="display:flex; justify-content:flex-end; margin-top:4px;">
+                                                <button type="button" class="voice-preset-btn" onclick="resetStudioBeautyPreset()" style="font-size:0.68rem; padding:4px 8px;">↺ 뷰티 기본값 초기화</button>
+                                            </div>
+                                        </div>
+                                    </details>
                                 </div>
 
                                 <!-- 스마트폰 마이크 원격 음성 최적화 카드 (#mobileVoiceProfileCard) -->
@@ -2969,8 +3006,9 @@
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
     <script src="/static/js/unified_studio_broadcast.js?v=20261229j"></script>
+    <script src="/static/js/studio_beauty_filter.js?v=20261230a"></script>
     <script src="/static/js/studio_adaptive_encoder.js?v=20261230a"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261230b"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261230c"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

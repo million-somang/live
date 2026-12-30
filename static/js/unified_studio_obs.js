@@ -4219,6 +4219,7 @@
 
             const mainSrc = getActiveMainSource();
             const subSrc = getActiveSubSource();
+            let beautyAppliedToMain = false;
             if (layoutMode === 'split_v' && mainSrc && subSrc) {
                 const halfH = Math.floor(targetH / 2);
                 drawSourceCover(mainCtx, mainSrc, 0, 0, targetW, halfH, isMirrored);
@@ -4232,22 +4233,44 @@
                 mainCtx.fillStyle = '#38bdf8';
                 mainCtx.fillRect(halfW - 2, 0, 4, targetH);
             } else {
-                mainCtx.save();
-                if (isMirrored) {
-                    mainCtx.translate(targetW, 0);
-                    mainCtx.scale(-1, 1);
-                }
-                if (mainSrc) mainCtx.drawImage(mainSrc, 0, 0, targetW, targetH);
-                mainCtx.restore();
-                // 이중 보정 방지: PC 웹캠 소스일 때만 스튜디오에서 직접 프리즘 화이트 보정 적용
-                const isPcWebcamSource = Boolean(webcamStream && webcamStream.active && mainSrc === videoEl);
-                if (studioColorProcessor) {
-                    if (isPcWebcamSource) {
-                        studioColorProcessor.applyToCanvas(mainCtx, targetW, targetH, videoEl);
-                        studioColorProcessor.applyPreviewFilter(videoEl);
-                    } else if (videoEl && videoEl.style && videoEl.style.filter) {
-                        videoEl.style.filter = '';
+                const canUseBeauty = Boolean(
+                    mainSrc
+                    && studioBeautyProfile
+                    && studioBeautyProfile.enabled
+                    && !studioBeautyPreviewOriginalHold
+                    && studioBeautyPipeline
+                    && studioBeautyPipeline.isAvailable()
+                );
+                if (canUseBeauty) {
+                    const filtered = studioBeautyPipeline.processSource(mainSrc, targetW, targetH, studioBeautyProfile, {
+                        mirror: isMirrored,
+                        sharpenStrength: studioSharpenEnabled ? 0.35 : 0
+                    });
+                    if (filtered) {
+                        mainCtx.drawImage(filtered, 0, 0, targetW, targetH);
+                        beautyAppliedToMain = true;
                     }
+                }
+                if (!beautyAppliedToMain) {
+                    mainCtx.save();
+                    if (isMirrored) {
+                        mainCtx.translate(targetW, 0);
+                        mainCtx.scale(-1, 1);
+                    }
+                    if (mainSrc) mainCtx.drawImage(mainSrc, 0, 0, targetW, targetH);
+                    mainCtx.restore();
+                    // 이중 보정 방지: 뷰티 필터 OFF인 PC 웹캠 소스일 때만 기존 프리즘 화이트 보정 적용
+                    const isPcWebcamSource = Boolean(webcamStream && webcamStream.active && mainSrc === videoEl);
+                    if (studioColorProcessor) {
+                        if (isPcWebcamSource) {
+                            studioColorProcessor.applyToCanvas(mainCtx, targetW, targetH, videoEl);
+                            studioColorProcessor.applyPreviewFilter(videoEl);
+                        } else if (videoEl && videoEl.style && videoEl.style.filter) {
+                            videoEl.style.filter = '';
+                        }
+                    }
+                } else if (videoEl && videoEl.style && videoEl.style.filter) {
+                    videoEl.style.filter = '';
                 }
                 if (layoutMode === 'pip' && subSrc) {
                     const pipW = Math.floor(targetW * 0.30);
@@ -4838,8 +4861,8 @@
                 ctx.restore();
             }
 
-            // 텍스트/오버레이가 깨지지 않도록 카메라 합성 레이어에만 초경량 WebGL 샤프닝 적용
-            if (studioSharpenEnabled && studioSharpener && studioSharpener.isAvailable()) {
+            // 텍스트/오버레이가 깨지지 않도록 카메라 합성 레이어에만 초경량 WebGL 샤프닝 적용 (뷰티 필터 활성 시 Pass 2 내장 Unsharp 사용으로 중복 방지)
+            if (!beautyAppliedToMain && studioSharpenEnabled && studioSharpener && studioSharpener.isAvailable()) {
                 studioSharpener.applyToCanvas(ytCompositeCanvas, mainCtx);
             }
             mainCtx.drawImage(ytOverlayOnlyCanvas, 0, 0);
@@ -7296,6 +7319,237 @@
         saveCameraColorProfile({ enabled: Boolean(enabled), preset: nextPreset, auto_wb: true });
     }
 
+    // =========================================================================
+    // 스튜디오 전용 뷰티 · 상품 광채 · AI 얼굴형/상반신 슬림 통합 필터 제어 (Phase A+B+C)
+    // =========================================================================
+    let studioBeautyProfile = (global.StudioBeautyFilter && global.StudioBeautyFilter.DEFAULT_BEAUTY_PROFILE)
+        ? Object.assign({}, global.StudioBeautyFilter.DEFAULT_BEAUTY_PROFILE)
+        : {
+            preset: 'beauty', enabled: true, autoWb: true, rev: 1,
+            productGlow: 35, colorPop: 22, skinSmooth: 45, skinBright: 25, rosyTint: 20,
+            jawSlim: 30, faceSlim: 20, eyeEnlarge: 12, noseSlim: 10, bodySlim: 10
+        };
+    let studioBeautyPipeline = null;
+    let studioBeautyPreviewOriginalHold = false;
+    let studioBeautySaveTimer = null;
+    let studioBeautyRafId = null;
+
+    function syncStudioBeautyUI() {
+        const p = studioBeautyProfile || {};
+        const master = document.getElementById('beautyMasterToggle');
+        if (master) master.checked = Boolean(p.enabled);
+
+        document.querySelectorAll('[data-beauty-preset]').forEach((btn) => {
+            btn.classList.toggle('is-active', btn.getAttribute('data-beauty-preset') === p.preset && (p.enabled || p.preset === 'off'));
+        });
+
+        const autoWbChk = document.getElementById('beautyCheck_autoWb');
+        if (autoWbChk) autoWbChk.checked = Boolean(p.autoWb);
+
+        const keys = (global.StudioBeautyFilter && global.StudioBeautyFilter.BEAUTY_SLIDER_KEYS) || [
+            'productGlow', 'colorPop', 'skinSmooth', 'skinBright', 'rosyTint',
+            'jawSlim', 'faceSlim', 'eyeEnlarge', 'noseSlim', 'bodySlim'
+        ];
+        keys.forEach((k) => {
+            const slider = document.getElementById('beautySlider_' + k);
+            const valEl = document.getElementById('beautyVal_' + k);
+            const v = Math.max(0, Math.min(100, Math.round(Number(p[k] || 0))));
+            if (slider && Number(slider.value) !== v) slider.value = String(v);
+            if (valEl) valEl.innerText = String(v);
+        });
+
+        const badge = document.getElementById('beautyFilterStatusBadge');
+        if (badge) {
+            if (!p.enabled || p.preset === 'off') {
+                badge.innerText = '원본 OFF';
+            } else {
+                const presetLabels = { beauty: '✨ 뷰티 ON', fashion: '👗 패션 ON', prism: '🌟 프리즘 ON', custom: '🎛️ 맞춤 ON' };
+                const baseLabel = presetLabels[p.preset] || '✨ 뷰티 ON';
+                const statusSuffix = (studioBeautyPipeline && typeof studioBeautyPipeline.getStatusSummary === 'function')
+                    ? ` · ${studioBeautyPipeline.getStatusSummary()}`
+                    : '';
+                badge.innerText = baseLabel + statusSuffix;
+            }
+        }
+    }
+
+    function scheduleSaveStudioBeautyFilter() {
+        if (studioBeautySaveTimer) clearTimeout(studioBeautySaveTimer);
+        studioBeautySaveTimer = setTimeout(async () => {
+            try {
+                const { ok, data } = await safeFetchJson('/api/studio/beauty-filter', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(studioBeautyProfile)
+                });
+                if (ok && data && data.status === 'ok' && data.profile) {
+                    studioBeautyProfile = data.profile;
+                    try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+                    const statusEl = document.getElementById('wbSyncStatusText');
+                    if (statusEl) statusEl.innerText = `저장됨`;
+                }
+            } catch (e) {}
+        }, 350);
+    }
+
+    function selectStudioBeautyPreset(presetKey) {
+        const key = String(presetKey || 'beauty').toLowerCase();
+        const presets = (global.StudioBeautyFilter && global.StudioBeautyFilter.BEAUTY_PRESETS) || {};
+        const pDef = presets[key];
+        if (pDef) {
+            studioBeautyProfile = Object.assign({}, studioBeautyProfile, pDef, { preset: key, enabled: key !== 'off' });
+        } else {
+            studioBeautyProfile = Object.assign({}, studioBeautyProfile, { preset: key, enabled: key !== 'off' });
+        }
+        try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+        syncStudioBeautyUI();
+        scheduleSaveStudioBeautyFilter();
+    }
+
+    function toggleStudioBeautyEnabled(enabled) {
+        const on = Boolean(enabled);
+        studioBeautyProfile = Object.assign({}, studioBeautyProfile, {
+            enabled: on,
+            preset: on ? (studioBeautyProfile.preset === 'off' ? 'beauty' : studioBeautyProfile.preset) : studioBeautyProfile.preset
+        });
+        if (on && studioBeautyProfile.preset === 'beauty' && Number(studioBeautyProfile.productGlow || 0) === 0 && Number(studioBeautyProfile.skinSmooth || 0) === 0) {
+            selectStudioBeautyPreset('beauty');
+            return;
+        }
+        try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+        syncStudioBeautyUI();
+        scheduleSaveStudioBeautyFilter();
+    }
+
+    function onStudioBeautySliderInput(key, val) {
+        const clamped = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
+        studioBeautyProfile = Object.assign({}, studioBeautyProfile, {
+            [key]: clamped,
+            preset: 'custom',
+            enabled: true
+        });
+        syncStudioBeautyUI();
+        scheduleSaveStudioBeautyFilter();
+    }
+
+    function onStudioBeautyAutoWbChange(checked) {
+        studioBeautyProfile = Object.assign({}, studioBeautyProfile, { autoWb: Boolean(checked) });
+        syncStudioBeautyUI();
+        scheduleSaveStudioBeautyFilter();
+    }
+
+    function resetStudioBeautyPreset() {
+        selectStudioBeautyPreset('beauty');
+        toast('✨ 뷰티 · 상품 스튜디오 필터가 기본값으로 초기화되었습니다.');
+    }
+
+    function getBeautyPreviewSourceEl() {
+        const videoEl = document.getElementById('monitorVideo');
+        if (videoEl && videoEl.style.display !== 'none' && videoEl.readyState >= 2 && videoEl.videoWidth > 0) return videoEl;
+        const imgEl = document.getElementById('monitorStreamImg');
+        if (imgEl && imgEl.style.display !== 'none' && imgEl.complete && imgEl.naturalWidth > 0) return imgEl;
+        return null;
+    }
+
+    let lastBeautyBadgeSyncTs = 0;
+    function tickStudioBeautyPreview() {
+        studioBeautyRafId = requestAnimationFrame(tickStudioBeautyPreview);
+        const previewCanvas = document.getElementById('monitorBeautyPreviewCanvas');
+        if (!previewCanvas) return;
+        const layoutMode = (camSwitcherState && camSwitcherState.layout_mode) || 'single';
+        const srcEl = getBeautyPreviewSourceEl();
+        const active = Boolean(
+            srcEl
+            && layoutMode === 'single'
+            && studioBeautyProfile
+            && studioBeautyProfile.enabled
+            && !studioBeautyPreviewOriginalHold
+            && studioBeautyPipeline
+            && studioBeautyPipeline.isAvailable()
+        );
+        if (!active) {
+            if (previewCanvas.style.display !== 'none') previewCanvas.style.display = 'none';
+            return;
+        }
+        const isVert = (currentResW || 720) < (currentResH || 1280);
+        const pw = isVert ? 540 : 960;
+        const ph = isVert ? 960 : 540;
+        const filtered = studioBeautyPipeline.processSource(srcEl, pw, ph, studioBeautyProfile, {
+            mirror: isMirrored,
+            sharpenStrength: studioSharpenEnabled ? 0.35 : 0
+        });
+        if (!filtered) {
+            if (previewCanvas.style.display !== 'none') previewCanvas.style.display = 'none';
+            return;
+        }
+        if (previewCanvas.width !== pw || previewCanvas.height !== ph) {
+            previewCanvas.width = pw;
+            previewCanvas.height = ph;
+        }
+        const pCtx = previewCanvas.getContext('2d', { alpha: false });
+        if (pCtx) {
+            pCtx.drawImage(filtered, 0, 0, pw, ph);
+            if (previewCanvas.style.display !== 'block') previewCanvas.style.display = 'block';
+        }
+        const now = Date.now();
+        if (now - lastBeautyBadgeSyncTs > 1500) {
+            lastBeautyBadgeSyncTs = now;
+            syncStudioBeautyUI();
+        }
+    }
+
+    async function initStudioBeautyFilter() {
+        if (global.StudioBeautyFilter && typeof global.StudioBeautyFilter.createBeautyPipeline === 'function') {
+            studioBeautyPipeline = global.StudioBeautyFilter.createBeautyPipeline();
+        }
+        try {
+            const localRaw = localStorage.getItem(tKey('studio_beauty_filter'));
+            if (localRaw && global.StudioBeautyFilter) {
+                studioBeautyProfile = global.StudioBeautyFilter.normalizeProfile(JSON.parse(localRaw));
+            }
+        } catch (e) {}
+        syncStudioBeautyUI();
+
+        const btnBA = document.getElementById('btnBeautyBeforeAfter');
+        if (btnBA) {
+            const startHold = () => {
+                studioBeautyPreviewOriginalHold = true;
+                btnBA.classList.add('is-active');
+                const previewCanvas = document.getElementById('monitorBeautyPreviewCanvas');
+                if (previewCanvas) previewCanvas.style.display = 'none';
+            };
+            const endHold = () => {
+                studioBeautyPreviewOriginalHold = false;
+                btnBA.classList.remove('is-active');
+            };
+            btnBA.addEventListener('pointerdown', startHold);
+            btnBA.addEventListener('pointerup', endHold);
+            btnBA.addEventListener('pointerleave', endHold);
+            btnBA.addEventListener('pointercancel', endHold);
+        }
+
+        try {
+            const { ok, data } = await safeFetchJson('/api/studio/beauty-filter');
+            if (ok && data && data.status === 'ok' && data.profile) {
+                studioBeautyProfile = global.StudioBeautyFilter
+                    ? global.StudioBeautyFilter.normalizeProfile(data.profile)
+                    : data.profile;
+                try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+                syncStudioBeautyUI();
+            }
+        } catch (e) {}
+
+        if (!studioBeautyRafId && !isSubWindowRole() && typeof requestAnimationFrame === 'function') {
+            studioBeautyRafId = requestAnimationFrame(tickStudioBeautyPreview);
+        }
+    }
+
+    global.selectStudioBeautyPreset = selectStudioBeautyPreset;
+    global.toggleStudioBeautyEnabled = toggleStudioBeautyEnabled;
+    global.onStudioBeautySliderInput = onStudioBeautySliderInput;
+    global.onStudioBeautyAutoWbChange = onStudioBeautyAutoWbChange;
+    global.resetStudioBeautyPreset = resetStudioBeautyPreset;
+
     global.onStudioQualityProfileChange = onStudioQualityProfileChange;
     global.onStudioSharpenToggle = onStudioSharpenToggle;
     global.loadCameraColorProfile = loadCameraColorProfile;
@@ -7313,6 +7567,7 @@
 
         initDualCameraMultiview();
         initStudioAdaptiveEncoder();
+        initStudioBeautyFilter();
         initStudioTelemetryMeters();
         initPhoneAudioMonitor();
         loadCameraColorProfile();

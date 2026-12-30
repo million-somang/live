@@ -11032,6 +11032,156 @@ def save_camera_color_profile(updates):
     return norm
 
 
+STUDIO_BEAUTY_SLIDER_KEYS = (
+    "productGlow",
+    "colorPop",
+    "skinSmooth",
+    "skinBright",
+    "rosyTint",
+    "jawSlim",
+    "faceSlim",
+    "eyeEnlarge",
+    "noseSlim",
+    "bodySlim",
+)
+
+STUDIO_BEAUTY_PRESETS = {
+    "off": {
+        "label": "원본(OFF)",
+        "enabled": False,
+        "productGlow": 0,
+        "colorPop": 0,
+        "autoWb": False,
+        "skinSmooth": 0,
+        "skinBright": 0,
+        "rosyTint": 0,
+        "jawSlim": 0,
+        "faceSlim": 0,
+        "eyeEnlarge": 0,
+        "noseSlim": 0,
+        "bodySlim": 0,
+    },
+    "beauty": {
+        "label": "✨ 뷰티·화장품",
+        "enabled": True,
+        "productGlow": 35,
+        "colorPop": 22,
+        "autoWb": True,
+        "skinSmooth": 45,
+        "skinBright": 25,
+        "rosyTint": 20,
+        "jawSlim": 30,
+        "faceSlim": 20,
+        "eyeEnlarge": 12,
+        "noseSlim": 10,
+        "bodySlim": 10,
+    },
+    "fashion": {
+        "label": "👗 패션·의류",
+        "enabled": True,
+        "productGlow": 20,
+        "colorPop": 10,
+        "autoWb": True,
+        "skinSmooth": 35,
+        "skinBright": 15,
+        "rosyTint": 15,
+        "jawSlim": 25,
+        "faceSlim": 20,
+        "eyeEnlarge": 10,
+        "noseSlim": 8,
+        "bodySlim": 25,
+    },
+    "prism": {
+        "label": "🌟 프리즘 글로우",
+        "enabled": True,
+        "productGlow": 45,
+        "colorPop": 30,
+        "autoWb": True,
+        "skinSmooth": 60,
+        "skinBright": 35,
+        "rosyTint": 28,
+        "jawSlim": 45,
+        "faceSlim": 35,
+        "eyeEnlarge": 20,
+        "noseSlim": 15,
+        "bodySlim": 25,
+    },
+}
+
+DEFAULT_STUDIO_BEAUTY_FILTER = {
+    "preset": "beauty",
+    **STUDIO_BEAUTY_PRESETS["beauty"],
+    "rev": 1,
+}
+
+
+def _clamp_beauty_int(val, fallback=0, lo=0, hi=100):
+    try:
+        n = int(round(float(val)))
+    except (TypeError, ValueError):
+        return fallback
+    return max(lo, min(hi, n))
+
+
+def _normalize_studio_beauty_filter(raw):
+    src = raw if isinstance(raw, dict) else {}
+    preset = str(src.get("preset", DEFAULT_STUDIO_BEAUTY_FILTER["preset"]) or "beauty").strip().lower()
+    if preset not in STUDIO_BEAUTY_PRESETS and preset != "custom":
+        preset = DEFAULT_STUDIO_BEAUTY_FILTER["preset"]
+    base_preset = STUDIO_BEAUTY_PRESETS.get(preset) or STUDIO_BEAUTY_PRESETS["beauty"]
+    enabled = bool(src.get("enabled", base_preset["enabled"]))
+    if preset == "off":
+        enabled = False
+    auto_wb = bool(src.get("autoWb", src.get("auto_wb", base_preset["autoWb"])))
+    rev = _clamp_beauty_int(src.get("rev", 1), fallback=1, lo=1, hi=9999999)
+    out = {
+        "preset": preset,
+        "enabled": enabled,
+        "autoWb": auto_wb,
+        "rev": rev,
+    }
+    for k in STUDIO_BEAUTY_SLIDER_KEYS:
+        fb = int(base_preset.get(k, 0))
+        out[k] = _clamp_beauty_int(src.get(k, fb), fallback=fb, lo=0, hi=100)
+    return out
+
+
+def get_studio_beauty_filter():
+    saved = database.get_overlay_state("studio_beauty_filter", None)
+    return _normalize_studio_beauty_filter(saved)
+
+
+def save_studio_beauty_filter(updates):
+    cur = get_studio_beauty_filter()
+    merged = dict(cur)
+    if isinstance(updates, dict):
+        in_preset = str(updates.get("preset") or "").strip().lower() if "preset" in updates else ""
+        if in_preset in STUDIO_BEAUTY_PRESETS:
+            merged.update(STUDIO_BEAUTY_PRESETS[in_preset])
+            merged["preset"] = in_preset
+            if "enabled" in updates:
+                merged["enabled"] = bool(updates["enabled"])
+        elif in_preset == "custom":
+            merged["preset"] = "custom"
+        for k in STUDIO_BEAUTY_SLIDER_KEYS:
+            if k in updates:
+                merged[k] = updates[k]
+                if not in_preset:
+                    merged["preset"] = "custom"
+        if "enabled" in updates:
+            merged["enabled"] = bool(updates["enabled"])
+        if "autoWb" in updates:
+            merged["autoWb"] = bool(updates["autoWb"])
+        elif "auto_wb" in updates:
+            merged["autoWb"] = bool(updates["auto_wb"])
+        if merged.get("preset") == "off":
+            merged["enabled"] = False
+    norm = _normalize_studio_beauty_filter(merged)
+    norm["rev"] = int(cur.get("rev", 1)) + 1
+    database.set_overlay_state("studio_beauty_filter", norm)
+    return norm
+
+
 def _normalize_anti_blur_cam_id(cam_val) -> int:
     try:
         cam_num = int(cam_val)
@@ -18897,6 +19047,31 @@ def api_camera_color_profile():
         "status": "ok",
         "profile": saved,
         "presets": CAMERA_COLOR_PRESET_META,
+    }), 200
+
+
+@app.route('/api/studio/beauty-filter', methods=['GET', 'POST'])
+def api_studio_beauty_filter():
+    """스튜디오 전용 뷰티·상품 광채·AI 얼굴형/상반신 슬림 필터 프로파일 조회/저장 (테넌트별 영구 보존)"""
+    if request.method == 'GET':
+        return jsonify({
+            "status": "ok",
+            "profile": get_studio_beauty_filter(),
+            "presets": STUDIO_BEAUTY_PRESETS,
+        }), 200
+
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    if "preset" in data:
+        req_preset = str(data.get("preset") or "").strip().lower()
+        if req_preset not in STUDIO_BEAUTY_PRESETS and req_preset != "custom":
+            return jsonify({"status": "error", "message": "지원하지 않는 뷰티 필터 프리셋입니다."}), 400
+    saved = save_studio_beauty_filter(data)
+    return jsonify({
+        "status": "ok",
+        "profile": saved,
+        "presets": STUDIO_BEAUTY_PRESETS,
     }), 200
 
 
