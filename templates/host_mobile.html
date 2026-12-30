@@ -1037,7 +1037,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=7"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=8"></script>
     <script src="{{ obs_base_url or '' }}/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
@@ -2467,6 +2467,8 @@
             btn.textContent = hostAntiBlurEnabled ? '⚡ 잔상방지 ON' : '⚡ 잔상방지 OFF';
         }
 
+        let hostVideoProfile = 'hd720';
+
         function applyHostAntiBlurToAllSenders() {
             for (const pc of hostWebRtcPeers.values()) {
                 if (!pc || typeof pc.getSenders !== 'function') continue;
@@ -2478,7 +2480,7 @@
                                 ? window.LiveBridgeWebRtcHelper.isHighResTrack(sender.track)
                                 : false;
                             if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams === 'function') {
-                                window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, hostAntiBlurEnabled, { highRes: isHighRes });
+                                window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, hostAntiBlurEnabled, { highRes: isHighRes, videoProfile: hostVideoProfile });
                             } else if (typeof sender.getParameters === 'function' && typeof sender.setParameters === 'function') {
                                 try {
                                     const params = sender.getParameters() || {};
@@ -2678,7 +2680,7 @@
                 }
                 if (videoSenderRef) {
                     if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams === 'function') {
-                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(videoSenderRef, hostAntiBlurEnabled, { highRes: hasHighResVideo });
+                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(videoSenderRef, hostAntiBlurEnabled, { highRes: hasHighResVideo, videoProfile: hostVideoProfile });
                     } else if (typeof videoSenderRef.getParameters === 'function' && typeof videoSenderRef.setParameters === 'function') {
                         try {
                             const params = videoSenderRef.getParameters() || {};
@@ -3023,13 +3025,20 @@
                 const hdrs = { 'Content-Type': 'application/json' };
                 const csrfToken = getCameraCsrfToken();
                 if (csrfToken) hdrs['X-CSRF-Token'] = csrfToken;
-                await fetch(obsUrl('/api/camera/sender-telemetry?cam=1'), {
+                const telRes = await fetch(obsUrl('/api/camera/sender-telemetry?cam=1'), {
                     method: 'POST',
                     credentials: 'same-origin',
                     headers: hdrs,
                     signal: ctrl ? ctrl.signal : undefined,
                     body: JSON.stringify(Object.assign({ cam: 1 }, payload))
                 });
+                if (telRes && telRes.ok) {
+                    const telJson = await telRes.json().catch(() => null);
+                    if (telJson && typeof telJson.video_profile === 'string' && telJson.video_profile !== hostVideoProfile) {
+                        hostVideoProfile = telJson.video_profile;
+                        applyHostAntiBlurToAllSenders();
+                    }
+                }
             } catch (e) {
             } finally {
                 if (tId) clearTimeout(tId);

@@ -14,7 +14,7 @@
     <script src="/static/js/studio_common.js?v=20261230j"></script>
     <script src="/static/js/local_agent_bridge.js?v=20261230j"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=7"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=8"></script>
 </head>
 <body class="font-regular">
     <div id="unifiedStudioShell" class="unified-studio-shell" data-entry-mode="{{ entry_mode|default('unified') }}">
@@ -2051,8 +2051,14 @@
                                             <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                                                 <select id="studioWebRtcCodecSelect" onchange="setStudioWebRtcCodecPref(this.value)" style="font-size:0.68rem; font-weight:800; padding:2px 6px; border-radius:6px; border:1px solid #cbd5e1; background:#ffffff; color:#0f172a; cursor:pointer;" title="WebRTC 코덱 선택 (변경 시 즉시 재연결)">
                                                     <option value="vp8">⚡ VP8 (안정·무프리징 추천)</option>
+                                                    <option value="vp9">✨ VP9 (고효율·하드웨어 시도)</option>
                                                     <option value="h264">🎬 H.264 (하드웨어)</option>
                                                     <option value="auto">🔄 자동 (기본)</option>
+                                                </select>
+                                                <select id="studioWebRtcProfileSelect" onchange="setStudioWebRtcVideoProfile(this.value)" style="font-size:0.68rem; font-weight:800; padding:2px 6px; border-radius:6px; border:1px solid #cbd5e1; background:#ffffff; color:#0f172a; cursor:pointer;" title="송신 해상도·30FPS 프리셋 (2.5초 내 무중단 반영)">
+                                                    <option value="hd720">🎬 720p 선명 (1.0x)</option>
+                                                    <option value="fps30_540p">⚡ 30FPS 부드러움 (540p)</option>
+                                                    <option value="fps30_480p">🚀 30FPS 초고속 (480p)</option>
                                                 </select>
                                                 <span id="diagSec1CamSlotBadge" class="summary-pill" style="background:#e2e8f0; color:#334155;">CAM 1 대기</span>
                                             </div>
@@ -3167,7 +3173,7 @@
     <script src="/static/js/unified_studio_broadcast.js?v=20261230j"></script>
     <script src="/static/js/studio_beauty_filter.js?v=20261230h"></script>
     <script src="/static/js/studio_adaptive_encoder.js?v=20261230d"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261230n"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261230o"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

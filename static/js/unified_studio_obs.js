@@ -541,8 +541,13 @@
     // ------------------------------------------------------------------
     function _normalizeStudioCodecPref(val) {
         const v = String(val || '').trim().toLowerCase();
-        return (v === 'h264' || v === 'auto' || v === 'vp8') ? v : 'vp8';
+        return (v === 'h264' || v === 'auto' || v === 'vp8' || v === 'vp9') ? v : 'vp8';
     }
+    function _normalizeStudioVideoProfile(val) {
+        const v = String(val || '').trim().toLowerCase();
+        return (v === 'fps30_540p' || v === 'fps30_480p' || v === 'hd720') ? v : 'hd720';
+    }
+    const studioVideoProfileByCam = { 1: 'hd720', 2: 'hd720' };
     let studioWebRtcCodecPref = 'vp8';
     try {
         studioWebRtcCodecPref = _normalizeStudioCodecPref(localStorage.getItem('studio_webrtc_codec_pref') || 'vp8');
@@ -1099,8 +1104,8 @@
             if (window.LiveBridgeWebRtcHelper) {
                 if (studioWebRtcCodecPref === 'h264') {
                     window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
-                } else if (studioWebRtcCodecPref === 'vp8' && typeof window.LiveBridgeWebRtcHelper.preferVideoCodecOnPeer === 'function') {
-                    window.LiveBridgeWebRtcHelper.preferVideoCodecOnPeer(pc, 'vp8');
+                } else if ((studioWebRtcCodecPref === 'vp8' || studioWebRtcCodecPref === 'vp9') && typeof window.LiveBridgeWebRtcHelper.preferVideoCodecOnPeer === 'function') {
+                    window.LiveBridgeWebRtcHelper.preferVideoCodecOnPeer(pc, studioWebRtcCodecPref);
                 }
             }
             const offer = await pc.createOffer();
@@ -1711,6 +1716,12 @@
             }
             if (camerasInfo['2'] && Object.prototype.hasOwnProperty.call(camerasInfo['2'], 'sender_telemetry')) {
                 studioSenderTelemetryByCam[2] = camerasInfo['2'].sender_telemetry || null;
+            }
+            if (camerasInfo['1'] && typeof camerasInfo['1'].video_profile === 'string') {
+                studioVideoProfileByCam[1] = _normalizeStudioVideoProfile(camerasInfo['1'].video_profile);
+            }
+            if (camerasInfo['2'] && typeof camerasInfo['2'].video_profile === 'string') {
+                studioVideoProfileByCam[2] = _normalizeStudioVideoProfile(camerasInfo['2'].video_profile);
             }
         }
         if (!sw) return;
@@ -6829,7 +6840,7 @@
         if (!tx || !tx.fresh) {
             return { level: 'warn', text: '⚠️ 모바일 폰 송신 텔레메트리 미수신 — 모바일 페이지를 새로고침하면 구버전 캐시가 해제되어 양방향 대조가 표시됩니다.' };
         }
-        if (tx.helper_version && tx.helper_version !== 'v7') {
+        if (tx.helper_version && tx.helper_version !== 'v8') {
             return { level: 'warn', text: `⚠️ 모바일 폰이 구버전(${tx.helper_version})입니다. 모바일 브라우저를 강제 새로고침하세요.` };
         }
         if (rx.mode === 'webrtc' && String(rx.transport || '').includes('TCP')) {
@@ -6976,6 +6987,11 @@
         if (codecSel && codecSel.value !== studioWebRtcCodecPref) {
             codecSel.value = studioWebRtcCodecPref;
         }
+        const profSel = document.getElementById('studioWebRtcProfileSelect');
+        const curProf = studioVideoProfileByCam[rx.slot] || 'hd720';
+        if (profSel && profSel.value !== curProf) {
+            profSel.value = curProf;
+        }
         setTxt('diagSec1CamSlotBadge', rx.mode === 'idle' ? `CAM ${rx.slot} 대기` : `CAM ${rx.slot} · ${rx.transport}`);
         const verdict = _diagnoseSection1Bottleneck(rx, tx);
         const verdictEl = document.getElementById('diagSec1VerdictBanner');
@@ -7089,14 +7105,28 @@
             platLine('인스타', studioPlatformRtmpStates.instagram)
         ];
         const text = lines.join('\n');
+        let copied = false;
         try {
-            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && window.isSecureContext) {
                 await navigator.clipboard.writeText(text);
-                toast('📋 실측 진단 수치를 클립보드에 복사했습니다.');
-                return text;
+                copied = true;
             }
         } catch (e) {}
-        toast('📋 리포트 생성 완료 (클립보드 권한 제한)');
+        if (!copied) {
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.setAttribute('readonly', 'readonly');
+                ta.style.position = 'fixed';
+                ta.style.top = '-9999px';
+                ta.style.left = '-9999px';
+                document.body.appendChild(ta);
+                ta.select();
+                copied = Boolean(document.execCommand && document.execCommand('copy'));
+                document.body.removeChild(ta);
+            } catch (e2) {}
+        }
+        toast(copied ? '📋 실측 진단 수치를 클립보드에 복사했습니다.' : '📋 리포트 생성 완료 (브라우저 복사 제한)');
         return text;
     }
 
@@ -7113,7 +7143,7 @@
         if (sel && sel.value !== studioWebRtcCodecPref) sel.value = studioWebRtcCodecPref;
         studioRxRoll60 = [];
         studioLastRollSampleTs = 0;
-        const labelMap = { vp8: 'VP8 (안정·무프리징)', h264: 'H.264 (하드웨어)', auto: '자동' };
+        const labelMap = { vp8: 'VP8 (안정·무프리징)', vp9: 'VP9 (고효율)', h264: 'H.264 (하드웨어)', auto: '자동' };
         if (isMobileActive && !webcamStream && !screenStream) {
             stopStudioMobileWebRtc();
             studioWebRtcAttempts = 0;
@@ -7125,10 +7155,41 @@
         renderLiveVideoTelemetryUI();
     }
 
+    async function setStudioWebRtcVideoProfile(profile) {
+        const norm = _normalizeStudioVideoProfile(profile);
+        const activeCam = Number((camSwitcherState && camSwitcherState.active_main_cam) || 1) === 2 ? 2 : 1;
+        studioVideoProfileByCam[activeCam] = norm;
+        const sel = document.getElementById('studioWebRtcProfileSelect');
+        if (sel && sel.value !== norm) sel.value = norm;
+        studioRxRoll60 = [];
+        studioLastRollSampleTs = 0;
+        const labelMap = {
+            hd720: '720p 선명 (1.0x)',
+            fps30_540p: '30FPS 부드러움 (540p)',
+            fps30_480p: '30FPS 초고속 (480p)'
+        };
+        try {
+            const { ok, data } = await safeFetchJson('/api/camera/video-profile', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ cam: activeCam, video_profile: norm }),
+                timeoutMs: 4000
+            });
+            if (ok && data && data.video_profile) {
+                studioVideoProfileByCam[activeCam] = _normalizeStudioVideoProfile(data.video_profile);
+            }
+            toast(`⚡ 카메라 ${activeCam} 화질·FPS 모드를 ${labelMap[norm]}로 적용했습니다 (2.5초 내 반영).`);
+        } catch (e) {
+            toast('⚠️ 화질·FPS 모드 저장에 실패했습니다.');
+        }
+        renderLiveVideoTelemetryUI();
+    }
+
     global.__getStudioVideoTelemetry = function () {
         const rx = _getActiveRxSnapshot();
         return {
             codecPref: studioWebRtcCodecPref,
+            videoProfile: studioVideoProfileByCam[rx.slot] || 'hd720',
             rx: rx,
             tx: studioSenderTelemetryByCam[rx.slot] || null,
             roll60: _computeRoll60Stats(),
@@ -8419,6 +8480,7 @@
         resetVideoTelemetryHistory,
         copyVideoTelemetryReport,
         setStudioWebRtcCodecPref,
+        setStudioWebRtcVideoProfile,
         toggleStudioPcMic,
         togglePhoneAudioMonitor,
         onPhoneAudioMonitorVolInput,

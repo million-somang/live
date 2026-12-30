@@ -10,7 +10,14 @@
 (function (global) {
     'use strict';
 
-    const HELPER_VERSION = 'v7';
+    const HELPER_VERSION = 'v8';
+
+    function profileToScaleDownBy(profile) {
+        const p = String(profile || 'hd720').trim().toLowerCase();
+        if (p === 'fps30_540p') return 1.333;
+        if (p === 'fps30_480p') return 1.5;
+        return 1.0;
+    }
 
     async function collectOutboundTelemetry(peersIterable, rawStream, prevState, meta) {
         const prev = (prevState && typeof prevState === 'object') ? prevState : {};
@@ -183,6 +190,12 @@
 
     function preferH264OnPeer(pc) {
         if (!pc || typeof pc.getTransceivers !== 'function') return false;
+        // Answerer guard: never reorder codecs back to H.264/VP8 if the remote Offer excluded H.264 (e.g. Studio asked for VP9/VP8)
+        if (pc.remoteDescription && pc.remoteDescription.type === 'offer' && typeof pc.remoteDescription.sdp === 'string') {
+            if (!/^a=rtpmap:\d+\s+H264\/90000(?:\s|$)/im.test(pc.remoteDescription.sdp)) {
+                return false;
+            }
+        }
         try {
             let caps = null;
             if (typeof RTCRtpSender !== 'undefined' && typeof RTCRtpSender.getCapabilities === 'function') {
@@ -233,7 +246,7 @@
         const mode = String(preferredMode || 'vp8').trim().toLowerCase();
         if (mode === 'auto') return false;
         if (mode === 'h264') return preferH264OnPeer(pc);
-        if (mode !== 'vp8') return false;
+        if (mode !== 'vp8' && mode !== 'vp9') return false;
         try {
             let caps = null;
             if (typeof RTCRtpSender !== 'undefined' && typeof RTCRtpSender.getCapabilities === 'function') {
@@ -245,19 +258,28 @@
             }
             if (!caps || !Array.isArray(caps.codecs) || caps.codecs.length === 0) return false;
 
+            const vp9Codecs = [];
             const vp8Codecs = [];
             const otherNonH264 = [];
             for (let i = 0; i < caps.codecs.length; i++) {
                 const c = caps.codecs[i];
                 const mime = (c && c.mimeType) ? String(c.mimeType).toLowerCase() : '';
-                if (mime === 'video/vp8') {
+                if (mime === 'video/vp9') {
+                    vp9Codecs.push(c);
+                } else if (mime === 'video/vp8') {
                     vp8Codecs.push(c);
                 } else if (mime !== 'video/h264') {
                     otherNonH264.push(c);
                 }
             }
-            if (vp8Codecs.length === 0) return false;
-            const ordered = vp8Codecs.concat(otherNonH264);
+            let ordered = null;
+            if (mode === 'vp9') {
+                if (vp9Codecs.length === 0) return false;
+                ordered = vp9Codecs.concat(vp8Codecs, otherNonH264);
+            } else {
+                if (vp8Codecs.length === 0) return false;
+                ordered = vp8Codecs.concat(vp9Codecs, otherNonH264);
+            }
 
             const transceivers = pc.getTransceivers() || [];
             let applied = false;
@@ -297,12 +319,16 @@
             const enabled = !!antiBlurEnabled;
             const opts = options && typeof options === 'object' ? options : {};
             const highRes = (typeof opts.highRes === 'boolean') ? opts.highRes : isHighResTrack(sender.track);
+            const scaleVal = (typeof opts.scaleDownBy === 'number' && Number.isFinite(opts.scaleDownBy) && opts.scaleDownBy >= 1)
+                ? Math.min(4, Math.max(1, opts.scaleDownBy))
+                : (opts.videoProfile ? profileToScaleDownBy(opts.videoProfile) : 1.0);
             const params = sender.getParameters() || {};
             if (Array.isArray(params.encodings) && params.encodings.length > 0) {
                 params.encodings[0].maxBitrate = highRes
                     ? (enabled ? 4500000 : 3800000)
                     : (enabled ? 3500000 : 2800000);
                 params.encodings[0].maxFramerate = 30;
+                params.encodings[0].scaleResolutionDownBy = scaleVal;
             }
             params.degradationPreference = 'maintain-resolution';
             return Promise.resolve(sender.setParameters(params)).then(() => true).catch(() => false);
@@ -324,7 +350,7 @@
         const lines = sdp.split(/\r?\n/);
         const targetPts = new Set();
         for (let i = 0; i < lines.length; i++) {
-            const m = lines[i].match(/^a=rtpmap:(\d+)\s+(?:H264|VP8)\/90000(?:\s|$)/i);
+            const m = lines[i].match(/^a=rtpmap:(\d+)\s+(?:H264|VP8|VP9)\/90000(?:\s|$)/i);
             if (m) targetPts.add(m[1]);
         }
         if (targetPts.size === 0) return sdp;
@@ -353,7 +379,7 @@
         for (let i = 0; i < outLines.length; i++) {
             const line = outLines[i];
             finalLines.push(line);
-            const rm = line.match(/^a=rtpmap:(\d+)\s+(?:H264|VP8)\/90000(?:\s|$)/i);
+            const rm = line.match(/^a=rtpmap:(\d+)\s+(?:H264|VP8|VP9)\/90000(?:\s|$)/i);
             if (rm && !updatedPts.has(rm[1])) {
                 finalLines.push(`a=fmtp:${rm[1]} ${bitrateSuffix}`);
                 updatedPts.add(rm[1]);
@@ -443,6 +469,7 @@
         applyAntiBlurCameraConstraints: applyAntiBlurCameraConstraints,
         isHighResTrack: isHighResTrack,
         isUdpRelayCandidate: isUdpRelayCandidate,
+        profileToScaleDownBy: profileToScaleDownBy,
         collectOutboundTelemetry: collectOutboundTelemetry
     };
 })(typeof window !== 'undefined' ? window : globalThis);

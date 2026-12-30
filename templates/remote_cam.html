@@ -190,7 +190,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=7"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=8"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
@@ -905,6 +905,25 @@
             };
         }
 
+        let remoteVideoProfile = 'hd720';
+
+        function applyRemoteVideoProfileToAllSenders() {
+            if (!window.LiveBridgeWebRtcHelper || typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams !== 'function') return;
+            for (const pc of activePeers.values()) {
+                if (!pc || typeof pc.getSenders !== 'function') continue;
+                try {
+                    pc.getSenders().forEach((s) => {
+                        if (s && s.track && s.track.kind === 'video') {
+                            const isHighRes = typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function'
+                                ? window.LiveBridgeWebRtcHelper.isHighResTrack(s.track)
+                                : false;
+                            window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(s, antiBlurEnabled, { highRes: isHighRes, videoProfile: remoteVideoProfile });
+                        }
+                    });
+                } catch (e) {}
+            }
+        }
+
         function startRemoteSenderTelemetryLoop() {
             if (remoteSenderTelemetryTimer) return;
             const postOnce = async () => {
@@ -927,12 +946,19 @@
                             http_upload_kbps: hs.kbps
                         }
                     );
-                    await fetch(buildApiUrl(`/api/camera/sender-telemetry?cam=${currentCamSlot}`), {
+                    const telRes = await fetch(buildApiUrl(`/api/camera/sender-telemetry?cam=${currentCamSlot}`), {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         signal: ctrl ? ctrl.signal : undefined,
                         body: JSON.stringify(Object.assign({ cam: currentCamSlot }, payload))
                     });
+                    if (telRes && telRes.ok) {
+                        const telJson = await telRes.json().catch(() => null);
+                        if (telJson && typeof telJson.video_profile === 'string' && telJson.video_profile !== remoteVideoProfile) {
+                            remoteVideoProfile = telJson.video_profile;
+                            applyRemoteVideoProfileToAllSenders();
+                        }
+                    }
                 } catch (e) {
                 } finally {
                     if (tId) clearTimeout(tId);
@@ -1257,7 +1283,7 @@
                 }
                 await pc.setLocalDescription(answer);
                 if (remoteVideoSenderRef && window.LiveBridgeWebRtcHelper) {
-                    window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(remoteVideoSenderRef, antiBlurEnabled, { highRes: hasHighResVideo });
+                    window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(remoteVideoSenderRef, antiBlurEnabled, { highRes: hasHighResVideo, videoProfile: remoteVideoProfile });
                 }
 
                 await new Promise((resolve) => {

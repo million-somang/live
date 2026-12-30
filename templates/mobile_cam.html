@@ -289,7 +289,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=7"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=8"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
@@ -1405,6 +1405,25 @@
             }
         }
 
+        let mobileVideoProfile = 'hd720';
+
+        function applyMobileVideoProfileToAllSenders() {
+            if (!window.LiveBridgeWebRtcHelper || typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams !== 'function') return;
+            for (const [, pc] of activePeers.entries()) {
+                if (!pc || typeof pc.getSenders !== 'function') continue;
+                try {
+                    pc.getSenders().forEach((s) => {
+                        if (s && s.track && s.track.kind === 'video') {
+                            const isHighRes = typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function'
+                                ? window.LiveBridgeWebRtcHelper.isHighResTrack(s.track)
+                                : false;
+                            window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(s, antiBlurEnabled, { highRes: isHighRes, videoProfile: mobileVideoProfile });
+                        }
+                    });
+                } catch (e) {}
+            }
+        }
+
         function syncMobileOutboundVideoTrackToPeers(nextStream) {
             if (!nextStream || typeof nextStream.getVideoTracks !== 'function') return;
             const nextTrack = nextStream.getVideoTracks()[0];
@@ -1422,7 +1441,7 @@
                                     const isHighRes = typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function'
                                         ? window.LiveBridgeWebRtcHelper.isHighResTrack(nextTrack)
                                         : false;
-                                    window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, antiBlurEnabled, { highRes: isHighRes });
+                                    window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, antiBlurEnabled, { highRes: isHighRes, videoProfile: mobileVideoProfile });
                                 }
                             }).catch(() => {});
                         }
@@ -1816,7 +1835,7 @@
                 }
                 await pc.setLocalDescription(answer);
                 if (mobileVideoSenderRef && window.LiveBridgeWebRtcHelper) {
-                    window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(mobileVideoSenderRef, antiBlurEnabled, { highRes: hasHighResVideo });
+                    window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(mobileVideoSenderRef, antiBlurEnabled, { highRes: hasHighResVideo, videoProfile: mobileVideoProfile });
                 }
                 await waitForIceGathering(pc, 3500);
 
@@ -1973,12 +1992,19 @@
                         }
                     );
                     const tokQ = CAM_TOKEN ? `&cam_token=${encodeURIComponent(CAM_TOKEN)}` : '';
-                    await fetch(`/api/camera/sender-telemetry?cam=${currentCamId}${tokQ}`, {
+                    const telRes = await fetch(`/api/camera/sender-telemetry?cam=${currentCamId}${tokQ}`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         signal: ctrl ? ctrl.signal : undefined,
                         body: JSON.stringify(Object.assign({ cam: currentCamId }, payload))
                     });
+                    if (telRes && telRes.ok) {
+                        const telJson = await telRes.json().catch(() => null);
+                        if (telJson && typeof telJson.video_profile === 'string' && telJson.video_profile !== mobileVideoProfile) {
+                            mobileVideoProfile = telJson.video_profile;
+                            applyMobileVideoProfileToAllSenders();
+                        }
+                    }
                 } catch (e) {
                 } finally {
                     if (tId) clearTimeout(tId);

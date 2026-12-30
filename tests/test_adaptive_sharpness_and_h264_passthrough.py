@@ -318,7 +318,8 @@ const raw = [
   'a=rtpmap:96 H264/90000',
   'a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;x-google-min-bitrate=300',
   'a=rtpmap:97 H264/90000',
-  'a=rtpmap:98 VP8/90000'
+  'a=rtpmap:98 VP8/90000',
+  'a=rtpmap:99 VP9/90000'
 ].join('\r\n');
 const out = h.boostH264BitrateInSdp(raw, { highRes: true });
 if (!out.includes('x-google-min-bitrate=400;x-google-start-bitrate=1800;x-google-max-bitrate=4500')) process.exit(2);
@@ -327,6 +328,7 @@ if (!out.includes('a=fmtp:97 x-google-min-bitrate=400;x-google-start-bitrate=180
 const outHd = h.boostH264BitrateInSdp(raw, { highRes: false });
 if (!outHd.includes('x-google-min-bitrate=300;x-google-start-bitrate=1200;x-google-max-bitrate=3500')) process.exit(5);
 if (!outHd.includes('a=fmtp:98 x-google-min-bitrate=300;x-google-start-bitrate=1200;x-google-max-bitrate=3500')) process.exit(6);
+if (!outHd.includes('a=fmtp:99 x-google-min-bitrate=300;x-google-start-bitrate=1200;x-google-max-bitrate=3500')) process.exit(7);
 """
     p_sdp = subprocess.run(
         [node_bin, "-e", sdp_probe, os.path.join(ROOT_DIR, "static", "js", "webrtc_motion_helper.js")],
@@ -338,7 +340,7 @@ if (!outHd.includes('a=fmtp:98 x-google-min-bitrate=300;x-google-start-bitrate=1
     # Verify inline JS syntax on all 3 mobile camera templates
     for rel in ("templates/host_mobile.html", "templates/mobile_cam.html", "templates/remote_cam.html"):
         html = _read(rel)
-        assert "webrtc_motion_helper.js?v=7" in html, rel
+        assert "webrtc_motion_helper.js?v=8" in html, rel
         assert "boostH264BitrateInSdp" in html, rel
         assert "1080" in html and "720" in html, rel
         scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, flags=re.DOTALL | re.IGNORECASE)
@@ -361,8 +363,8 @@ if (!outHd.includes('a=fmtp:98 x-google-min-bitrate=300;x-google-start-bitrate=1
     studio_html = _read("templates/unified_studio.html")
     for tok in (
         "studio_adaptive_encoder.js?v=20261230d",
-        "unified_studio_obs.js?v=20261230n",
-        "webrtc_motion_helper.js?v=7",
+        "unified_studio_obs.js?v=20261230o",
+        "webrtc_motion_helper.js?v=8",
         'id="studioEncoderModeBadge"',
         'id="studioQualityProfileSelect"',
         'id="chkStudioSharpenEnable"',

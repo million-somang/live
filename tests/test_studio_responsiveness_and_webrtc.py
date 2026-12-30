@@ -528,14 +528,30 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
                         document.getElementById('rxFallback')
                     );
                     let vp8Chosen = null;
-                    const testCodecPc = {
+                    let vp9Chosen = null;
+                    const makeCodecPc = (onSet) => ({
                         getTransceivers: () => [{
                             sender: { track: { kind: 'video' } },
                             receiver: { track: { kind: 'video' } },
-                            setCodecPreferences: (list) => { vp8Chosen = list.map((c) => c.mimeType.toLowerCase()); }
+                            setCodecPreferences: (list) => { onSet(list.map((c) => c.mimeType.toLowerCase())); }
                         }]
-                    };
-                    const vp8Applied = helper.preferVideoCodecOnPeer(testCodecPc, 'vp8');
+                    });
+                    const vp8Applied = helper.preferVideoCodecOnPeer(makeCodecPc((l) => { vp8Chosen = l; }), 'vp8');
+                    const vp9Applied = helper.preferVideoCodecOnPeer(makeCodecPc((l) => { vp9Chosen = l; }), 'vp9');
+                    const ansGuardNoH264 = helper.preferH264OnPeer({
+                        remoteDescription: { type: 'offer', sdp: 'v=0\\r\\nm=video 9 UDP/TLS/RTP/SAVPF 96\\r\\na=rtpmap:96 VP9/90000\\r\\n' },
+                        getTransceivers: () => [{ sender: { track: { kind: 'video' } }, receiver: { track: { kind: 'video' } }, setCodecPreferences: () => {} }]
+                    });
+                    let scale540 = null;
+                    let scale480 = null;
+                    await helper.applyAntiBlurSenderParams({
+                        getParameters: () => ({ encodings: [{}] }),
+                        setParameters: (p) => { scale540 = p.encodings[0].scaleResolutionDownBy; return Promise.resolve(); }
+                    }, true, { highRes: false, videoProfile: 'fps30_540p' });
+                    await helper.applyAntiBlurSenderParams({
+                        getParameters: () => ({ encodings: [{}] }),
+                        setParameters: (p) => { scale480 = p.encodings[0].scaleResolutionDownBy; return Promise.resolve(); }
+                    }, true, { highRes: false, videoProfile: 'fps30_480p' });
                     return {
                         capturedParamsHd,
                         capturedParamsHigh,
@@ -547,6 +563,11 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
                         relayChecks,
                         vp8Applied,
                         vp8Chosen,
+                        vp9Applied,
+                        vp9Chosen,
+                        ansGuardNoH264,
+                        scale540,
+                        scale480,
                         portraitNative,
                         landscapeZeroCopy
                     };
@@ -560,6 +581,12 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
             assert result["vp8Applied"] is True
             assert result["vp8Chosen"] and result["vp8Chosen"][0] == "video/vp8"
             assert "video/h264" not in result["vp8Chosen"], result["vp8Chosen"]
+            assert result["vp9Applied"] is True
+            assert result["vp9Chosen"] and result["vp9Chosen"][0] == "video/vp9"
+            assert "video/h264" not in result["vp9Chosen"], result["vp9Chosen"]
+            assert result["ansGuardNoH264"] is False
+            assert result["scale540"] == 1.333
+            assert result["scale480"] == 1.5
 
             assert result["appliedContinuousList"] == [], f"Must not reset Camera2 AE/resolution: {result['appliedContinuousList']}"
             assert result["continuousHint"] == "motion"
@@ -1195,6 +1222,19 @@ def test_sender_telemetry_auth_tenant_isolation_and_platform_metrics(isolated_se
     assert r_tget.get_json()["fresh"] is False
     assert r_tget.get_json()["telemetry"] is None
 
+    # /api/camera/video-profile auth, tenant isolation, and inclusion in host-info & sender-telemetry
+    anon2 = app.test_client()
+    assert anon2.get("/api/camera/video-profile?cam=1", environ_base=ext).status_code in (401, 403)
+    assert anon2.post("/api/camera/video-profile?cam=1", json={"video_profile": "fps30_540p"}, environ_base=ext).status_code in (401, 403)
+    r_vp = adm.post("/api/camera/video-profile", json={"cam": 1, "video_profile": "fps30_540p"})
+    assert r_vp.status_code == 200 and r_vp.get_json()["video_profile"] == "fps30_540p"
+    assert adm.get("/api/camera/host-info").get_json()["cameras"]["1"]["video_profile"] == "fps30_540p"
+    r_st_vp = anon.get(f"/api/camera/sender-telemetry?cam=1&cam_token={cam_tok}", environ_base=ext)
+    assert r_st_vp.status_code == 200 and r_st_vp.get_json()["video_profile"] == "fps30_540p"
+    assert t_client.get("/teliso/obs/api/camera/video-profile?cam=1").get_json()["video_profile"] == "hd720"
+    # Restore root to hd720
+    adm.post("/api/camera/video-profile", json={"cam": 1, "video_profile": "hd720"})
+
     for streamer in (
         live_commerce_server.youtube_direct_streamer,
         live_commerce_server.tiktok_direct_streamer,
@@ -1261,7 +1301,7 @@ def test_studio_live_rx_strip_and_2zone_telemetry_e2e(isolated_server):
                     return resEl && resEl.innerText === '1280×720'
                         && fpsM && Number(fpsM[1]) > 5
                         && spdEl && /Mbps|KB\\/s/.test(spdEl.innerText)
-                        && tel && tel.tx && tel.tx.fresh && tel.tx.helper_version === 'v7';
+                        && tel && tel.tx && tel.tx.fresh && tel.tx.helper_version === 'v8';
                 }""",
                 timeout=18000,
             )
@@ -1286,7 +1326,7 @@ def test_studio_live_rx_strip_and_2zone_telemetry_e2e(isolated_server):
                     return { txVer, txCap, rxRes, rxFps, rollFps, ytCard, ttCard, igCard, codecVal, rollMaxFps: tel && tel.roll60 && tel.roll60.fps ? tel.roll60.fps.max : null, report };
                 }"""
             )
-            assert "host_mobile" in diag_check["txVer"] and "v7" in diag_check["txVer"], diag_check
+            assert "host_mobile" in diag_check["txVer"] and "v8" in diag_check["txVer"], diag_check
             assert diag_check["codecVal"] == "vp8", diag_check
             assert diag_check["rollMaxFps"] is None or diag_check["rollMaxFps"] <= 120, diag_check
             assert "1280×720" in diag_check["txCap"], diag_check
@@ -1297,7 +1337,12 @@ def test_studio_live_rx_strip_and_2zone_telemetry_e2e(isolated_server):
             assert "① 모바일 폰 → OBS 스튜디오" in diag_check["report"], diag_check
             assert "② OBS 스튜디오 → 플랫폼" in diag_check["report"], diag_check
 
-            # Verify 1-click codec switch VP8 -> H.264 -> VP8 reconnects cleanly
+            # Verify 1-click codec switch VP8 -> VP9 -> H.264 -> VP8 reconnects cleanly
+            studio_page.evaluate("() => window.setStudioWebRtcCodecPref('vp9')")
+            studio_page.wait_for_function(
+                "() => { const s = window.__getStudioVideoTelemetry && window.__getStudioVideoTelemetry(); return s && s.codecPref === 'vp9' && s.rx && s.rx.width === 1280; }",
+                timeout=15000,
+            )
             studio_page.evaluate("() => window.setStudioWebRtcCodecPref('h264')")
             studio_page.wait_for_function(
                 "() => { const s = window.__getStudioVideoTelemetry && window.__getStudioVideoTelemetry(); return s && s.codecPref === 'h264' && s.rx && s.rx.width === 1280; }",
@@ -1306,6 +1351,18 @@ def test_studio_live_rx_strip_and_2zone_telemetry_e2e(isolated_server):
             studio_page.evaluate("() => window.setStudioWebRtcCodecPref('vp8')")
             studio_page.wait_for_function(
                 "() => { const s = window.__getStudioVideoTelemetry && window.__getStudioVideoTelemetry(); return s && s.codecPref === 'vp8' && s.rx && s.rx.width === 1280; }",
+                timeout=15000,
+            )
+
+            # Verify seamless 30FPS resolution preset scaling (hd720 -> fps30_540p -> hd720)
+            studio_page.evaluate("() => window.setStudioWebRtcVideoProfile('fps30_540p')")
+            studio_page.wait_for_function(
+                "() => { const s = window.__getStudioVideoTelemetry && window.__getStudioVideoTelemetry(); return s && s.videoProfile === 'fps30_540p' && s.rx && s.rx.width > 0 && s.rx.width < 1280; }",
+                timeout=15000,
+            )
+            studio_page.evaluate("() => window.setStudioWebRtcVideoProfile('hd720')")
+            studio_page.wait_for_function(
+                "() => { const s = window.__getStudioVideoTelemetry && window.__getStudioVideoTelemetry(); return s && s.videoProfile === 'hd720' && s.rx && s.rx.width === 1280; }",
                 timeout=15000,
             )
             assert studio_errors == [], f"studio pageerrors: {studio_errors}"

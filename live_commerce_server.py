@@ -839,7 +839,7 @@ def _studio_security_gateway():
             path == "/api/camera/renew-url"
             or (path in ("/api/camera/switcher", "/api/camera/color-profile") and request.method == "POST")
             or (
-                path in ("/api/camera/anti-blur", "/api/camera/sender-telemetry")
+                path in ("/api/camera/anti-blur", "/api/camera/sender-telemetry", "/api/camera/video-profile")
                 and not _has_valid_cam_access()
                 and not (request.args.get("cam_token") or request.headers.get("X-Cam-Token") or "").strip()
                 and get_current_studio_user()
@@ -7066,6 +7066,7 @@ def get_camera_channels_summary(now_ts=None):
                 "client_message": ch.get("client_message", "") if c_recent else "",
                 "client_ip": ch.get("client_ip", "") if c_recent else "",
                 "sender_telemetry": st_summary,
+                "video_profile": _normalize_camera_video_profile(ch.get("video_profile")),
             }
     return out
 
@@ -19354,6 +19355,51 @@ def get_camera_sender_telemetry(cam_arg, now_ts=None):
     return cid, fresh, age_sec, entry
 
 
+def _normalize_camera_video_profile(val):
+    v = str(val or "hd720").strip().lower()
+    if v in ("fps30_540p", "fps30_480p", "hd720"):
+        return v
+    return "hd720"
+
+
+def get_camera_video_profile(cam_arg):
+    cid = _parse_cam_slot(cam_arg, 1)
+    with latest_camera_lock:
+        raw = camera_channels[cid].get("video_profile")
+    return _normalize_camera_video_profile(raw)
+
+
+def save_camera_video_profile(cam_arg, profile):
+    cid = _parse_cam_slot(cam_arg, 1)
+    norm = _normalize_camera_video_profile(profile)
+    with latest_camera_lock:
+        camera_channels[cid]["video_profile"] = norm
+    return cid, norm
+
+
+@app.route('/api/camera/video-profile', methods=['GET', 'POST'])
+def api_camera_video_profile():
+    """모바일 카메라 송신 해상도·30FPS 프리셋(hd720|fps30_540p|fps30_480p) 조회/설정 (테넌트 격리, cam=1|2)"""
+    if request.method == 'GET':
+        cid = _parse_cam_slot(request.args.get("cam", 1), 1)
+        return jsonify({
+            "status": "ok",
+            "cam": cid,
+            "video_profile": get_camera_video_profile(cid),
+        }), 200
+
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    cam_arg = data.get("cam") if "cam" in data else request.args.get("cam", 1)
+    cid, norm = save_camera_video_profile(cam_arg, data.get("video_profile"))
+    return jsonify({
+        "status": "ok",
+        "cam": cid,
+        "video_profile": norm,
+    }), 200
+
+
 @app.route('/api/camera/sender-telemetry', methods=['GET', 'POST'])
 def api_camera_sender_telemetry():
     """모바일 송신측(카메라 원본·인코딩·송신 Mbps·제한 사유·버전) 실시간 실측 텔레메트리 저장/조회 (테넌트 격리, cam=1|2)"""
@@ -19365,6 +19411,7 @@ def api_camera_sender_telemetry():
             "fresh": fresh,
             "age_sec": age_sec,
             "telemetry": entry if fresh else None,
+            "video_profile": get_camera_video_profile(cid),
         }), 200
 
     data, err = studio_common.read_json_dict()
@@ -19378,6 +19425,7 @@ def api_camera_sender_telemetry():
         "fresh": True,
         "age_sec": 0.0,
         "telemetry": entry,
+        "video_profile": get_camera_video_profile(cid),
     }), 200
 
 
