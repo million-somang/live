@@ -86,7 +86,7 @@ def test_studio_auto_webrtc_retry_and_cache_buster():
     assert proc.returncode == 0, f"JS syntax error in unified_studio_obs.js: {proc.stderr}"
 
     studio_html = _read(STUDIO_HTML_PATH)
-    assert "unified_studio_obs.js?v=20261230g" in studio_html
+    assert "unified_studio_obs.js?v=20261230h" in studio_html
 
 
 def test_nonblocking_ssl_server_avoids_accept_thread_blocking():
@@ -106,9 +106,14 @@ def test_zero_fps_freeze_guards_present():
 
     obs_js = _read(STUDIO_JS_PATH)
     assert "let settled = false;" in obs_js
-    assert "setTimeout(tick, 400);" in obs_js
+    assert "after_seq=" in obs_js
+    assert "scheduleNext(nextDelayMs)" in obs_js
+    assert "/api/camera/stream" not in obs_js
+    assert "requestImmediateStudioFramePump" in obs_js
+    assert "new MediaStream([event.track])" in obs_js
 
     hm_html = _read(HOST_MOBILE_PATH)
     assert "isNegotiating ? 250" in hm_html
     assert "vTrans.direction = 'sendonly'" in hm_html
+    assert "vTrans.sender.setStreams(localMediaStream)" in hm_html
     assert hm_html.index("pc.setRemoteDescription(new RTCSessionDescription(offerSdp))") < hm_html.index("vTrans.sender.replaceTrack(mainVTrack)")

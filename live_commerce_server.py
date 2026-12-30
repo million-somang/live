@@ -9303,26 +9303,55 @@ self.onmessage = (ev) => {
 
 @app.route('/api/camera/latest-frame', methods=['GET'])
 def api_camera_latest_frame():
-    """최신 스마트폰 카메라 단일 프레임 JPEG 반환 (?cam=1|2 지원, 프레임 수신 전에는 안내 대기 화면 반환)"""
+    """최신 스마트폰 카메라 단일 프레임 JPEG 반환 (?cam=1|2 및 ?after_seq= 지원, 변경 없으면 204 즉시 반환)"""
     from flask import Response
     raw_cam = request.args.get('cam')
+    after_seq = request.args.get('after_seq', type=int)
     is_root_runtime = not _current_runtime_slug()
     slot = int(raw_cam) if raw_cam in ('1', '2') else get_camera_switcher_state().get("active_main_cam", 1)
+    now_ts = time.time()
     with latest_camera_lock:
         if raw_cam in ('1', '2'):
-            f_bytes = camera_channels[slot]["frame"]
+            ch = camera_channels[slot]
+            f_bytes = ch["frame"]
+            f_seq = int(ch.get("seq") or 0) if f_bytes else 0
+            f_ts = float(ch.get("timestamp") or 0.0) if f_bytes else 0.0
         else:
             other_slot = 2 if slot == 1 else 1
-            f_bytes = camera_channels[slot]["frame"] or camera_channels[other_slot]["frame"]
-            if not f_bytes and is_root_runtime:
+            ch = camera_channels[slot]
+            f_bytes = ch["frame"]
+            f_seq = int(ch.get("seq") or 0) if f_bytes else 0
+            f_ts = float(ch.get("timestamp") or 0.0) if f_bytes else 0.0
+            if not f_bytes:
+                other_ch = camera_channels[other_slot]
+                if other_ch["frame"]:
+                    f_bytes = other_ch["frame"]
+                    f_seq = int(other_ch.get("seq") or 0)
+                    f_ts = float(other_ch.get("timestamp") or 0.0)
+            if not f_bytes and is_root_runtime and latest_camera_frame:
                 f_bytes = latest_camera_frame
+                f_seq = int(latest_camera_seq or 0)
+                f_ts = float(latest_camera_timestamp or 0.0)
+    f_active = bool(f_bytes and f_ts > 0 and (now_ts - f_ts) < 5.0)
+    if after_seq is not None and after_seq == f_seq:
+        resp = Response(b'', status=204)
+        resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        resp.headers['X-Frame-Seq'] = str(f_seq)
+        resp.headers['X-Camera-Active'] = '1' if f_active else '0'
+        return resp
     if not f_bytes:
         f_bytes = get_waiting_camera_frame(slot)
     if f_bytes:
         resp = Response(f_bytes, mimetype='image/jpeg')
         resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        resp.headers['X-Frame-Seq'] = str(f_seq)
+        resp.headers['X-Camera-Active'] = '1' if f_active else '0'
         return resp
-    return Response(b'', status=204)
+    resp = Response(b'', status=204)
+    resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+    resp.headers['X-Frame-Seq'] = str(f_seq)
+    resp.headers['X-Camera-Active'] = '0'
+    return resp
 
 
 @app.route('/api/camera/stream')

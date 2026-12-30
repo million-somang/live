@@ -1308,6 +1308,7 @@
         let cameraUploadInFlightCount = 0;
         let cameraUploadLastSentAt = 0;
         let cameraUploadRafId = null;
+        let hostLastFrameUploadRttMs = 0;
         const cameraUploadAbortCtrls = new Set();
 
         const hostWebRtcPeers = new Map();
@@ -2319,7 +2320,10 @@
                 monitorFrameAbortCtrl = null;
                 monitorFrameInFlight = false;
                 if (!isPageUnloading && document.visibilityState === 'visible') {
-                    monitorFrameTimer = setTimeout(pollMonitorFrameOnce, 150);
+                    const nextMonitorDelayMs = (isLocalCameraActive && hostViewMode !== 'MONITOR')
+                        ? (isObsFrameActive ? 250 : 1200)
+                        : 150;
+                    monitorFrameTimer = setTimeout(pollMonitorFrameOnce, nextMonitorDelayMs);
                 }
             }
         }
@@ -2555,6 +2559,9 @@
                     if (vTrans && vTrans.sender && typeof vTrans.sender.replaceTrack === 'function') {
                         try { vTrans.direction = 'sendonly'; } catch (e) {}
                         await vTrans.sender.replaceTrack(mainVTrack);
+                        if (typeof vTrans.sender.setStreams === 'function') {
+                            try { vTrans.sender.setStreams(localMediaStream); } catch (e) {}
+                        }
                         sender = vTrans.sender;
                     } else {
                         sender = pc.addTrack(mainVTrack, localMediaStream);
@@ -2721,7 +2728,12 @@
             const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function')
                 ? performance.now()
                 : Date.now();
-            if ((nowMs - cameraUploadLastSentAt) < targetIntervalMs || cameraUploadInFlightCount >= HOST_MAX_FRAME_IN_FLIGHT) {
+            const effectiveMaxInFlight = (
+                hostWebRtcConnectedCount === 0
+                && hostLastFrameUploadRttMs > 0
+                && hostLastFrameUploadRttMs < 180
+            ) ? 2 : HOST_MAX_FRAME_IN_FLIGHT;
+            if ((nowMs - cameraUploadLastSentAt) < targetIntervalMs || cameraUploadInFlightCount >= effectiveMaxInFlight) {
                 scheduleCameraFrameUpload();
                 return;
             }
@@ -2771,7 +2783,7 @@
 
             cameraUploadLastSentAt = nowMs;
             cameraUploadInFlightCount += 1;
-            cameraUploadInFlight = cameraUploadInFlightCount >= HOST_MAX_FRAME_IN_FLIGHT;
+            cameraUploadInFlight = cameraUploadInFlightCount >= effectiveMaxInFlight;
             scheduleCameraFrameUpload();
 
             captureCanvasEl.toBlob(async (blob) => {
@@ -2786,6 +2798,9 @@
                 if (ctrl) cameraUploadAbortCtrls.add(ctrl);
                 cameraUploadAbortCtrl = ctrl;
                 const timeoutId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 4500) : null;
+                const uploadStartMs = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+                    ? performance.now()
+                    : Date.now();
                 try {
                     const headers = { 'Content-Type': 'image/jpeg' };
                     const csrfToken = getCameraCsrfToken();
@@ -2801,21 +2816,29 @@
                     });
                     if (!isPageUnloading && isLocalCameraActive && reqSeq === cameraRequestSeq) {
                         if (res.ok) {
+                            const uploadEndMs = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+                                ? performance.now()
+                                : Date.now();
+                            hostLastFrameUploadRttMs = Math.max(1, Math.round(uploadEndMs - uploadStartMs));
                             cameraUploadAuthErrorCount = 0;
                             if (cameraUploadAuthHintShown) {
                                 cameraUploadAuthHintShown = false;
                                 setCamHint('');
                             }
                         } else if (res.status === 401 || res.status === 403) {
+                            hostLastFrameUploadRttMs = 0;
                             cameraUploadAuthErrorCount += 1;
                             if (cameraUploadAuthErrorCount >= 2) {
                                 cameraUploadAuthHintShown = true;
                                 micHintShown = false;
                                 setCamHint(`카메라 송출 인증이 만료되었거나 권한이 없습니다 (HTTP ${res.status}). 페이지를 새로고침하거나 다시 로그인해 주세요.`);
                             }
+                        } else {
+                            hostLastFrameUploadRttMs = 0;
                         }
                     }
                 } catch (e) {
+                    hostLastFrameUploadRttMs = 0;
                 } finally {
                     if (timeoutId) clearTimeout(timeoutId);
                     if (ctrl) cameraUploadAbortCtrls.delete(ctrl);

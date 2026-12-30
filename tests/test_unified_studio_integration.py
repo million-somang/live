@@ -1337,11 +1337,15 @@ def test_tenant_mobile_host_to_live_studio_e2e_playwright(isolated_env, monkeypa
                         const mon = document.getElementById('monitorStreamImg');
                         const mv1Src = mv1 ? (mv1.getAttribute('src') || mv1.src || '') : '';
                         const monSrc = mon ? (mon.getAttribute('src') || mon.src || '') : '';
+                        const mv1Meta = mv1 && mv1.dataset ? (mv1.dataset.frameSourceUrl || '') : '';
+                        const monMeta = mon && mon.dataset ? (mon.dataset.frameSourceUrl || '') : '';
+                        const mv1Ok = mv1Src.includes('/guest1/obs/api/camera/latest-frame') || (mv1Src.startsWith('blob:') && mv1Meta.includes('/guest1/obs/api/camera/latest-frame'));
+                        const monOk = monSrc.includes('/guest1/obs/api/camera/latest-frame') || (monSrc.startsWith('blob:') && monMeta.includes('/guest1/obs/api/camera/latest-frame'));
                         const sig = window.StudioAssist && typeof window.StudioAssist.getClientMediaSignals === 'function'
                             ? window.StudioAssist.getClientMediaSignals()
                             : null;
-                        return mv1 && mv1.complete && mv1.naturalWidth > 0 && mv1Src.includes('/guest1/obs/api/camera/latest-frame')
-                            && mon && mon.complete && mon.naturalWidth > 0 && monSrc.includes('/guest1/obs/api/camera/latest-frame')
+                        return mv1 && mv1.complete && mv1.naturalWidth > 0 && mv1Ok
+                            && mon && mon.complete && mon.naturalWidth > 0 && monOk
                             && sig && sig.client_cam === '1';
                     }""",
                     timeout=10000,

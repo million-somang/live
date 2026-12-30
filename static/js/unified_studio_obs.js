@@ -78,44 +78,57 @@
 
     async function safeFetchJson(url, options) {
         const targetUrl = obsUrl(url);
-        if (global.StudioCommon && typeof global.StudioCommon.studioFetchJson === 'function') {
-            return await global.StudioCommon.studioFetchJson(targetUrl, options);
-        }
         const opts = Object.assign({}, options || {});
-        const res = await global.fetch(targetUrl, opts);
-        const ct = (res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '').toLowerCase();
-        let data = null;
-        if (ct.includes('application/json')) {
-            try {
-                data = await res.json();
-            } catch (e) {
-                data = { status: 'error', message: `서버 응답 JSON 파싱 오류 (${res.status || 0})` };
+        const timeoutMs = Number(opts.timeoutMs || 0);
+        delete opts.timeoutMs;
+        let ctrl = null;
+        let timerId = null;
+        if (timeoutMs > 0 && !opts.signal && typeof AbortController !== 'undefined') {
+            ctrl = new AbortController();
+            opts.signal = ctrl.signal;
+            timerId = setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, timeoutMs);
+        }
+        try {
+            if (global.StudioCommon && typeof global.StudioCommon.studioFetchJson === 'function') {
+                return await global.StudioCommon.studioFetchJson(targetUrl, opts);
             }
-        } else {
-            let text = '';
-            try {
-                text = await res.text();
-            } catch (e2) {
-                text = '';
-            }
-            if (text) {
+            const res = await global.fetch(targetUrl, opts);
+            const ct = (res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '').toLowerCase();
+            let data = null;
+            if (ct.includes('application/json')) {
                 try {
-                    data = JSON.parse(text);
-                } catch (e3) {
-                    const trimmed = text.trim();
-                    data = {
-                        status: 'error',
-                        message: trimmed.startsWith('<') ? `서버 오류 (${res.status || 0})` : trimmed.slice(0, 200)
-                    };
+                    data = await res.json();
+                } catch (e) {
+                    data = { status: 'error', message: `서버 응답 JSON 파싱 오류 (${res.status || 0})` };
+                }
+            } else {
+                let text = '';
+                try {
+                    text = await res.text();
+                } catch (e2) {
+                    text = '';
+                }
+                if (text) {
+                    try {
+                        data = JSON.parse(text);
+                    } catch (e3) {
+                        const trimmed = text.trim();
+                        data = {
+                            status: 'error',
+                            message: trimmed.startsWith('<') ? `서버 오류 (${res.status || 0})` : trimmed.slice(0, 200)
+                        };
+                    }
                 }
             }
+            return {
+                ok: res.ok,
+                status: res.status,
+                res: res,
+                data: (data && typeof data === 'object') ? data : {}
+            };
+        } finally {
+            if (timerId) clearTimeout(timerId);
         }
-        return {
-            ok: res.ok,
-            status: res.status,
-            res: res,
-            data: (data && typeof data === 'object') ? data : {}
-        };
     }
 
     function resolveCameraUrl(rawUrl, camSlot) {
@@ -612,8 +625,13 @@
 
             pc.ontrack = (event) => {
                 if (!isMobileActive) return;
-                if (event.streams && event.streams[0]) {
-                    video.srcObject = event.streams[0];
+                const incomingStream = (event.streams && event.streams[0])
+                    ? event.streams[0]
+                    : (event.track ? new MediaStream([event.track]) : null);
+                if (incomingStream) {
+                    video.muted = true;
+                    video.playsInline = true;
+                    video.srcObject = incomingStream;
                     video.onloadeddata = activateStudioWebRtcVideoIfReady;
                     video.onplaying = activateStudioWebRtcVideoIfReady;
                     video.play().then(activateStudioWebRtcVideoIfReady).catch(() => {});
@@ -627,10 +645,8 @@
                     if (isMobileActive) {
                         video.srcObject = null;
                         video.style.display = 'none';
-                        if (!img.src || !img.src.includes('/api/camera/stream')) {
-                            img.src = resolveCameraUrl('/api/camera/stream?t=' + Date.now());
-                        }
                         img.style.display = 'block';
+                        requestImmediateStudioFramePump(camSwitcherState.active_main_cam || 1);
                         if (studioWebRtcAttempts < MAX_STUDIO_WEBRTC_ATTEMPTS) {
                             studioWebRtcRetryTimer = setTimeout(connectStudioMobileWebRtc, 3000);
                         }
@@ -708,10 +724,8 @@
                                 stopStudioMobileWebRtc();
                                 video.srcObject = null;
                                 video.style.display = 'none';
-                                if (!img.src || !img.src.includes('/api/camera/stream')) {
-                                    img.src = resolveCameraUrl('/api/camera/stream?t=' + Date.now());
-                                }
                                 img.style.display = 'block';
+                                requestImmediateStudioFramePump(activeMainCam);
                             }
                         }, 8500);
                         return;
@@ -725,6 +739,16 @@
         }
     }
 
+    const studioFramePumpRegistry = {};
+    function requestImmediateStudioFramePump(camSlot) {
+        const slot = Number(camSlot || (camSwitcherState && camSwitcherState.active_main_cam) || 1);
+        const entry = studioFramePumpRegistry[slot];
+        if (entry && typeof entry.kick === 'function') {
+            entry.kick();
+        }
+    }
+    global.requestImmediateStudioFramePump = requestImmediateStudioFramePump;
+
     function ensureMobileStreamImgHandlers(img) {
         if (!img || img._hasStreamRetryHandler) return;
         img._hasStreamRetryHandler = true;
@@ -732,7 +756,7 @@
             if (!isMobileActive) return;
             setTimeout(() => {
                 if (isMobileActive && img.style.display !== 'none') {
-                    img.src = resolveCameraUrl('/api/camera/stream?t=' + Date.now());
+                    requestImmediateStudioFramePump(camSwitcherState.active_main_cam || 1);
                 }
             }, 1200);
         };
@@ -754,11 +778,11 @@
             const isVdoConnected = !!(vdoNinjaConfig && vdoNinjaConfig.receiver && vdoNinjaConfig.receiver.connected);
             const hasRealWebRtcVideo = !isVdoConnected && video && video.srcObject && video.readyState >= 2 && video.videoWidth > 0;
             if (!hasRealWebRtcVideo && img) {
-                if (forceReloadStream || !img.src || !img.src.includes('/api/camera/stream')) {
-                    img.src = resolveCameraUrl('/api/camera/stream?t=' + Date.now());
-                }
                 img.style.display = 'block';
                 if (video) video.style.display = 'none';
+                if (forceReloadStream || !img.src || !(img.complete && img.naturalWidth > 0)) {
+                    requestImmediateStudioFramePump(camSwitcherState.active_main_cam || 1);
+                }
             }
             if (btn) {
                 btn.classList.add('active');
@@ -798,12 +822,14 @@
     let lastCameraActiveState = false;
     let lastCam1ActiveState = false;
     let lastCam2ActiveState = false;
+    let mobileCamSyncInFlight = false;
 
     async function syncMobileCameraAutoConnect() {
         cleanupDeadLocalWebcamStreams();
-        if (webcamStream || screenStream) return;
+        if (webcamStream || screenStream || mobileCamSyncInFlight) return;
+        mobileCamSyncInFlight = true;
         try {
-            const { ok, data } = await safeFetchJson('/api/camera/host-info');
+            const { ok, data } = await safeFetchJson('/api/camera/host-info', { timeoutMs: 5000 });
             if (!ok) return;
             const isNowActive = !!(data.camera_active || data.vdo_connected);
             const c1Now = !!data.cam1_active;
@@ -817,19 +843,11 @@
             lastCameraActiveState = isNowActive;
 
             if (c1Newly) {
-                const mv1 = document.getElementById('cam1MultiviewImg');
-                if (mv1) {
-                    const rawU = '/api/camera/latest-frame?cam=1&t=' + Date.now();
-                    mv1.src = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawU, 1) : rawU;
-                }
+                requestImmediateStudioFramePump(1);
                 toast('🎥 [카메라 1] 스마트폰이 무선 연결되었습니다.');
             }
             if (c2Newly) {
-                const mv2 = document.getElementById('cam2MultiviewImg');
-                if (mv2) {
-                    const rawU2 = '/api/camera/latest-frame?cam=2&t=' + Date.now();
-                    mv2.src = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawU2, 2) : rawU2;
-                }
+                requestImmediateStudioFramePump(2);
                 toast('🔎 [카메라 2] 스마트폰이 무선 연결되었습니다.');
             }
 
@@ -853,18 +871,19 @@
                             connectStudioMobileWebRtc();
                         }
                         const mainSlot = Number((data.switcher && data.switcher.active_main_cam) || camSwitcherState.active_main_cam || 1);
-                        if (!img.src || !img.src.includes('/api/camera/stream')) {
-                            const rawStreamUrl = `/api/camera/stream?cam=${mainSlot}&t=${Date.now()}`;
-                            img.src = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawStreamUrl, mainSlot) : rawStreamUrl;
-                        }
                         img.style.display = 'block';
+                        if (newlyConnected || !img.src || !(img.complete && img.naturalWidth > 0)) {
+                            requestImmediateStudioFramePump(mainSlot);
+                        }
                     }
                 }
             }
             if (data.switcher) {
                 applyDualCameraSwitcherUI(data.switcher, data.cameras || null);
             }
-        } catch (e) {}
+        } catch (e) {} finally {
+            mobileCamSyncInFlight = false;
+        }
     }
 
     let camSwitcherState = {
@@ -1100,9 +1119,11 @@
                     const mvImg = document.getElementById(topCamId === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
                     if (mvImg && mvImg.src && mvImg.complete && mvImg.naturalWidth > 0) {
                         mainImg.src = mvImg.src;
+                        if (mvImg.dataset && mvImg.dataset.frameSourceUrl && mainImg.dataset) {
+                            mainImg.dataset.frameSourceUrl = mvImg.dataset.frameSourceUrl;
+                        }
                     } else {
-                        const rawDesired = `/api/camera/latest-frame?cam=${topCamId}&t=${Date.now()}`;
-                        mainImg.src = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawDesired, topCamId) : rawDesired;
+                        requestImmediateStudioFramePump(topCamId);
                     }
                     mainImg.style.display = 'block';
                 }
@@ -1158,12 +1179,14 @@
                     subImg.style.display = 'none';
                 } else {
                     subVideo.style.display = 'none';
-                    const rawSubUrl = `/api/camera/stream?cam=${secondCamId}&t=${Date.now()}`;
-                    const targetSubUrl = typeof global.resolveStudioCameraUrl === 'function'
-                        ? global.resolveStudioCameraUrl(rawSubUrl, secondCamId)
-                        : rawSubUrl;
-                    if (forceReload || !subImg.src || !subImg.src.includes(`cam=${secondCamId}`)) {
-                        subImg.src = targetSubUrl;
+                    const subMvImg = document.getElementById(secondCamId === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
+                    if (subMvImg && subMvImg.src && subMvImg.complete && subMvImg.naturalWidth > 0) {
+                        subImg.src = subMvImg.src;
+                        if (subMvImg.dataset && subMvImg.dataset.frameSourceUrl && subImg.dataset) {
+                            subImg.dataset.frameSourceUrl = subMvImg.dataset.frameSourceUrl;
+                        }
+                    } else if (forceReload || !subImg.src || !(subImg.complete && subImg.naturalWidth > 0)) {
+                        requestImmediateStudioFramePump(secondCamId);
                     }
                     subImg.style.display = 'block';
                 }
@@ -1262,15 +1285,81 @@
 
         function startMultiviewFramePump(imgEl, camSlot) {
             if (!imgEl) return;
-            let loading = false;
-            const tick = () => {
+            let inFlight = false;
+            let lastSeq = null;
+            let abortCtrl = null;
+            let timerId = null;
+            let disposed = false;
+            const blobUrls = [];
+            const revokeTimers = new Set();
+
+            const scheduleNext = (delayMs) => {
+                if (disposed) return;
+                if (timerId) clearTimeout(timerId);
+                timerId = setTimeout(tick, Math.max(0, Number(delayMs) || 0));
+            };
+
+            const trackBlobUrl = (newUrl) => {
+                blobUrls.push(newUrl);
+                while (blobUrls.length > 2) {
+                    const oldUrl = blobUrls.shift();
+                    if (!oldUrl) continue;
+                    const rt = setTimeout(() => {
+                        revokeTimers.delete(rt);
+                        try { URL.revokeObjectURL(oldUrl); } catch (e) {}
+                    }, 500);
+                    revokeTimers.add(rt);
+                }
+            };
+
+            const applyDecodedFrame = (blobUrl, sourceUrl) => {
+                imgEl.src = blobUrl;
+                if (imgEl.dataset) imgEl.dataset.frameSourceUrl = sourceUrl;
+                try {
+                    if (!screenStream) {
+                        const activeCam = Number(camSwitcherState.active_main_cam || 1);
+                        const layout = camSwitcherState.layout_mode || 'single';
+                        const topCamId = (layout === 'split_v' || layout === 'split_h') ? 1 : activeCam;
+                        const secondCamId = (layout === 'split_v' || layout === 'split_h') ? 2 : (activeCam === 1 ? 2 : 1);
+                        const topWc = topCamId === 1 ? (cam1LocalWebcamStream || webcamStream) : cam2LocalWebcamStream;
+                        const secondWc = secondCamId === 1 ? (cam1LocalWebcamStream || webcamStream) : cam2LocalWebcamStream;
+
+                        if (camSlot === topCamId && !topWc) {
+                            const mainVideo = document.getElementById('monitorVideo');
+                            const mainImg = document.getElementById('monitorStreamImg');
+                            const hasLiveWebRtc = mainVideo && mainVideo.srcObject && mainVideo.style.display !== 'none' && mainVideo.readyState >= 2 && mainVideo.videoWidth > 0 && _isMediaStreamLive(mainVideo.srcObject);
+                            if (!hasLiveWebRtc && mainImg) {
+                                if (mainVideo && mainVideo.style.display !== 'none') mainVideo.style.display = 'none';
+                                mainImg.src = blobUrl;
+                                if (mainImg.dataset) mainImg.dataset.frameSourceUrl = sourceUrl;
+                                if (mainImg.style.display !== 'block') mainImg.style.display = 'block';
+                            }
+                        }
+                        if (layout !== 'single' && camSlot === secondCamId && !secondWc) {
+                            const subImg = document.getElementById('subMonitorStreamImg');
+                            const subVideo = document.getElementById('subMonitorVideo');
+                            if (subImg) {
+                                if (subVideo && subVideo.style.display !== 'none') subVideo.style.display = 'none';
+                                subImg.src = blobUrl;
+                                if (subImg.dataset) subImg.dataset.frameSourceUrl = sourceUrl;
+                                if (subImg.style.display !== 'block') subImg.style.display = 'block';
+                            }
+                        }
+                    }
+                } catch (err) {}
+            };
+
+            const tick = async () => {
+                if (disposed || inFlight) return;
                 cleanupDeadLocalWebcamStreams();
                 const localWc = camSlot === 1 ? cam1LocalWebcamStream : cam2LocalWebcamStream;
                 const activeCamNow = Number(camSwitcherState.active_main_cam || 1);
-                const isMainCam = camSlot === activeCamNow;
+                const layoutNow = camSwitcherState.layout_mode || 'single';
+                const topCamNow = (layoutNow === 'split_v' || layoutNow === 'split_h') ? 1 : activeCamNow;
+                const isMainCam = camSlot === topCamNow || (layoutNow !== 'single' && (layoutNow === 'split_v' || layoutNow === 'split_h'));
                 const mainVideoEl = document.getElementById('monitorVideo');
                 const mainHasLiveWebRtc = Boolean(
-                    isMainCam
+                    camSlot === topCamNow
                     && mainVideoEl
                     && mainVideoEl.srcObject
                     && mainVideoEl.style.display !== 'none'
@@ -1278,66 +1367,129 @@
                     && mainVideoEl.videoWidth > 0
                     && _isMediaStreamLive(mainVideoEl.srcObject)
                 );
-                if (!localWc && !loading && !mainHasLiveWebRtc && document.visibilityState !== 'hidden') {
-                    loading = true;
-                    let settled = false;
-                    const done = () => {
-                        if (settled) return;
-                        settled = true;
-                        clearTimeout(watchdogId);
-                        loading = false;
-                    };
-                    const watchdogId = setTimeout(done, 3000);
-                    const rawUrl = `/api/camera/latest-frame?cam=${camSlot}&t=${Date.now()}`;
-                    const nextUrl = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawUrl, camSlot) : rawUrl;
-                    const pre = new Image();
-                    pre.onload = () => {
-                        imgEl.src = nextUrl;
-                        try {
-                            if (!screenStream) {
-                                const activeCam = Number(camSwitcherState.active_main_cam || 1);
-                                const layout = camSwitcherState.layout_mode || 'single';
-                                const topCamId = (layout === 'split_v' || layout === 'split_h') ? 1 : activeCam;
-                                const secondCamId = (layout === 'split_v' || layout === 'split_h') ? 2 : (activeCam === 1 ? 2 : 1);
-                                const topWc = topCamId === 1 ? (cam1LocalWebcamStream || webcamStream) : cam2LocalWebcamStream;
-                                const secondWc = secondCamId === 1 ? (cam1LocalWebcamStream || webcamStream) : cam2LocalWebcamStream;
-
-                                if (camSlot === topCamId && !topWc) {
-                                    const mainVideo = document.getElementById('monitorVideo');
-                                    const mainImg = document.getElementById('monitorStreamImg');
-                                    const hasLiveWebRtc = mainVideo && mainVideo.srcObject && mainVideo.style.display !== 'none' && mainVideo.readyState >= 2 && mainVideo.videoWidth > 0 && _isMediaStreamLive(mainVideo.srcObject);
-                                    if (!hasLiveWebRtc && mainImg) {
-                                        if (mainVideo && mainVideo.style.display !== 'none') mainVideo.style.display = 'none';
-                                        if (!mainImg.src || !mainImg.src.includes('/api/camera/stream')) {
-                                            const rawMjpeg = `/api/camera/stream?cam=${topCamId}&t=${Date.now()}`;
-                                            mainImg.src = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawMjpeg, topCamId) : rawMjpeg;
-                                        }
-                                        if (mainImg.style.display !== 'block') mainImg.style.display = 'block';
-                                    }
-                                }
-                                if (layout !== 'single' && camSlot === secondCamId && !secondWc) {
-                                    const subImg = document.getElementById('subMonitorStreamImg');
-                                    const subVideo = document.getElementById('subMonitorVideo');
-                                    if (subImg) {
-                                        if (subVideo && subVideo.style.display !== 'none') subVideo.style.display = 'none';
-                                        subImg.src = nextUrl;
-                                        if (subImg.style.display !== 'block') subImg.style.display = 'block';
-                                    }
-                                }
-                            }
-                        } catch (err) {}
-                        done();
-                    };
-                    pre.onerror = done;
-                    pre.src = nextUrl;
+                if (localWc || mainHasLiveWebRtc || document.visibilityState === 'hidden') {
+                    scheduleNext(400);
+                    return;
                 }
-                setTimeout(tick, 400);
+
+                const slotActiveHint = camSlot === 1 ? lastCam1ActiveState : lastCam2ActiveState;
+                if (!isMainCam && layoutNow === 'single' && lastSeq !== null && !slotActiveHint) {
+                    scheduleNext(1200);
+                    return;
+                }
+
+                inFlight = true;
+                const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                abortCtrl = ctrl;
+                const watchdogId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 2500) : null;
+                let nextDelayMs = isMainCam ? 500 : 1000;
+                try {
+                    const seqParam = lastSeq !== null ? `&after_seq=${encodeURIComponent(String(lastSeq))}` : '';
+                    const rawUrl = `/api/camera/latest-frame?cam=${camSlot}${seqParam}&t=${Date.now()}`;
+                    const nextUrl = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawUrl, camSlot) : rawUrl;
+                    const res = await global.fetch(nextUrl, {
+                        cache: 'no-store',
+                        credentials: 'same-origin',
+                        signal: ctrl ? ctrl.signal : undefined
+                    });
+                    if (watchdogId) clearTimeout(watchdogId);
+                    if (disposed) return;
+
+                    const seqHdr = res.headers && typeof res.headers.get === 'function' ? res.headers.get('X-Frame-Seq') : null;
+                    const actHdr = res.headers && typeof res.headers.get === 'function' ? res.headers.get('X-Camera-Active') : null;
+                    const parsedSeq = (seqHdr !== null && seqHdr !== '' && /^\d+$/.test(seqHdr.trim())) ? parseInt(seqHdr.trim(), 10) : null;
+                    const isCamActive = actHdr === '1';
+
+                    if (res.status === 204) {
+                        if (parsedSeq !== null) lastSeq = parsedSeq;
+                        nextDelayMs = (isMainCam && isCamActive) ? 35 : (isMainCam ? 500 : 1000);
+                    } else if (res.ok && res.status === 200) {
+                        const blob = await res.blob();
+                        if (disposed) return;
+                        if (blob && blob.size > 0 && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                            const blobUrl = URL.createObjectURL(blob);
+                            const decoded = await new Promise((resolve) => {
+                                const dec = new Image();
+                                let settled = false;
+                                const finish = (ok) => {
+                                    if (settled) return;
+                                    settled = true;
+                                    resolve(ok);
+                                };
+                                dec.onload = () => finish(true);
+                                dec.onerror = () => finish(false);
+                                dec.src = blobUrl;
+                            });
+                            if (disposed) {
+                                try { URL.revokeObjectURL(blobUrl); } catch (e) {}
+                                return;
+                            }
+                            if (decoded) {
+                                trackBlobUrl(blobUrl);
+                                applyDecodedFrame(blobUrl, nextUrl);
+                                if (parsedSeq !== null) lastSeq = parsedSeq;
+                                nextDelayMs = (isMainCam && (isCamActive || (parsedSeq !== null && parsedSeq > 0)))
+                                    ? 16
+                                    : (isMainCam ? 500 : 1000);
+                            } else {
+                                try { URL.revokeObjectURL(blobUrl); } catch (e) {}
+                                nextDelayMs = isMainCam ? 300 : 1000;
+                            }
+                        }
+                    } else {
+                        nextDelayMs = isMainCam ? 400 : 1200;
+                    }
+                } catch (e) {
+                    if (watchdogId) clearTimeout(watchdogId);
+                    nextDelayMs = isMainCam ? 400 : 1200;
+                } finally {
+                    if (abortCtrl === ctrl) abortCtrl = null;
+                    inFlight = false;
+                    scheduleNext(nextDelayMs);
+                }
             };
+
+            const kick = () => {
+                lastSeq = null;
+                if (timerId) {
+                    clearTimeout(timerId);
+                    timerId = null;
+                }
+                if (!inFlight) {
+                    tick();
+                }
+            };
+
+            const cleanup = () => {
+                disposed = true;
+                if (timerId) {
+                    clearTimeout(timerId);
+                    timerId = null;
+                }
+                if (abortCtrl) {
+                    try { abortCtrl.abort(); } catch (e) {}
+                    abortCtrl = null;
+                }
+                revokeTimers.forEach((rt) => clearTimeout(rt));
+                revokeTimers.clear();
+                while (blobUrls.length) {
+                    const u = blobUrls.pop();
+                    try { URL.revokeObjectURL(u); } catch (e) {}
+                }
+            };
+
+            studioFramePumpRegistry[camSlot] = { kick, cleanup };
             tick();
         }
 
         startMultiviewFramePump(img1, 1);
         startMultiviewFramePump(img2, 2);
+        global.addEventListener('beforeunload', () => {
+            Object.keys(studioFramePumpRegistry).forEach((k) => {
+                const entry = studioFramePumpRegistry[k];
+                if (entry && typeof entry.cleanup === 'function') entry.cleanup();
+            });
+        });
 
         function isModalVisible(el) {
             if (!el) return false;
@@ -5255,7 +5407,7 @@
         if (ytStatusSyncInFlight) return;
         ytStatusSyncInFlight = true;
         try {
-            const { ok, data } = await safeFetchJson('/api/youtube/status');
+            const { ok, data } = await safeFetchJson('/api/youtube/status', { timeoutMs: 5000 });
             if (!ok) return;
             const chat = data.chat || {};
             const rtmp = data.rtmp || {};
@@ -6669,14 +6821,19 @@
     // ------------------------------------------------------------------
     let vdoNinjaConfig = { stream_id: '', embed_active: false, push_url: '', view_url: '' };
     let vdoReceiverWin = null;
+    let vdoNinjaSyncInFlight = false;
 
     async function loadVdoNinjaConfig() {
+        if (vdoNinjaSyncInFlight) return;
+        vdoNinjaSyncInFlight = true;
         try {
-            const { ok, data } = await safeFetchJson('/api/overlay/vdo-ninja');
+            const { ok, data } = await safeFetchJson('/api/overlay/vdo-ninja', { timeoutMs: 5000 });
             if (!ok) return;
             vdoNinjaConfig = data;
             updateVdoNinjaUi();
-        } catch (e) {}
+        } catch (e) {} finally {
+            vdoNinjaSyncInFlight = false;
+        }
     }
 
     function updateVdoNinjaUi() {
@@ -6884,12 +7041,17 @@
         }
     }
 
+    let hostViewModeSyncInFlight = false;
     async function syncStudioHostViewMode() {
+        if (hostViewModeSyncInFlight) return;
+        hostViewModeSyncInFlight = true;
         try {
-            const { ok, data } = await safeFetchJson('/api/host/data?source=obs_studio');
+            const { ok, data } = await safeFetchJson('/api/host/data?source=obs_studio', { timeoutMs: 5000 });
             if (!ok) return;
             if (data.host_view_mode && data.host_view_mode.mode) updateStudioHostModeUI(data.host_view_mode.mode);
-        } catch (e) {}
+        } catch (e) {} finally {
+            hostViewModeSyncInFlight = false;
+        }
     }
 
     function _resolvePublicMallBaseUrl(rawUrl) {
@@ -7539,12 +7701,13 @@
                 badge.innerText = baseLabel + statusSuffix;
             }
         }
+        ensureStudioBeautyPreviewLoop();
     }
 
     function selectStudioLutPreset(lutKey) {
         const key = String(lutKey || 'none').toLowerCase();
         studioBeautyProfile = Object.assign({}, studioBeautyProfile, { lutPreset: key });
-        try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+        try { localStorage.setItem(tKey('studio_beauty_filter_v2'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
         syncStudioBeautyUI();
         scheduleSaveStudioBeautyFilter();
     }
@@ -7552,7 +7715,7 @@
     function onStudioLutIntensityInput(val) {
         const clamped = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
         studioBeautyProfile = Object.assign({}, studioBeautyProfile, { lutIntensity: clamped });
-        try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+        try { localStorage.setItem(tKey('studio_beauty_filter_v2'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
         syncStudioBeautyUI();
         scheduleSaveStudioBeautyFilter();
     }
@@ -7568,7 +7731,7 @@
                 });
                 if (ok && data && data.status === 'ok' && data.profile) {
                     studioBeautyProfile = data.profile;
-                    try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+                    try { localStorage.setItem(tKey('studio_beauty_filter_v2'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
                     const statusEl = document.getElementById('wbSyncStatusText');
                     if (statusEl) statusEl.innerText = `저장됨`;
                 }
@@ -7585,7 +7748,7 @@
         } else {
             studioBeautyProfile = Object.assign({}, studioBeautyProfile, { preset: key, enabled: key !== 'off' });
         }
-        try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+        try { localStorage.setItem(tKey('studio_beauty_filter_v2'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
         syncStudioBeautyUI();
         scheduleSaveStudioBeautyFilter();
     }
@@ -7600,7 +7763,7 @@
             selectStudioBeautyPreset('beauty');
             return;
         }
-        try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+        try { localStorage.setItem(tKey('studio_beauty_filter_v2'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
         syncStudioBeautyUI();
         scheduleSaveStudioBeautyFilter();
     }
@@ -7635,20 +7798,46 @@
         return null;
     }
 
+    function isStudioBeautyEffectActive() {
+        return (global.StudioBeautyFilter && typeof global.StudioBeautyFilter.isEffectActive === 'function')
+            ? Boolean(global.StudioBeautyFilter.isEffectActive(studioBeautyProfile))
+            : Boolean(studioBeautyProfile && studioBeautyProfile.enabled);
+    }
+
+    function ensureStudioBeautyPreviewLoop() {
+        const effectActive = isStudioBeautyEffectActive();
+        if (!effectActive || isSubWindowRole() || typeof requestAnimationFrame !== 'function') {
+            if (studioBeautyRafId && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(studioBeautyRafId);
+            }
+            studioBeautyRafId = null;
+            const previewCanvas = document.getElementById('monitorBeautyPreviewCanvas');
+            if (previewCanvas && previewCanvas.style.display !== 'none') {
+                previewCanvas.style.display = 'none';
+            }
+            return;
+        }
+        if (!studioBeautyRafId) {
+            studioBeautyRafId = requestAnimationFrame(tickStudioBeautyPreview);
+        }
+    }
+
     let lastBeautyBadgeSyncTs = 0;
     function tickStudioBeautyPreview() {
-        studioBeautyRafId = requestAnimationFrame(tickStudioBeautyPreview);
+        studioBeautyRafId = null;
         const previewCanvas = document.getElementById('monitorBeautyPreviewCanvas');
+        const effectActive = isStudioBeautyEffectActive();
+        if (!effectActive || isSubWindowRole()) {
+            if (previewCanvas && previewCanvas.style.display !== 'none') previewCanvas.style.display = 'none';
+            return;
+        }
+        studioBeautyRafId = requestAnimationFrame(tickStudioBeautyPreview);
         if (!previewCanvas) return;
         const layoutMode = (camSwitcherState && camSwitcherState.layout_mode) || 'single';
         const srcEl = getBeautyPreviewSourceEl();
-        const effectActive = (global.StudioBeautyFilter && typeof global.StudioBeautyFilter.isEffectActive === 'function')
-            ? global.StudioBeautyFilter.isEffectActive(studioBeautyProfile)
-            : Boolean(studioBeautyProfile && studioBeautyProfile.enabled);
         const active = Boolean(
             srcEl
             && layoutMode === 'single'
-            && effectActive
             && !studioBeautyPreviewOriginalHold
             && studioBeautyPipeline
             && studioBeautyPipeline.isAvailable()
@@ -7701,7 +7890,7 @@
             studioBeautyPipeline = global.StudioBeautyFilter.createBeautyPipeline();
         }
         try {
-            const localRaw = localStorage.getItem(tKey('studio_beauty_filter'));
+            const localRaw = localStorage.getItem(tKey('studio_beauty_filter_v2'));
             if (localRaw && global.StudioBeautyFilter) {
                 studioBeautyProfile = global.StudioBeautyFilter.normalizeProfile(JSON.parse(localRaw));
             }
@@ -7727,19 +7916,17 @@
         }
 
         try {
-            const { ok, data } = await safeFetchJson('/api/studio/beauty-filter');
+            const { ok, data } = await safeFetchJson('/api/studio/beauty-filter', { timeoutMs: 5000 });
             if (ok && data && data.status === 'ok' && data.profile) {
                 studioBeautyProfile = global.StudioBeautyFilter
                     ? global.StudioBeautyFilter.normalizeProfile(data.profile)
                     : data.profile;
-                try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+                try { localStorage.setItem(tKey('studio_beauty_filter_v2'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
                 syncStudioBeautyUI();
             }
         } catch (e) {}
 
-        if (!studioBeautyRafId && !isSubWindowRole() && typeof requestAnimationFrame === 'function') {
-            studioBeautyRafId = requestAnimationFrame(tickStudioBeautyPreview);
-        }
+        ensureStudioBeautyPreviewLoop();
     }
 
     global.selectStudioBeautyPreset = selectStudioBeautyPreset;
