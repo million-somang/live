@@ -589,7 +589,7 @@
                     hdrs.set('X-Local-Agent-Bridge', '1');
                     mirrorInit.headers = hdrs;
                     mirrorInit.mode = 'cors';
-                    nativeFetch(mirrorUrl, mirrorInit).catch(() => {});
+                    nativeFetchWithTimeout(mirrorUrl, mirrorInit, 2000).catch(() => {});
                 } catch (e) {}
             }
         }

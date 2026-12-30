@@ -1239,8 +1239,8 @@
         </div>
     </div>
 
-    <script src="/static/js/studio_common.js"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=3"></script>
+    <script src="/static/js/studio_common.js?v=20261230j"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=4"></script>
     <script>
         function overlayObsUrl(path) {
             const raw = String(path || '').trim();
@@ -2255,9 +2255,13 @@
                 clearTimeout(overlayWebRtcRetryTimer);
                 overlayWebRtcRetryTimer = null;
             }
-            if (overlayWebRtcPc) {
-                try { overlayWebRtcPc.close(); } catch (e) {}
-                overlayWebRtcPc = null;
+            const prevPc = overlayWebRtcPc;
+            overlayWebRtcPc = null;
+            if (prevPc) {
+                try { prevPc.onconnectionstatechange = null; } catch (e) {}
+                try { prevPc.ontrack = null; } catch (e) {}
+                try { prevPc.onicegatheringstatechange = null; } catch (e) {}
+                try { prevPc.close(); } catch (e) {}
             }
         }
 
@@ -2409,7 +2413,7 @@
                 };
 
                 pc.ontrack = (event) => {
-                    if (!isMobileOverlayActive) return;
+                    if (!isMobileOverlayActive || overlayWebRtcPc !== pc) return;
                     const incomingStream = (event.streams && event.streams[0])
                         ? event.streams[0]
                         : (event.track ? new MediaStream([event.track]) : null);
@@ -2424,7 +2428,7 @@
                 };
 
                 pc.onconnectionstatechange = () => {
-                    if (!isMobileOverlayActive) return;
+                    if (!isMobileOverlayActive || overlayWebRtcPc !== pc) return;
                     if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
                         stopOverlayMobileWebRtc();
                         videoElem.style.display = 'none';

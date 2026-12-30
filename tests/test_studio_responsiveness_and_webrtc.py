@@ -414,6 +414,14 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
                     };
                     await helper.applyAntiBlurCameraConstraints(fakePortraitTrack, true, { portrait: true, aspectRatio: 9 / 16, resizeMode: 'crop-and-scale' });
 
+                    const appliedFromLandscapeList = [];
+                    const fakeLandscapeHalTrack = {
+                        getCapabilities: () => ({ frameRate: { min: 15, max: 30 } }),
+                        getSettings: () => ({ width: 1280, height: 720 }),
+                        applyConstraints: (c) => { appliedFromLandscapeList.push(c); return Promise.resolve(); }
+                    };
+                    await helper.applyAntiBlurCameraConstraints(fakeLandscapeHalTrack, true, { portrait: true, aspectRatio: 9 / 16, resizeMode: 'crop-and-scale' });
+
                     async function runPeerTest(srcCanvas, rxVideoEl, cropLandscapeToPortrait) {
                         const ctx = srcCanvas.getContext('2d');
                         let frame = 0;
@@ -509,6 +517,7 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
                         capturedParamsHd,
                         capturedParamsHigh,
                         appliedConstraintsList,
+                        appliedFromLandscapeList,
                         portraitNative,
                         portraitFallback
                     };
@@ -525,6 +534,12 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
             first_c = result["appliedConstraintsList"][0]
             assert first_c.get("resizeMode") == "crop-and-scale"
             assert abs(first_c.get("aspectRatio", {}).get("ideal", 0) - (9 / 16)) < 0.01
+
+            assert len(result["appliedFromLandscapeList"]) >= 1
+            land_c = result["appliedFromLandscapeList"][0]
+            assert land_c.get("width", {}).get("ideal") == 720, f"Must force portrait width 720, got {land_c}"
+            assert land_c.get("height", {}).get("ideal") == 1280, f"Must force portrait height 1280, got {land_c}"
+            assert land_c.get("resizeMode") == "crop-and-scale"
 
             assert result["portraitNative"]["width"] == 360 and result["portraitNative"]["height"] == 640
             assert result["portraitFallback"]["width"] == 360 and result["portraitFallback"]["height"] == 640
@@ -724,6 +739,256 @@ def test_studio_left_right_multiview_webrtc_sync_cover_stats_and_disconnect_fall
                 timeout=10000,
             )
             assert page_errors == [], f"pageerror: {page_errors}"
+        finally:
+            context.close()
+            browser.close()
+
+
+def _fake_landscape_hal_init_script() -> str:
+    return """
+        (() => {
+            window.__appliedConstraints = [];
+            const makeFakeStream = (w, h) => {
+                const c = document.createElement('canvas');
+                c.width = w;
+                c.height = h;
+                const cx = c.getContext('2d');
+                let n = 0;
+                const draw = () => {
+                    n++;
+                    cx.fillStyle = 'rgb(20, 120, ' + ((n * 11) % 255) + ')';
+                    cx.fillRect(0, 0, w, h);
+                    cx.fillStyle = '#fff';
+                    cx.font = 'bold 48px sans-serif';
+                    cx.fillText('HAL ' + w + 'x' + h + ' #' + n, 40, h / 2);
+                };
+                draw();
+                setInterval(draw, 33);
+                const s = c.captureStream(30);
+                const vt = s.getVideoTracks()[0];
+                if (vt) {
+                    vt.getSettings = () => ({ width: w, height: h, frameRate: 30, facingMode: 'user' });
+                    vt.getCapabilities = () => ({ frameRate: { min: 15, max: 30 } });
+                    vt.applyConstraints = async (cc) => { window.__appliedConstraints.push(cc); };
+                }
+                return s;
+            };
+            if (!navigator.mediaDevices) navigator.mediaDevices = {};
+            navigator.mediaDevices.getUserMedia = async () => makeFakeStream(1280, 720);
+            navigator.mediaDevices.enumerateDevices = async () => [];
+        })();
+    """
+
+
+def test_tenant_guest1_studio_and_real_host_mobile_portrait_fallback_switch_and_flip(isolated_server):
+    """Full tenant /guest1/obs/live-studio + real /guest1/obs/host/mobile E2E with landscape 1280x720 Android HAL:
+    - Automatic 9:16 portrait canvas fallback delivers 404x720 WebRTC identically to both left & right Studio video elements
+    - Never flashes bogus '⚡ 0f' on connect and reports real positive FPS
+    - Anti-blur toggle keeps portrait constraints (720x1280, never 1280x720)
+    - Switching PIP + CAM 2 immediately clears stale CAM 1 video from #monitorVideo (never stuck on dead frame)
+    - Switching back to CAM 1 reconnects WebRTC cleanly (old PC close never kills new PC)
+    - Seamless front/back flip keeps WebRTC alive & portrait with zero console/page/HTTP errors
+    - Monitor broadcast-frame.jpg polling stays bounded (no 6.6 req/s storm)
+    """
+    base_url, _ = isolated_server
+    user_res = database.create_studio_user(
+        username="guest1_e2e_owner",
+        email="guest1_e2e@example.com",
+        password="SellerPassword123!",
+        display_name="게스트1 E2E",
+        phone="010-2222-3333",
+        tenant_slug="guest1",
+        require_slug=True,
+    )
+    assert user_res.get("ok"), user_res
+    uid = user_res.get("user_id") or (user_res.get("user") or {}).get("id")
+    prov = tenant_provisioning.provision_tenant_for_user(uid, base_dir=tenant_provisioning.PROJECT_ROOT)
+    assert prov.get("ok"), prov
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--autoplay-policy=no-user-gesture-required"])
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        studio_page = context.new_page()
+        mobile_page = context.new_page()
+        studio_errors, mobile_errors, bad_http, bcast_frame_hits = [], [], [], []
+        studio_page.on("pageerror", lambda e: studio_errors.append(str(e)))
+        mobile_page.on("pageerror", lambda e: mobile_errors.append(str(e)))
+        studio_page.on("response", lambda r: bad_http.append(f"studio {r.status} {r.url}") if r.status >= 400 and "favicon" not in r.url else None)
+        mobile_page.on("response", lambda r: bad_http.append(f"mobile {r.status} {r.url}") if r.status >= 400 and "favicon" not in r.url else None)
+        mobile_page.on("request", lambda req: bcast_frame_hits.append(time.monotonic()) if "broadcast-frame.jpg" in req.url else None)
+        try:
+            studio_page.goto(f"{base_url}/auth/login", wait_until="domcontentloaded")
+            studio_page.fill('input[name="login_id"], #login_id', "guest1_e2e_owner")
+            studio_page.fill('input[name="password"], #password', "SellerPassword123!")
+            with studio_page.expect_navigation(wait_until="domcontentloaded"):
+                studio_page.click('button[type="submit"]')
+
+            studio_page.goto(f"{base_url}/guest1/obs/live-studio", wait_until="domcontentloaded")
+            studio_page.wait_for_selector("#unifiedWorkspace", timeout=10000)
+
+            mobile_page.add_init_script(_fake_landscape_hal_init_script())
+            mobile_page.goto(f"{base_url}/guest1/obs/host/mobile", wait_until="domcontentloaded")
+            mobile_page.wait_for_selector("#btnMobileHostCamToggle", timeout=10000)
+
+            # Before camera starts, broadcast-frame.jpg must be backed off (not hammering at 6.6 req/s)
+            hits_t0 = len(bcast_frame_hits)
+            mobile_page.wait_for_timeout(1600)
+            assert (len(bcast_frame_hits) - hits_t0) <= 3, f"broadcast-frame.jpg storm before cam start: {len(bcast_frame_hits) - hits_t0} hits in 1.6s"
+
+            # Start real host_mobile camera (mocked landscape 1280x720 Android HAL)
+            mobile_page.click("#btnMobileHostCamToggle")
+
+            # Wait for real WebRTC portrait 9:16 connection on /guest1/obs/live-studio
+            studio_page.wait_for_function(
+                """() => {
+                    const mv = document.getElementById('monitorVideo');
+                    const lv = document.getElementById('cam1MultiviewVideo');
+                    const li = document.getElementById('cam1MultiviewImg');
+                    return mv && lv && li
+                        && mv.srcObject && mv.srcObject === lv.srcObject
+                        && mv.style.display === 'block' && lv.style.display === 'block'
+                        && li.style.display === 'none'
+                        && mv.videoWidth > 0 && mv.videoHeight > mv.videoWidth
+                        && lv.videoWidth === mv.videoWidth && lv.videoHeight === mv.videoHeight;
+                }""",
+                timeout=15000,
+            )
+
+            # Initial badge must NOT flash '⚡ 0f' and must soon show positive real FPS with portrait dims
+            initial_badge = studio_page.evaluate("() => document.getElementById('cam1ConnStatusText')?.innerText || ''")
+            assert "⚡ 0f" not in initial_badge, f"Unexpected bogus 0f badge on connect: {initial_badge}"
+
+            studio_page.wait_for_function(
+                """() => {
+                    const el = document.getElementById('cam1ConnStatusText');
+                    if (!el) return false;
+                    const m = el.innerText.match(/⚡\\s+(\\d+)f\\s+\\((\\d+)×(\\d+)\\)/);
+                    return Boolean(m && Number(m[1]) >= 10 && Number(m[3]) > Number(m[2]));
+                }""",
+                timeout=6000,
+            )
+
+            # Anti-blur toggle must preserve portrait constraints (720x1280, never 1280x720)
+            mobile_page.click("#btnMobileHostAntiBlur")
+            mobile_page.wait_for_timeout(300)
+            mobile_page.click("#btnMobileHostAntiBlur")
+            mobile_page.wait_for_timeout(300)
+            applied_list = mobile_page.evaluate("() => window.__appliedConstraints || []")
+            assert len(applied_list) >= 2, applied_list
+            for c in applied_list:
+                assert c.get("width", {}).get("ideal") == 720, f"Anti-blur leaked landscape width: {c}"
+                assert c.get("height", {}).get("ideal") == 1280, f"Anti-blur leaked landscape height: {c}"
+
+            # Switching to PIP + CAM 2 must immediately clear stale CAM 1 video from #monitorVideo
+            studio_page.click("#btnCamLayout_pip")
+            studio_page.wait_for_timeout(250)
+            studio_page.click("#multiviewCardCam2")
+            studio_page.wait_for_function(
+                """() => {
+                    const mv = document.getElementById('monitorVideo');
+                    const mi = document.getElementById('monitorStreamImg');
+                    const lv1 = document.getElementById('cam1MultiviewVideo');
+                    const li1 = document.getElementById('cam1MultiviewImg');
+                    return mv && !mv.srcObject && mv.style.display === 'none'
+                        && mi && mi.style.display === 'block'
+                        && lv1 && !lv1.srcObject && lv1.style.display === 'none'
+                        && li1 && li1.style.display === 'block';
+                }""",
+                timeout=5000,
+            )
+
+            # Switching back to single + CAM 1 must reconnect WebRTC cleanly (old PC close must not kill new PC)
+            studio_page.click("#btnCamLayout_single")
+            studio_page.wait_for_timeout(200)
+            studio_page.click("#multiviewCardCam1")
+            studio_page.wait_for_function(
+                """() => {
+                    const mv = document.getElementById('monitorVideo');
+                    const lv = document.getElementById('cam1MultiviewVideo');
+                    return mv && lv && mv.srcObject && mv.srcObject === lv.srcObject
+                        && mv.style.display === 'block' && lv.style.display === 'block'
+                        && mv.videoWidth > 0 && mv.videoHeight > mv.videoWidth;
+                }""",
+                timeout=12000,
+            )
+
+            # Seamless front/back flip on host_mobile keeps WebRTC connected & portrait without tearing down peer
+            mobile_page.click("#btnMobileHostCamFlip")
+            studio_page.wait_for_timeout(1200)
+            post_flip = studio_page.evaluate(
+                """() => {
+                    const mv = document.getElementById('monitorVideo');
+                    const lv = document.getElementById('cam1MultiviewVideo');
+                    const st = window.__getStudioWebRtcState ? window.__getStudioWebRtcState() : null;
+                    return {
+                        sameStream: !!(mv && lv && mv.srcObject && mv.srcObject === lv.srcObject),
+                        dims: mv ? [mv.videoWidth, mv.videoHeight] : [0, 0],
+                        connected: !!(st && st.connected),
+                        fps: st && st.liveStats ? st.liveStats.fps : null
+                    };
+                }"""
+            )
+            assert post_flip["sameStream"] is True and post_flip["connected"] is True, post_flip
+            assert post_flip["dims"][0] > 0 and post_flip["dims"][1] > post_flip["dims"][0], post_flip
+
+            assert studio_errors == [], f"studio pageerrors: {studio_errors}"
+            assert mobile_errors == [], f"mobile pageerrors: {mobile_errors}"
+            assert bad_http == [], f"HTTP >=400 errors: {bad_http}"
+        finally:
+            context.close()
+            browser.close()
+
+
+@pytest.mark.parametrize("cam_route", ["/cam?cam=1", "/remote-cam?cam=1"])
+def test_mobile_cam_and_remote_cam_unified_plan_portrait_webrtc_e2e(isolated_server, cam_route):
+    """Real Playwright E2E verifying BOTH /cam (mobile_cam.html) and /remote-cam (remote_cam.html)
+    deliver portrait 9:16 WebRTC video to Studio's recvonly offer even when Android HAL returns landscape 1280x720."""
+    base_url, app = isolated_server
+    client = app.test_client()
+    _login_admin(client)
+    host_info = client.get("/api/camera/host-info").get_json()
+    cam_token = host_info.get("cam_token") or ""
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--autoplay-policy=no-user-gesture-required"])
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        studio_page = context.new_page()
+        cam_page = context.new_page()
+        cam_errors = []
+        cam_page.on("pageerror", lambda e: cam_errors.append(str(e)))
+        try:
+            _login_admin(studio_page, base_url)
+            studio_page.goto(f"{base_url}/live-studio", wait_until="domcontentloaded")
+            studio_page.wait_for_selector("#unifiedWorkspace", timeout=10000)
+
+            cam_page.add_init_script(_fake_landscape_hal_init_script())
+            sep = "&" if "?" in cam_route else "?"
+            tok_q = f"{sep}cam_token={cam_token}" if cam_token else ""
+            cam_page.goto(f"{base_url}{cam_route}{tok_q}", wait_until="domcontentloaded")
+            if "/remote-cam" in cam_route:
+                cam_page.wait_for_selector("#btnStartRemoteCam", timeout=10000)
+                cam_page.click("#btnStartRemoteCam")
+            else:
+                cam_page.wait_for_selector("#cameraVideo", timeout=10000)
+                cam_page.wait_for_timeout(400)
+                btn = cam_page.locator("#btnStartCam")
+                if btn.is_visible() and btn.is_enabled():
+                    btn.click()
+
+            studio_page.wait_for_function(
+                """() => {
+                    const mv = document.getElementById('monitorVideo');
+                    const lv = document.getElementById('cam1MultiviewVideo');
+                    const li = document.getElementById('cam1MultiviewImg');
+                    return mv && lv && li
+                        && mv.srcObject && mv.srcObject === lv.srcObject
+                        && mv.style.display === 'block' && lv.style.display === 'block'
+                        && li.style.display === 'none'
+                        && mv.videoWidth > 0 && mv.videoHeight > mv.videoWidth;
+                }""",
+                timeout=18000,
+            )
+            assert cam_errors == [], f"{cam_route} pageerrors: {cam_errors}"
         finally:
             context.close()
             browser.close()

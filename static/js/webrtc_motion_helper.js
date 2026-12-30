@@ -188,7 +188,8 @@
 
         const curW = Number(curSettings.width || 0);
         const curH = Number(curSettings.height || 0);
-        const preservePortrait = opts.portrait === true || (opts.portrait !== false && curH > 0 && curW > 0 && curH >= curW);
+        const curIsPortrait = curH > 0 && curW > 0 && curH >= curW;
+        const preservePortrait = opts.portrait === true || (opts.portrait !== false && curIsPortrait);
         const targetAspect = (typeof opts.aspectRatio === 'number' && opts.aspectRatio > 0)
             ? opts.aspectRatio
             : (preservePortrait ? (9 / 16) : (curW > 0 && curH > 0 ? (curW / curH) : null));
@@ -199,8 +200,10 @@
         const applyWithOrientationPreserved = async (extraConstraints) => {
             const base = {};
             if (preservePortrait) {
-                base.width = { ideal: curW > 0 ? curW : 720 };
-                base.height = { ideal: curH > 0 ? curH : 1280 };
+                const reqW = Number(opts.width || 0) || (curIsPortrait ? curW : 720);
+                const reqH = Number(opts.height || 0) || (curIsPortrait ? curH : 1280);
+                base.width = { ideal: reqW };
+                base.height = { ideal: reqH };
             }
             if (targetAspect) {
                 base.aspectRatio = { ideal: targetAspect };

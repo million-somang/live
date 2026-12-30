@@ -8666,6 +8666,8 @@ class VdoNinjaDirectReceiver:
                     "--ignore-certificate-errors",
                     "--disable-features=BlockInsecurePrivateNetworkRequests,PrivateNetworkAccessSendPreflights,PrivateNetworkAccessRespectPreflightResults"
                 ]
+                if hasattr(os, "geteuid") and os.geteuid() == 0:
+                    launch_args.extend(["--no-sandbox", "--disable-dev-shm-usage"])
                 launched = None
                 for ch_name in [None, "msedge", "chrome"]:
                     try:
@@ -8711,6 +8713,7 @@ class VdoNinjaDirectReceiver:
             except Exception as e:
                 print(f"⚠️ [VDO.Ninja 자동 수신기 접속 경고] {e}", flush=True)
 
+        consecutive_errors = 0
         while True:
             try:
                 cmd = None
@@ -8726,12 +8729,15 @@ class VdoNinjaDirectReceiver:
                 if page is not None:
                     # 블로킹 queue.get(timeout) 없이 Playwright 이벤트 루프를 100% 연속 구동하여 30fps 콜백 처리
                     page.wait_for_timeout(45)
+                    consecutive_errors = 0
                 else:
                     time.sleep(0.05)
             except Exception as err:
-                print(f"⚠️ [VDO.Ninja 수신 워커 복구 중] {err}", flush=True)
+                consecutive_errors += 1
+                backoff_sec = min(60.0, 2.0 * (2 ** min(consecutive_errors - 1, 5)))
+                print(f"⚠️ [VDO.Ninja 수신 워커 복구 중 #{consecutive_errors}, {backoff_sec:.0f}s 대기] {err}", flush=True)
                 close_pw()
-                time.sleep(2.0)
+                time.sleep(backoff_sec)
                 if self.stream_id:
                     self.cmd_queue.put(("CONNECT", self.stream_id))
 
@@ -10303,31 +10309,44 @@ def api_host_broadcast_frame():
     """현재 유튜브·틱톡·인스타그램으로 송출되고 있는 실시간 방송 화면(카메라+상품 오버레이 합성) 단일 JPEG 프레임 반환"""
     from flask import Response
     frame = None
+    now_ts = time.time()
+    is_live_frame = False
+    is_root_runtime = not _current_runtime_slug()
+    with latest_camera_lock:
+        sw_state = get_camera_switcher_state()
+        try:
+            active_cam = int(sw_state.get("active_main_cam", 1) or 1)
+        except (TypeError, ValueError):
+            active_cam = 1
+        other_cam = 2 if active_cam == 1 else 1
+        ch = camera_channels.get(active_cam) or {}
+        other_ch = camera_channels.get(other_cam) or {}
+        cam_frame = ch.get("frame") or other_ch.get("frame") or (latest_camera_frame if is_root_runtime else None)
+        cam_ts = float(ch.get("timestamp") or other_ch.get("timestamp") or (latest_camera_timestamp if is_root_runtime else 0.0) or 0.0)
+        cam_is_fresh = bool(cam_frame and cam_ts > 0 and (now_ts - cam_ts) < 10.0)
     if 'youtube_direct_streamer' in globals():
         with youtube_direct_streamer.lock:
+            yt_active = bool(getattr(youtube_direct_streamer, 'active', False))
             frame = youtube_direct_streamer._latest_server_built_frame or youtube_direct_streamer.latest_composite_frame
+            if frame and (yt_active or cam_is_fresh):
+                is_live_frame = True
         if not frame:
             try:
                 frame = youtube_direct_streamer.build_server_composite_frame()
+                if frame and (yt_active or cam_is_fresh):
+                    is_live_frame = True
             except Exception:
                 frame = None
     if not frame:
-        is_root_runtime = not _current_runtime_slug()
-        with latest_camera_lock:
-            sw_state = get_camera_switcher_state()
-            try:
-                active_cam = int(sw_state.get("active_main_cam", 1) or 1)
-            except (TypeError, ValueError):
-                active_cam = 1
-            other_cam = 2 if active_cam == 1 else 1
-            ch = camera_channels.get(active_cam) or {}
-            other_ch = camera_channels.get(other_cam) or {}
-            frame = ch.get("frame") or other_ch.get("frame") or (latest_camera_frame if is_root_runtime else None)
+        frame = cam_frame
+        if frame and cam_is_fresh:
+            is_live_frame = True
     if not frame:
         frame = host_site_mirror.get_waiting_frame() or b""
     resp = Response(frame, mimetype='image/jpeg')
     resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     resp.headers['Pragma'] = 'no-cache'
+    resp.headers['X-Broadcast-Frame-Active'] = '1' if is_live_frame else '0'
     return resp
 
 

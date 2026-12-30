@@ -190,7 +190,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=3"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=4"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
@@ -766,13 +766,14 @@
 
             try {
                 await reportClientState('requesting_camera', '원격 카메라 및 마이크 권한 요청 중');
+                stopRemoteWebRtcPortraitFallback();
                 if (mediaStream) {
                     mediaStream.getTracks().forEach(t => t.stop());
                     mediaStream = null;
                 }
 
-                const targetW = isHighQuality ? 1280 : 854;
-                const targetH = isHighQuality ? 720 : 480;
+                const targetW = isHighQuality ? 720 : 480;
+                const targetH = isHighQuality ? 1280 : 854;
                 const audioConstraints = {
                     echoCancellation: false,
                     noiseSuppression: true,
@@ -780,34 +781,47 @@
                     channelCount: { ideal: 1 },
                     sampleRate: { ideal: 48000 }
                 };
-                const videoConstraints1080 = {
-                    facingMode: { ideal: currentFacingMode },
-                    width: { ideal: 1920 },
-                    height: { ideal: 1080 },
-                    frameRate: { min: 24, ideal: 30, max: 30 }
-                };
-                const videoConstraints = {
+                const videoConstraintsPortraitCrop = {
                     facingMode: { ideal: currentFacingMode },
                     width: { ideal: targetW },
                     height: { ideal: targetH },
+                    aspectRatio: { ideal: 9 / 16 },
+                    resizeMode: 'crop-and-scale',
+                    frameRate: { min: 24, ideal: 30, max: 30 }
+                };
+                const videoConstraintsPortrait = {
+                    facingMode: { ideal: currentFacingMode },
+                    width: { ideal: targetW },
+                    height: { ideal: targetH },
+                    aspectRatio: { ideal: 9 / 16 },
+                    frameRate: { min: 24, ideal: 30, max: 30 }
+                };
+                const videoConstraints1080 = {
+                    facingMode: { ideal: currentFacingMode },
+                    width: { ideal: 1080 },
+                    height: { ideal: 1920 },
+                    aspectRatio: { ideal: 9 / 16 },
+                    resizeMode: 'crop-and-scale',
                     frameRate: { min: 24, ideal: 30, max: 30 }
                 };
 
                 const candidates = isMicMuted
                     ? [
+                        { video: videoConstraintsPortraitCrop, audio: false },
+                        { video: videoConstraintsPortrait, audio: false },
                         ...(isHighQuality ? [{ video: videoConstraints1080, audio: false }] : []),
-                        { video: videoConstraints, audio: false },
                         { video: { facingMode: currentFacingMode }, audio: false },
                         { video: true, audio: false }
                     ]
                     : [
+                        { video: videoConstraintsPortraitCrop, audio: audioConstraints },
+                        { video: videoConstraintsPortrait, audio: audioConstraints },
                         ...(isHighQuality ? [{ video: videoConstraints1080, audio: audioConstraints }] : []),
-                        { video: videoConstraints, audio: audioConstraints },
                         { video: { facingMode: currentFacingMode }, audio: audioConstraints },
-                        { video: videoConstraints, audio: true },
+                        { video: videoConstraintsPortrait, audio: true },
                         { video: true, audio: true },
-                        ...(isHighQuality ? [{ video: videoConstraints1080, audio: false }] : []),
-                        { video: videoConstraints, audio: false },
+                        { video: videoConstraintsPortraitCrop, audio: false },
+                        { video: videoConstraintsPortrait, audio: false },
                         { video: true, audio: false }
                     ];
 
@@ -845,10 +859,13 @@
 
                 videoEl.muted = true;
                 videoEl.srcObject = mediaStream;
+                videoEl.onloadedmetadata = () => { ensureRemoteWebRtcPortraitOrientation(); };
+                videoEl.onresize = () => { ensureRemoteWebRtcPortraitOrientation(); };
                 try {
                     const p = videoEl.play();
                     if (p && typeof p.catch === 'function') p.catch(() => {});
                 } catch (e) {}
+                ensureRemoteWebRtcPortraitOrientation();
 
                 document.getElementById('startOverlay').style.display = 'none';
                 document.getElementById('topLiveDot').classList.add('live');
@@ -918,8 +935,8 @@
 
             function loopTick() {
                 const now = Date.now();
-                // WebRTC(P2P/TURN) 활성 중에는 중복 HTTP JPEG 업로드를 1FPS keepalive로 줄여 대역폭 100% 집중
-                const effectiveIntervalMs = hasActiveRemoteWebRtcPeer() ? 1000 : minIntervalMs;
+                // WebRTC(P2P/TURN) 활성 중에는 중복 HTTP JPEG 업로드를 0.5FPS(2000ms) keepalive로 줄여 대역폭 100% 집중
+                const effectiveIntervalMs = hasActiveRemoteWebRtcPeer() ? 2000 : minIntervalMs;
                 if (
                     isStreaming &&
                     !encodingInProgress &&
@@ -994,27 +1011,168 @@
             }
         }
 
-        // 2) WebRTC P2P Offer 폴링 & Answer 응답 (멀티 피어 동시 지원)
-        function startWebRtcOfferPolling() {
-            if (webrtcPollRunning) return;
-            webrtcPollRunning = true;
-            setInterval(async () => {
-                if (!isStreaming || !mediaStream || !window.RTCPeerConnection) return;
-                cleanupRemotePeers();
-                try {
-                    const res = await fetch(buildApiUrl('/api/remote-cam/signal'));
-                    if (!res.ok) return;
-                    const data = await res.json();
-                    const offers = data.offers || [];
-                    if (!offers.length) return;
+        let remoteWebRtcPortraitCanvas = null;
+        let remoteWebRtcPortraitStream = null;
+        let remoteWebRtcPortraitRafId = null;
+        let remoteWebRtcPortraitTimer = null;
+        let remoteWebRtcPortraitLastDrawMs = 0;
 
-                    for (const item of offers) {
-                        if (item.peer_id && item.offer && !activePeers.has(item.peer_id)) {
-                            await answerViewerOffer(item.peer_id, item.offer);
+        function stopRemoteWebRtcPortraitFallback() {
+            if (remoteWebRtcPortraitRafId !== null && typeof cancelAnimationFrame === 'function') {
+                try { cancelAnimationFrame(remoteWebRtcPortraitRafId); } catch (e) {}
+                remoteWebRtcPortraitRafId = null;
+            }
+            if (remoteWebRtcPortraitTimer !== null) {
+                clearTimeout(remoteWebRtcPortraitTimer);
+                remoteWebRtcPortraitTimer = null;
+            }
+            remoteWebRtcPortraitLastDrawMs = 0;
+            if (remoteWebRtcPortraitStream) {
+                try { remoteWebRtcPortraitStream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} }); } catch (e) {}
+                remoteWebRtcPortraitStream = null;
+            }
+        }
+
+        function syncRemoteOutboundVideoTrackToPeers(nextStream) {
+            if (!nextStream || typeof nextStream.getVideoTracks !== 'function') return;
+            const nextTrack = nextStream.getVideoTracks()[0];
+            if (!nextTrack) return;
+            for (const pc of activePeers.values()) {
+                if (!pc || typeof pc.getSenders !== 'function') continue;
+                try {
+                    for (const sender of (pc.getSenders() || [])) {
+                        if (sender && sender.track && sender.track.kind === 'video' && sender.track !== nextTrack) {
+                            sender.replaceTrack(nextTrack).then(() => {
+                                if (typeof sender.setStreams === 'function') {
+                                    try { sender.setStreams(nextStream); } catch (e) {}
+                                }
+                                if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams === 'function') {
+                                    const isHighRes = typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function'
+                                        ? window.LiveBridgeWebRtcHelper.isHighResTrack(nextTrack)
+                                        : false;
+                                    window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, antiBlurEnabled, { highRes: isHighRes });
+                                }
+                            }).catch(() => {});
                         }
                     }
                 } catch (e) {}
-            }, 1500);
+            }
+        }
+
+        function ensureRemoteWebRtcPortraitOrientation() {
+            if (!mediaStream) return mediaStream;
+            const rawTrack = mediaStream.getVideoTracks()[0] || null;
+            if (!rawTrack) return mediaStream;
+            let st = {};
+            try { if (typeof rawTrack.getSettings === 'function') st = rawTrack.getSettings() || {}; } catch (e) {}
+            const srcW = Number((videoEl && videoEl.videoWidth) || st.width || 0);
+            const srcH = Number((videoEl && videoEl.videoHeight) || st.height || 0);
+            if (!srcW || !srcH || srcH >= srcW) {
+                if (remoteWebRtcPortraitStream) {
+                    stopRemoteWebRtcPortraitFallback();
+                    syncRemoteOutboundVideoTrackToPeers(mediaStream);
+                }
+                return mediaStream;
+            }
+            const existingTrack = remoteWebRtcPortraitStream && remoteWebRtcPortraitStream.getVideoTracks
+                ? remoteWebRtcPortraitStream.getVideoTracks()[0]
+                : null;
+            if (existingTrack && existingTrack.readyState === 'live') {
+                return remoteWebRtcPortraitStream;
+            }
+            stopRemoteWebRtcPortraitFallback();
+            if (!remoteWebRtcPortraitCanvas) remoteWebRtcPortraitCanvas = document.createElement('canvas');
+            const outH = Math.min(1280, Math.max(720, srcH)) & ~1;
+            const outW = Math.max(360, Math.round(outH * (9 / 16))) & ~1;
+            remoteWebRtcPortraitCanvas.width = outW;
+            remoteWebRtcPortraitCanvas.height = outH;
+            const pCtx = remoteWebRtcPortraitCanvas.getContext('2d', { alpha: false });
+            if (!pCtx || typeof remoteWebRtcPortraitCanvas.captureStream !== 'function') return mediaStream;
+            const drawPortraitFrame = () => {
+                remoteWebRtcPortraitRafId = null;
+                remoteWebRtcPortraitTimer = null;
+                if (!mediaStream || !remoteWebRtcPortraitStream || !videoEl) return;
+                const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+                if ((nowMs - remoteWebRtcPortraitLastDrawMs) >= 26) {
+                    const vw = videoEl.videoWidth || 0;
+                    const vh = videoEl.videoHeight || 0;
+                    if (vw > 0 && vh > 0) {
+                        const targetRatio = outW / outH;
+                        const curRatio = vw / vh;
+                        let sx = 0, sy = 0, sw = vw, sh = vh;
+                        if (curRatio > targetRatio) {
+                            sw = Math.max(1, Math.min(vw, Math.round(vh * targetRatio)));
+                            sx = Math.max(0, Math.floor((vw - sw) / 2));
+                        } else if (curRatio < targetRatio) {
+                            sh = Math.max(1, Math.min(vh, Math.round(vw / targetRatio)));
+                            sy = Math.max(0, Math.floor((vh - sh) / 2));
+                        }
+                        try {
+                            pCtx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, outW, outH);
+                            remoteWebRtcPortraitLastDrawMs = nowMs;
+                        } catch (e) {}
+                    }
+                }
+                if (document.visibilityState === 'visible' && typeof requestAnimationFrame === 'function') {
+                    remoteWebRtcPortraitRafId = requestAnimationFrame(drawPortraitFrame);
+                } else {
+                    remoteWebRtcPortraitTimer = setTimeout(drawPortraitFrame, 33);
+                }
+            };
+            const streamOut = remoteWebRtcPortraitCanvas.captureStream(30);
+            if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyMotionHint === 'function') {
+                window.LiveBridgeWebRtcHelper.applyMotionHint(streamOut);
+            }
+            remoteWebRtcPortraitStream = streamOut;
+            drawPortraitFrame();
+            syncRemoteOutboundVideoTrackToPeers(remoteWebRtcPortraitStream);
+            return remoteWebRtcPortraitStream;
+        }
+
+        // 2) WebRTC P2P Offer 폴링 & Answer 응답 (멀티 피어 동시 지원)
+        let remoteWebRtcPollInFlight = false;
+        function startWebRtcOfferPolling() {
+            if (webrtcPollRunning) return;
+            webrtcPollRunning = true;
+            const pollOnce = async () => {
+                if (!isStreaming || !mediaStream || !window.RTCPeerConnection || remoteWebRtcPollInFlight) {
+                    setTimeout(pollOnce, 2000);
+                    return;
+                }
+                remoteWebRtcPollInFlight = true;
+                cleanupRemotePeers();
+                const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                const tid = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 4500) : null;
+                try {
+                    const res = await fetch(buildApiUrl('/api/remote-cam/signal'), {
+                        cache: 'no-store',
+                        signal: ctrl ? ctrl.signal : undefined
+                    });
+                    if (tid) clearTimeout(tid);
+                    if (res && res.ok) {
+                        const data = await res.json();
+                        const offers = data.offers || [];
+                        for (const item of offers) {
+                            if (item.peer_id && item.offer && !activePeers.has(item.peer_id)) {
+                                await answerViewerOffer(item.peer_id, item.offer);
+                            }
+                        }
+                    }
+                } catch (e) {
+                } finally {
+                    if (tid) clearTimeout(tid);
+                    remoteWebRtcPollInFlight = false;
+                    let hasConn = false;
+                    for (const pc of activePeers.values()) {
+                        if (pc && (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed')) {
+                            hasConn = true;
+                            break;
+                        }
+                    }
+                    setTimeout(pollOnce, hasConn ? 4500 : 2000);
+                }
+            };
+            pollOnce();
         }
 
         let cachedRemoteIceServers = null;
@@ -1064,22 +1222,41 @@
                 pc.onconnectionstatechange = () => cleanupRemotePeers();
                 pc.oniceconnectionstatechange = () => cleanupRemotePeers();
 
+                // Unified Plan: setRemoteDescription FIRST and reuse offer's existing video transceiver (avoids a=inactive 0 video!)
+                await pc.setRemoteDescription(new RTCSessionDescription(offer));
+
                 // 오디오는 전용 AudioWorklet + Web Worker가 48kHz 무손실 PCM으로 전송하므로 WebRTC에는 비디오 트랙만 연결하여 모바일 VoIP 세션 전환 및 중복 유입 원천 차단
                 let hasHighResVideo = false;
-                mediaStream.getVideoTracks().forEach(track => {
-                    const sender = pc.addTrack(track, mediaStream);
+                const outboundStream = ensureRemoteWebRtcPortraitOrientation() || mediaStream;
+                const vTracks = (outboundStream && typeof outboundStream.getVideoTracks === 'function')
+                    ? outboundStream.getVideoTracks()
+                    : mediaStream.getVideoTracks();
+                const mainVTrack = vTracks[0] || null;
+                if (mainVTrack) {
+                    const transceivers = (typeof pc.getTransceivers === 'function') ? (pc.getTransceivers() || []) : [];
+                    const vTrans = transceivers.find((t) => t && ((t.receiver && t.receiver.track && t.receiver.track.kind === 'video') || t.mid === '0'));
+                    let sender = null;
+                    if (vTrans && vTrans.sender && typeof vTrans.sender.replaceTrack === 'function') {
+                        try { vTrans.direction = 'sendonly'; } catch (e) {}
+                        await vTrans.sender.replaceTrack(mainVTrack);
+                        if (typeof vTrans.sender.setStreams === 'function') {
+                            try { vTrans.sender.setStreams(outboundStream); } catch (e) {}
+                        }
+                        sender = vTrans.sender;
+                    } else {
+                        sender = pc.addTrack(mainVTrack, outboundStream);
+                    }
                     const isHighRes = (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function')
-                        ? window.LiveBridgeWebRtcHelper.isHighResTrack(track)
+                        ? window.LiveBridgeWebRtcHelper.isHighResTrack(mainVTrack)
                         : false;
                     if (isHighRes) hasHighResVideo = true;
-                    if (window.LiveBridgeWebRtcHelper) {
+                    if (sender && window.LiveBridgeWebRtcHelper) {
                         window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, antiBlurEnabled, { highRes: isHighRes });
                     }
-                });
+                }
                 if (window.LiveBridgeWebRtcHelper) {
                     window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
                 }
-                await pc.setRemoteDescription(new RTCSessionDescription(offer));
                 const answer = await pc.createAnswer();
                 if (answer && answer.sdp && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp === 'function') {
                     answer.sdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(answer.sdp, { highRes: hasHighResVideo });
@@ -1088,28 +1265,47 @@
 
                 await new Promise((resolve) => {
                     if (pc.iceGatheringState === 'complete') return resolve();
-                    const t = setTimeout(resolve, 2500);
-                    pc.onicegatheringstatechange = () => {
-                        if (pc.iceGatheringState === 'complete') {
-                            clearTimeout(t);
-                            resolve();
+                    let done = false;
+                    let relayTimer = null;
+                    const finish = () => {
+                        if (done) return;
+                        done = true;
+                        clearTimeout(t);
+                        if (relayTimer) clearTimeout(relayTimer);
+                        resolve();
+                    };
+                    const t = setTimeout(finish, 3500);
+                    pc.onicecandidate = (ev) => {
+                        if (!ev || !ev.candidate) { finish(); return; }
+                        if (ev.candidate.type === 'relay' || String(ev.candidate.candidate || '').includes(' typ relay')) {
+                            if (!relayTimer) relayTimer = setTimeout(finish, 400);
                         }
+                    };
+                    pc.onicegatheringstatechange = () => {
+                        if (pc.iceGatheringState === 'complete') finish();
                     };
                 });
 
-                await fetch(buildApiUrl('/api/remote-cam/signal'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        action: 'answer',
-                        peer_id: peerId,
-                        cam: currentCamSlot,
-                        answer: {
-                            type: pc.localDescription.type,
-                            sdp: pc.localDescription.sdp
-                        }
-                    })
-                });
+                const ansCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                const ansTimer = ansCtrl ? setTimeout(() => { try { ansCtrl.abort(); } catch (e) {} }, 4500) : null;
+                try {
+                    await fetch(buildApiUrl('/api/remote-cam/signal'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        signal: ansCtrl ? ansCtrl.signal : undefined,
+                        body: JSON.stringify({
+                            action: 'answer',
+                            peer_id: peerId,
+                            cam: currentCamSlot,
+                            answer: {
+                                type: pc.localDescription.type,
+                                sdp: pc.localDescription.sdp
+                            }
+                        })
+                    });
+                } finally {
+                    if (ansTimer) clearTimeout(ansTimer);
+                }
             } catch (e) {
                 if (pc) {
                     try { pc.close(); } catch (err) {}
@@ -1206,7 +1402,7 @@
         if (remoteColorProcessor && window.PrismWhiteBalance && typeof window.PrismWhiteBalance.createRemoteProfileSync === 'function') {
             remoteColorSync = window.PrismWhiteBalance.createRemoteProfileSync({
                 url: buildApiUrl('/api/camera/color-profile'),
-                intervalMs: 2500,
+                intervalMs: 8000,
                 initialProfile: remoteColorProcessor.getProfile(),
                 onProfile: (nextProf) => {
                     remoteColorProcessor.setProfile(nextProf);
@@ -1241,7 +1437,11 @@
                 if (mediaStream && typeof mediaStream.getVideoTracks === 'function') {
                     const vTrack = mediaStream.getVideoTracks()[0];
                     if (vTrack) {
-                        window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(vTrack, antiBlurEnabled).catch(() => {});
+                        window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(vTrack, antiBlurEnabled, {
+                            portrait: true,
+                            aspectRatio: 9 / 16,
+                            resizeMode: 'crop-and-scale'
+                        }).catch(() => {});
                     }
                 }
                 for (const [, pc] of activePeers.entries()) {
@@ -1286,25 +1486,34 @@
                             antiBlurEnabled = nextEnabled;
                             try { localStorage.setItem('livebridge_anti_blur', antiBlurEnabled ? '1' : '0'); } catch (e) {}
                             applyRemoteAntiBlurState({ syncServer: false });
-                if (remoteCamProCtrl && typeof remoteCamProCtrl.bindTrack === 'function') {
-                    remoteCamProCtrl.bindTrack(mediaStream.getVideoTracks()[0] || null, currentFacingMode);
-                }
+                            if (remoteCamProCtrl && mediaStream && typeof remoteCamProCtrl.bindTrack === 'function') {
+                                remoteCamProCtrl.bindTrack(mediaStream.getVideoTracks()[0] || null, currentFacingMode);
+                            }
                         }
                     }
                 })
                 .catch(() => {});
-        }, 3000);
+        }, 8000);
 
         let remoteCamProCtrl = null;
         async function switchRemoteCamDevice(deviceId) {
             if (!deviceId || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') return;
             try {
-                const newStream = await navigator.mediaDevices.getUserMedia({
-                    video: { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
-                    audio: false
-                });
+                let newStream = null;
+                try {
+                    newStream = await navigator.mediaDevices.getUserMedia({
+                        video: { deviceId: { exact: deviceId }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, resizeMode: 'crop-and-scale', frameRate: { ideal: 30, max: 30 } },
+                        audio: false
+                    });
+                } catch (cropErr) {
+                    newStream = await navigator.mediaDevices.getUserMedia({
+                        video: { deviceId: { exact: deviceId }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } },
+                        audio: false
+                    });
+                }
                 const newVt = newStream.getVideoTracks()[0];
                 if (!newVt) return;
+                stopRemoteWebRtcPortraitFallback();
                 if (mediaStream) {
                     mediaStream.getVideoTracks().forEach((t) => {
                         try { mediaStream.removeTrack(t); } catch (e) {}
@@ -1316,18 +1525,18 @@
                 }
                 if (videoEl) {
                     videoEl.srcObject = mediaStream;
+                    videoEl.onloadedmetadata = () => { ensureRemoteWebRtcPortraitOrientation(); };
+                    videoEl.onresize = () => { ensureRemoteWebRtcPortraitOrientation(); };
                     try { const p = videoEl.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
                 }
-                for (const pc of activePeers.values()) {
-                    const senders = pc.getSenders ? pc.getSenders() : [];
-                    for (const sender of senders) {
-                        if (sender.track && sender.track.kind === 'video') {
-                            sender.replaceTrack(newVt).catch(() => {});
-                        }
-                    }
-                }
+                const outboundStream = ensureRemoteWebRtcPortraitOrientation() || mediaStream;
+                syncRemoteOutboundVideoTrackToPeers(outboundStream);
                 if (antiBlurEnabled && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints === 'function') {
-                    window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(newVt, true).catch(() => {});
+                    window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(newVt, true, {
+                        portrait: true,
+                        aspectRatio: 9 / 16,
+                        resizeMode: 'crop-and-scale'
+                    }).catch(() => {});
                 }
                 if (remoteCamProCtrl && typeof remoteCamProCtrl.bindTrack === 'function') {
                     remoteCamProCtrl.bindTrack(newVt, currentFacingMode);

@@ -88,7 +88,7 @@ def test_studio_auto_webrtc_retry_and_cache_buster():
     assert proc.returncode == 0, f"JS syntax error in unified_studio_obs.js: {proc.stderr}"
 
     studio_html = _read(STUDIO_HTML_PATH)
-    assert "unified_studio_obs.js?v=20261230i" in studio_html
+    assert "unified_studio_obs.js?v=20261230j" in studio_html
 
 
 def test_nonblocking_ssl_server_avoids_accept_thread_blocking():

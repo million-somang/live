@@ -550,6 +550,7 @@
     let studioWebRtcStream = null;
     let studioWebRtcCamSlot = 1;
     let studioWebRtcStatsTimer = null;
+    let studioWebRtcStatsEarlyTimer = null;
     let studioWebRtcStatsInFlight = false;
     let studioWebRtcLiveStats = null;
     let studioWebRtcPrevFrames = 0;
@@ -613,9 +614,12 @@
 
     function formatStudioWebRtcStatsBadge(statsObj) {
         if (!statsObj) return '';
-        const fpsNum = Math.max(0, Math.round(Number(statsObj.fps || 0)));
         const w = Number(statsObj.width || 0);
         const h = Number(statsObj.height || 0);
+        if (statsObj.fps === null || statsObj.fps === undefined) {
+            return (w > 0 && h > 0) ? `⚡ 연결 (${w}×${h})` : '⚡ 연결';
+        }
+        const fpsNum = Math.max(0, Math.round(Number(statsObj.fps || 0)));
         if (w > 0 && h > 0) {
             return `⚡ ${fpsNum}f (${w}×${h})`;
         }
@@ -638,6 +642,10 @@
             clearInterval(studioWebRtcStatsTimer);
             studioWebRtcStatsTimer = null;
         }
+        if (studioWebRtcStatsEarlyTimer) {
+            clearTimeout(studioWebRtcStatsEarlyTimer);
+            studioWebRtcStatsEarlyTimer = null;
+        }
         studioWebRtcStatsInFlight = false;
         studioWebRtcLiveStats = null;
         studioWebRtcPrevFrames = 0;
@@ -654,7 +662,7 @@
             try {
                 const stats = await pc.getStats();
                 if (studioWebRtcPc !== pc || !stats) return;
-                let fpsVal = 0;
+                let fpsVal = null;
                 let frameW = 0;
                 let frameH = 0;
                 let framesDecoded = 0;
@@ -664,7 +672,7 @@
                     const kind = rep.kind || rep.mediaType || '';
                     if (kind !== 'video') return;
                     foundVideoInbound = true;
-                    if (typeof rep.framesPerSecond === 'number' && Number.isFinite(rep.framesPerSecond) && rep.framesPerSecond >= 0) {
+                    if (typeof rep.framesPerSecond === 'number' && Number.isFinite(rep.framesPerSecond) && rep.framesPerSecond > 0) {
                         fpsVal = rep.framesPerSecond;
                     }
                     if (typeof rep.framesDecoded === 'number' && Number.isFinite(rep.framesDecoded)) {
@@ -675,7 +683,8 @@
                 });
                 const nowMs = Date.now();
                 if (foundVideoInbound) {
-                    if (fpsVal <= 0 && studioWebRtcPrevStatsTs > 0 && framesDecoded >= studioWebRtcPrevFrames) {
+                    const hadPrevSample = studioWebRtcPrevStatsTs > 0;
+                    if (fpsVal === null && hadPrevSample && framesDecoded >= studioWebRtcPrevFrames) {
                         const dtSec = (nowMs - studioWebRtcPrevStatsTs) / 1000;
                         if (dtSec > 0.1) {
                             fpsVal = (framesDecoded - studioWebRtcPrevFrames) / dtSec;
@@ -687,12 +696,18 @@
                     if (!frameH && videoEl && videoEl.videoHeight > 0) frameH = videoEl.videoHeight;
                     studioWebRtcLiveStats = {
                         camSlot: slot,
-                        fps: Math.max(0, Math.round(fpsVal * 10) / 10),
+                        fps: fpsVal === null ? null : Math.max(0, Math.round(fpsVal * 10) / 10),
                         width: frameW,
                         height: frameH,
                         updatedAt: nowMs
                     };
                     renderStudioWebRtcLiveBadge();
+                    if (fpsVal === null && !hadPrevSample && !studioWebRtcStatsEarlyTimer && studioWebRtcPc === pc) {
+                        studioWebRtcStatsEarlyTimer = setTimeout(() => {
+                            studioWebRtcStatsEarlyTimer = null;
+                            pollOnce();
+                        }, 600);
+                    }
                 }
             } catch (e) {} finally {
                 studioWebRtcStatsInFlight = false;
@@ -709,10 +724,28 @@
         }
         stopStudioWebRtcStatsPolling();
         const prevSlot = studioWebRtcCamSlot;
+        const prevStream = studioWebRtcStream;
+        const prevPc = studioWebRtcPc;
         studioWebRtcStream = null;
-        if (studioWebRtcPc) {
-            try { studioWebRtcPc.close(); } catch (e) {}
-            studioWebRtcPc = null;
+        studioWebRtcPc = null;
+        if (prevPc) {
+            try { prevPc.onconnectionstatechange = null; } catch (e) {}
+            try { prevPc.ontrack = null; } catch (e) {}
+            try { prevPc.onicecandidate = null; } catch (e) {}
+            try { prevPc.onicegatheringstatechange = null; } catch (e) {}
+            try { prevPc.close(); } catch (e) {}
+        }
+        if (prevStream) {
+            const monVid = document.getElementById('monitorVideo');
+            if (monVid && monVid.srcObject === prevStream && prevStream !== webcamStream && prevStream !== cam1LocalWebcamStream && prevStream !== cam2LocalWebcamStream && prevStream !== screenStream) {
+                monVid.srcObject = null;
+                monVid.style.display = 'none';
+            }
+            const subVid = document.getElementById('subMonitorVideo');
+            if (subVid && subVid.srcObject === prevStream && prevStream !== webcamStream && prevStream !== cam1LocalWebcamStream && prevStream !== cam2LocalWebcamStream) {
+                subVid.srcObject = null;
+                subVid.style.display = 'none';
+            }
         }
         syncMultiviewWebRtcBinding(prevSlot, null);
     }
@@ -752,13 +785,16 @@
                     syncMultiviewWebRtcBinding(activeMainCam, studioWebRtcStream);
                     studioWebRtcLiveStats = {
                         camSlot: activeMainCam,
-                        fps: 30,
+                        fps: null,
                         width: video.videoWidth || 0,
                         height: video.videoHeight || 0,
                         updatedAt: Date.now()
                     };
                     renderStudioWebRtcLiveBadge();
                     startStudioWebRtcStatsPolling(pc, activeMainCam, video);
+                    if (camSwitcherState && camSwitcherState.layout_mode && camSwitcherState.layout_mode !== 'single') {
+                        syncMainMonitorVideoSource();
+                    }
                     toast('⚡ 스마트폰 초저지연 카메라 연결이 완료되었습니다.');
                     if (typeof pc.getStats === 'function') {
                         pc.getStats().then((stats) => {
@@ -793,13 +829,12 @@
                     video.srcObject = incomingStream;
                     video.onloadeddata = activateStudioWebRtcVideoIfReady;
                     video.onplaying = activateStudioWebRtcVideoIfReady;
-                    syncMultiviewWebRtcBinding(activeMainCam, incomingStream);
                     video.play().then(activateStudioWebRtcVideoIfReady).catch(() => {});
                 }
             };
 
             pc.onconnectionstatechange = () => {
-                if (!isMobileActive) return;
+                if (!isMobileActive || studioWebRtcPc !== pc) return;
                 if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
                     stopStudioMobileWebRtc();
                     if (isMobileActive) {
@@ -1306,20 +1341,25 @@
                 mainImg.style.display = 'none';
                 syncMultiviewWebRtcBinding(topCamId, studioWebRtcStream);
             } else {
-                const hasLiveWebRtc = mainVideo.srcObject && !topWebcam && mainVideo.readyState >= 2 && mainVideo.videoWidth > 0 && _isMediaStreamLive(mainVideo.srcObject);
-                if (!hasLiveWebRtc) {
-                    mainVideo.style.display = 'none';
-                    const mvImg = document.getElementById(topCamId === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
-                    if (mvImg && mvImg.src && mvImg.complete && mvImg.naturalWidth > 0) {
-                        mainImg.src = mvImg.src;
-                        if (mvImg.dataset && mvImg.dataset.frameSourceUrl && mainImg.dataset) {
-                            mainImg.dataset.frameSourceUrl = mvImg.dataset.frameSourceUrl;
-                        }
-                    } else {
-                        requestImmediateStudioFramePump(topCamId);
-                    }
-                    mainImg.style.display = 'block';
+                const isMainHoldingLocalWc = Boolean(
+                    mainVideo.srcObject
+                    && (mainVideo.srcObject === webcamStream || mainVideo.srcObject === cam1LocalWebcamStream || mainVideo.srcObject === cam2LocalWebcamStream || mainVideo.srcObject === screenStream)
+                    && _isMediaStreamLive(mainVideo.srcObject)
+                );
+                if (!isMainHoldingLocalWc && mainVideo.srcObject) {
+                    mainVideo.srcObject = null;
                 }
+                mainVideo.style.display = 'none';
+                const mvImg = document.getElementById(topCamId === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
+                if (mvImg && mvImg.src && mvImg.complete && mvImg.naturalWidth > 0) {
+                    mainImg.src = mvImg.src;
+                    if (mvImg.dataset && mvImg.dataset.frameSourceUrl && mainImg.dataset) {
+                        mainImg.dataset.frameSourceUrl = mvImg.dataset.frameSourceUrl;
+                    }
+                } else {
+                    requestImmediateStudioFramePump(topCamId);
+                }
+                mainImg.style.display = 'block';
             }
         }
 
@@ -1366,11 +1406,32 @@
                     if (subBadge) subBadge.innerText = '🔎 카메라 2 (우측)';
                 }
 
-                if (secondWebcam) {
+                if (secondWebcam && _isMediaStreamLive(secondWebcam)) {
                     if (subVideo.srcObject !== secondWebcam) subVideo.srcObject = secondWebcam;
+                    subVideo.style.objectFit = 'cover';
+                    subVideo.classList.toggle('mirrored', !!isMirrored);
                     subVideo.style.display = 'block';
                     subImg.style.display = 'none';
+                } else if (
+                    secondCamId === studioWebRtcCamSlot
+                    && studioWebRtcStream
+                    && _isMediaStreamLive(studioWebRtcStream)
+                ) {
+                    subVideo.muted = true;
+                    subVideo.playsInline = true;
+                    subVideo.style.objectFit = 'cover';
+                    subVideo.classList.toggle('mirrored', !!isMirrored);
+                    if (subVideo.srcObject !== studioWebRtcStream) {
+                        subVideo.srcObject = studioWebRtcStream;
+                        try { subVideo.play().catch(() => {}); } catch (e) {}
+                    }
+                    subVideo.style.display = 'block';
+                    subImg.style.display = 'none';
+                    syncMultiviewWebRtcBinding(secondCamId, studioWebRtcStream);
                 } else {
+                    if (subVideo.srcObject && subVideo.srcObject !== secondWebcam) {
+                        subVideo.srcObject = null;
+                    }
                     subVideo.style.display = 'none';
                     const subMvImg = document.getElementById(secondCamId === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
                     if (subMvImg && subMvImg.src && subMvImg.complete && subMvImg.naturalWidth > 0) {
@@ -1562,17 +1623,18 @@
                 const topCamNow = (layoutNow === 'split_v' || layoutNow === 'split_h') ? 1 : activeCamNow;
                 const isMainCam = camSlot === topCamNow || (layoutNow !== 'single' && (layoutNow === 'split_v' || layoutNow === 'split_h'));
                 const mainVideoEl = document.getElementById('monitorVideo');
-                const mainHasLiveWebRtc = Boolean(
-                    camSlot === topCamNow
-                    && mainVideoEl
-                    && mainVideoEl.srcObject
-                    && mainVideoEl.style.display !== 'none'
-                    && mainVideoEl.readyState >= 2
-                    && mainVideoEl.videoWidth > 0
-                    && _isMediaStreamLive(mainVideoEl.srcObject)
+                const mvVideoEl = document.getElementById(camSlot === 1 ? 'cam1MultiviewVideo' : 'cam2MultiviewVideo');
+                const slotHasLiveWebRtc = Boolean(
+                    camSlot === studioWebRtcCamSlot
+                    && studioWebRtcStream
+                    && _isMediaStreamLive(studioWebRtcStream)
+                    && (
+                        (mainVideoEl && mainVideoEl.srcObject === studioWebRtcStream && mainVideoEl.style.display !== 'none' && mainVideoEl.readyState >= 2 && mainVideoEl.videoWidth > 0)
+                        || (mvVideoEl && mvVideoEl.srcObject === studioWebRtcStream && mvVideoEl.style.display !== 'none' && mvVideoEl.readyState >= 2 && mvVideoEl.videoWidth > 0)
+                    )
                 );
-                if (localWc || mainHasLiveWebRtc || document.visibilityState === 'hidden') {
-                    scheduleNext(mainHasLiveWebRtc ? 800 : 400);
+                if (localWc || slotHasLiveWebRtc || document.visibilityState === 'hidden') {
+                    scheduleNext(slotHasLiveWebRtc ? 800 : 400);
                     return;
                 }
 
@@ -1759,6 +1821,8 @@
         isMirrored = !isMirrored;
         const vid = document.getElementById('monitorVideo');
         const img = document.getElementById('monitorStreamImg');
+        const subVid = document.getElementById('subMonitorVideo');
+        const subImg = document.getElementById('subMonitorStreamImg');
         const mv1Vid = document.getElementById('cam1MultiviewVideo');
         const mv2Vid = document.getElementById('cam2MultiviewVideo');
         const mv1Img = document.getElementById('cam1MultiviewImg');
@@ -1766,6 +1830,8 @@
         const btn = document.getElementById('btnMirror');
         if (vid) vid.classList.toggle('mirrored', isMirrored);
         if (img) img.classList.toggle('mirrored', isMirrored);
+        if (subVid) subVid.classList.toggle('mirrored', isMirrored);
+        if (subImg) subImg.classList.toggle('mirrored', isMirrored);
         if (mv1Vid) mv1Vid.classList.toggle('mirrored', isMirrored);
         if (mv2Vid) mv2Vid.classList.toggle('mirrored', isMirrored);
         if (mv1Img) mv1Img.classList.toggle('mirrored', isMirrored);
