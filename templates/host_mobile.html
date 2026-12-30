@@ -1037,7 +1037,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=8"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=9"></script>
     <script src="{{ obs_base_url or '' }}/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
@@ -2585,8 +2585,13 @@
                 const isConn = (cs === 'connected' || ics === 'connected' || ics === 'completed');
                 const isDead = (cs === 'failed' || cs === 'closed' || cs === 'disconnected' || ics === 'failed' || ics === 'closed');
                 const isStale = !isConn && (now - (pc._createdAt || 0) > 12000);
+                const isSameRoleReplace = Boolean(
+                    excludePrefix
+                    && /^(studio_|overlay_|prompter_)$/.test(excludePrefix)
+                    && pid.startsWith(excludePrefix)
+                );
                 const isSamePrefixStale = Boolean(excludePrefix && pid.startsWith(excludePrefix) && !isConn);
-                if (isDead || isStale || isSamePrefixStale) {
+                if (isDead || isStale || isSameRoleReplace || isSamePrefixStale) {
                     try { pc.close(); } catch (e) {}
                     hostWebRtcPeers.delete(pid);
                 } else if (isConn) {

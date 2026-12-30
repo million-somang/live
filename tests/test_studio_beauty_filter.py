@@ -249,8 +249,8 @@ pipe.dispose();
 def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
     html = _read("templates/unified_studio.html")
     required_tokens = (
-        "studio_beauty_filter.js?v=20261230i",
-        "unified_studio_obs.js?v=20261230p",
+        "studio_beauty_filter.js?v=20261230j",
+        "unified_studio_obs.js?v=20261230q",
         "unified_studio.css?v=20261230m",
         'id="monitorBeautyPreviewCanvas"',
         'id="monitorFilterQuickBar"',
@@ -306,3 +306,6 @@ def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
         "openStudioBeautySettings",
     ):
         assert fn in obs_js, fn
+    assert "outputCanvas: directPreviewCanvas" in obs_js
+    assert "filtered === previewCanvas" in obs_js
+    assert "isDirectOutputCanvas" in _read("static/js/studio_beauty_filter.js")

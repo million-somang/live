@@ -190,7 +190,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=8"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=9"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
@@ -1085,8 +1085,13 @@
                     pc.iceConnectionState === 'disconnected' ||
                     (!isConn && pc._createdAt && (now - pc._createdAt) > 15000)
                 );
+                const isSameRoleReplace = Boolean(
+                    excludePrefix
+                    && /^(studio_|overlay_|prompter_)$/.test(excludePrefix)
+                    && pid.startsWith(excludePrefix)
+                );
                 const isSamePrefixStale = Boolean(excludePrefix && pid.startsWith(excludePrefix) && !isConn);
-                if (isDead || isSamePrefixStale) {
+                if (isDead || isSameRoleReplace || isSamePrefixStale) {
                     try { pc.close(); } catch (e) {}
                     activePeers.delete(pid);
                 }

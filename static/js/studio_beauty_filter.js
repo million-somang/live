@@ -601,7 +601,13 @@
         return { update: update };
     }
 
-    function createBeautyPipeline() {
+    function createBeautyPipeline(options) {
+        const optsObj = (options && typeof options === 'object') ? options : {};
+        const externalOutputCanvas = (
+            optsObj.outputCanvas
+            && typeof optsObj.outputCanvas.getContext === 'function'
+        ) ? optsObj.outputCanvas : null;
+        let usingExternalCanvas = false;
         let glCanvas = null;
         let gl = null;
         let stageCanvas = null;
@@ -657,7 +663,13 @@
             initialized = true;
             try {
                 if (typeof document === 'undefined' || typeof document.createElement !== 'function') return false;
-                glCanvas = document.createElement('canvas');
+                if (externalOutputCanvas) {
+                    glCanvas = externalOutputCanvas;
+                    usingExternalCanvas = true;
+                } else {
+                    glCanvas = document.createElement('canvas');
+                    usingExternalCanvas = false;
+                }
                 gl = glCanvas.getContext('webgl', {
                     alpha: false,
                     antialias: false,
@@ -1325,6 +1337,10 @@
             return '⚡ GPU 30FPS 활성';
         }
 
+        function isDirectOutputCanvas() {
+            return Boolean(usingExternalCanvas && glCanvas);
+        }
+
         function dispose() {
             aiTracker.dispose();
             if (gl) {
@@ -1350,6 +1366,7 @@
 
         return {
             isAvailable: isAvailable,
+            isDirectOutputCanvas: isDirectOutputCanvas,
             processSource: processSource,
             getLastOutputCanvas: getLastOutputCanvas,
             getLastRenderMeta: getLastRenderMeta,

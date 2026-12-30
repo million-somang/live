@@ -289,7 +289,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=8"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=9"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
@@ -1774,12 +1774,13 @@
 
         async function handleViewerOffer(peerId, offerSdp) {
             if (!currentStream || activePeers.has(peerId)) return;
-            // 동일 뷰어 프리픽스(studio_, overlay_, prompter_)의 이전 미연결 세션 즉시 정리
+            // 동일 뷰어 프리픽스(studio_, overlay_, prompter_)는 연결 상태와 무관하게 기존 피어를 즉시 교체(2중 인코딩 방지)
             const prefix = String(peerId).split('_')[0] + '_';
+            const isSingleRolePrefix = /^(studio_|overlay_|prompter_)$/.test(prefix);
             for (const [oldPid, oldPc] of activePeers.entries()) {
                 if (oldPid.startsWith(prefix)) {
                     const isConn = (oldPc.connectionState === 'connected' || oldPc.iceConnectionState === 'connected' || oldPc.iceConnectionState === 'completed');
-                    if (!isConn) {
+                    if (isSingleRolePrefix || !isConn) {
                         try { oldPc.close(); } catch (e) {}
                         activePeers.delete(oldPid);
                     }

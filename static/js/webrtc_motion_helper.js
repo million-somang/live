@@ -10,7 +10,32 @@
 (function (global) {
     'use strict';
 
-    const HELPER_VERSION = 'v8';
+    const HELPER_VERSION = 'v9';
+
+    function applyLowLatencyReceiverHints(receiver) {
+        if (!receiver || typeof receiver !== 'object') {
+            return { applied: false, playoutDelayHint: null, jitterBufferTarget: null };
+        }
+        let playoutSet = false;
+        let jitterSet = false;
+        if ('playoutDelayHint' in receiver) {
+            try {
+                receiver.playoutDelayHint = 0;
+                playoutSet = true;
+            } catch (e) {}
+        }
+        if ('jitterBufferTarget' in receiver) {
+            try {
+                receiver.jitterBufferTarget = 0;
+                jitterSet = true;
+            } catch (e) {}
+        }
+        return {
+            applied: Boolean(playoutSet || jitterSet),
+            playoutDelayHint: playoutSet ? 0 : null,
+            jitterBufferTarget: jitterSet ? 0 : null
+        };
+    }
 
     function profileToScaleDownBy(profile) {
         const p = String(profile || 'hd720').trim().toLowerCase();
@@ -470,6 +495,7 @@
         isHighResTrack: isHighResTrack,
         isUdpRelayCandidate: isUdpRelayCandidate,
         profileToScaleDownBy: profileToScaleDownBy,
+        applyLowLatencyReceiverHints: applyLowLatencyReceiverHints,
         collectOutboundTelemetry: collectOutboundTelemetry
     };
 })(typeof window !== 'undefined' ? window : globalThis);

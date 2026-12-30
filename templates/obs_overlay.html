@@ -1240,7 +1240,7 @@
     </div>
 
     <script src="/static/js/studio_common.js?v=20261230j"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=8"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=9"></script>
     <script>
         function overlayObsUrl(path) {
             const raw = String(path || '').trim();
@@ -2414,6 +2414,9 @@
 
                 pc.ontrack = (event) => {
                     if (!isMobileOverlayActive || overlayWebRtcPc !== pc) return;
+                    if (event && event.receiver && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyLowLatencyReceiverHints === 'function') {
+                        window.LiveBridgeWebRtcHelper.applyLowLatencyReceiverHints(event.receiver);
+                    }
                     const incomingStream = (event.streams && event.streams[0])
                         ? event.streams[0]
                         : (event.track ? new MediaStream([event.track]) : null);
