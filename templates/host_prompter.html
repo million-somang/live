@@ -1419,6 +1419,7 @@
 
     <div id="hostPrompterBootstrap" hidden data-obs-base="{{ (obs_base_url or '') | forceescape }}"></div>
     <script src="/static/js/studio_common.js"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=1"></script>
     <script>
         (function () {
             const boot = document.getElementById('hostPrompterBootstrap');
@@ -2158,6 +2159,7 @@
                     }
                 };
 
+                if (window.LiveBridgeWebRtcHelper) window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
                 const offer = await pc.createOffer();
                 await pc.setLocalDescription(offer);
 
@@ -3353,6 +3355,7 @@
                     }
                 };
 
+                if (window.LiveBridgeWebRtcHelper) window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
                 const offer = await pc.createOffer();
                 await pc.setLocalDescription(offer);
 

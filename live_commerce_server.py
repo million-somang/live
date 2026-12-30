@@ -757,9 +757,16 @@ def _studio_security_gateway():
         or path.startswith("/api/remote-cam/")
     ):
         # renew-url, switcher POST, color-profile POST는 스튜디오 운영자 전용
+        # anti-blur는 cam_token이 있으면 모바일 카메라도 GET/POST 가능하며, 토큰이 없는 스튜디오 세션은 아래 스튜디오 인증으로 진행
         if (
             path == "/api/camera/renew-url"
             or (path in ("/api/camera/switcher", "/api/camera/color-profile") and request.method == "POST")
+            or (
+                path == "/api/camera/anti-blur"
+                and not _has_valid_cam_access()
+                and not (request.args.get("cam_token") or request.headers.get("X-Cam-Token") or "").strip()
+                and get_current_studio_user()
+            )
         ):
             pass  # 아래 스튜디오 인증으로 진행
         else:
@@ -10883,6 +10890,41 @@ def save_camera_color_profile(updates):
     return norm
 
 
+def _normalize_anti_blur_cam_id(cam_val) -> int:
+    try:
+        cam_num = int(cam_val)
+    except (TypeError, ValueError):
+        cam_num = 1
+    return 2 if cam_num == 2 else 1
+
+
+def get_camera_anti_blur_state(cam_id=1):
+    cam_num = _normalize_anti_blur_cam_id(cam_id)
+    saved = database.get_overlay_state("camera_anti_blur_json", None)
+    slot_data = saved.get(str(cam_num)) if isinstance(saved, dict) else None
+    enabled = bool(slot_data.get("enabled", False)) if isinstance(slot_data, dict) else False
+    try:
+        rev = max(1, int(slot_data.get("rev", 1))) if isinstance(slot_data, dict) else 1
+    except (TypeError, ValueError):
+        rev = 1
+    return {"cam": cam_num, "enabled": enabled, "rev": rev}
+
+
+def save_camera_anti_blur_state(cam_id=1, enabled=False):
+    cam_num = _normalize_anti_blur_cam_id(cam_id)
+    saved = database.get_overlay_state("camera_anti_blur_json", None)
+    state_map = dict(saved) if isinstance(saved, dict) else {}
+    cur = get_camera_anti_blur_state(cam_num)
+    next_entry = {
+        "cam": cam_num,
+        "enabled": bool(enabled),
+        "rev": int(cur.get("rev", 1)) + 1,
+    }
+    state_map[str(cam_num)] = next_entry
+    database.set_overlay_state("camera_anti_blur_json", state_map)
+    return next_entry
+
+
 def _build_ffmpeg_audio_filter(profile=None):
     p = _normalize_mobile_voice_profile(profile or DEFAULT_MOBILE_VOICE_PROFILE)
     if p["bypass"] or p["preset"] == "raw":
@@ -18522,6 +18564,33 @@ def api_camera_color_profile():
         "status": "ok",
         "profile": saved,
         "presets": CAMERA_COLOR_PRESET_META,
+    }), 200
+
+
+@app.route('/api/camera/anti-blur', methods=['GET', 'POST'])
+def api_camera_anti_blur():
+    """모바일 카메라 잔상 제거(고속 셔터·WebRTC 인코딩 억제) 상태 조회 및 변경 (cam=1|2)"""
+    if request.method == 'GET':
+        cam_arg = request.args.get("cam", 1)
+        state = get_camera_anti_blur_state(cam_arg)
+        return jsonify({
+            "status": "ok",
+            "cam": state["cam"],
+            "enabled": state["enabled"],
+            "rev": state["rev"],
+        }), 200
+
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    cam_arg = data.get("cam") if "cam" in data else request.args.get("cam", 1)
+    enabled = bool(data.get("enabled", False))
+    state = save_camera_anti_blur_state(cam_arg, enabled=enabled)
+    return jsonify({
+        "status": "ok",
+        "cam": state["cam"],
+        "enabled": state["enabled"],
+        "rev": state["rev"],
     }), 200
 
 

@@ -637,6 +637,7 @@
                 }
             };
 
+            if (window.LiveBridgeWebRtcHelper) window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
             await new Promise((resolve) => {
