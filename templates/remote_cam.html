@@ -190,7 +190,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=1"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=2"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
 </head>
 <body>
@@ -778,6 +778,12 @@
                     channelCount: { ideal: 1 },
                     sampleRate: { ideal: 48000 }
                 };
+                const videoConstraints1080 = {
+                    facingMode: { ideal: currentFacingMode },
+                    width: { ideal: 1920 },
+                    height: { ideal: 1080 },
+                    frameRate: { min: 24, ideal: 30, max: 30 }
+                };
                 const videoConstraints = {
                     facingMode: { ideal: currentFacingMode },
                     width: { ideal: targetW },
@@ -787,15 +793,18 @@
 
                 const candidates = isMicMuted
                     ? [
+                        ...(isHighQuality ? [{ video: videoConstraints1080, audio: false }] : []),
                         { video: videoConstraints, audio: false },
                         { video: { facingMode: currentFacingMode }, audio: false },
                         { video: true, audio: false }
                     ]
                     : [
+                        ...(isHighQuality ? [{ video: videoConstraints1080, audio: audioConstraints }] : []),
                         { video: videoConstraints, audio: audioConstraints },
                         { video: { facingMode: currentFacingMode }, audio: audioConstraints },
                         { video: videoConstraints, audio: true },
                         { video: true, audio: true },
+                        ...(isHighQuality ? [{ video: videoConstraints1080, audio: false }] : []),
                         { video: videoConstraints, audio: false },
                         { video: true, audio: false }
                     ];
@@ -1051,10 +1060,15 @@
                 pc.oniceconnectionstatechange = () => cleanupRemotePeers();
 
                 // 오디오는 전용 AudioWorklet + Web Worker가 48kHz 무손실 PCM으로 전송하므로 WebRTC에는 비디오 트랙만 연결하여 모바일 VoIP 세션 전환 및 중복 유입 원천 차단
+                let hasHighResVideo = false;
                 mediaStream.getVideoTracks().forEach(track => {
                     const sender = pc.addTrack(track, mediaStream);
+                    const isHighRes = (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function')
+                        ? window.LiveBridgeWebRtcHelper.isHighResTrack(track)
+                        : false;
+                    if (isHighRes) hasHighResVideo = true;
                     if (window.LiveBridgeWebRtcHelper) {
-                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, antiBlurEnabled);
+                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, antiBlurEnabled, { highRes: isHighRes });
                     }
                 });
                 if (window.LiveBridgeWebRtcHelper) {
@@ -1062,6 +1076,9 @@
                 }
                 await pc.setRemoteDescription(new RTCSessionDescription(offer));
                 const answer = await pc.createAnswer();
+                if (answer && answer.sdp && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp === 'function') {
+                    answer.sdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(answer.sdp, { highRes: hasHighResVideo });
+                }
                 await pc.setLocalDescription(answer);
 
                 await new Promise((resolve) => {

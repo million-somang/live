@@ -289,7 +289,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=1"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=2"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
 </head>
 <body>
@@ -586,7 +586,7 @@
 
         // 사용자 조절 가능한 FPS / 해상도 / 압축 품질 설정 (터널 경유 시 버퍼블로트 30초 지연 방지를 위해 초경량 무지연 모드 자동 적용)
         let targetFps = IS_TUNNEL_HOST ? 15 : 30;
-        let targetResHeight = IS_TUNNEL_HOST ? 480 : 720; // 360, 480, 720, 1080
+        let targetResHeight = IS_TUNNEL_HOST ? 480 : 1080; // 360, 480, 720, 1080 (1080p 우선 / 720p 자동 폴백)
         let targetJpegQuality = IS_TUNNEL_HOST ? 0.74 : 0.86;
 
         // 병렬 파이프라이닝(MAX_IN_FLIGHT = 3)으로 RTT 지연 중에도 30FPS 유지 (역순 프레임은 서버 seq 가드로 차단)
@@ -1488,6 +1488,15 @@
                     {
                         video: {
                             facingMode: { ideal: facingMode },
+                            width: { ideal: 1280 },
+                            height: { ideal: 720 },
+                            frameRate: { ideal: targetFps }
+                        },
+                        audio: false
+                    },
+                    {
+                        video: {
+                            facingMode: { ideal: facingMode },
                             width: { ideal: idealW },
                             height: { ideal: targetResHeight },
                             frameRate: { ideal: targetFps }
@@ -1516,6 +1525,15 @@
                     {
                         video: {
                             facingMode: { ideal: facingMode },
+                            width: { ideal: 1280 },
+                            height: { ideal: 720 },
+                            frameRate: { ideal: targetFps }
+                        },
+                        audio: audioConstraints
+                    },
+                    {
+                        video: {
+                            facingMode: { ideal: facingMode },
                             width: { ideal: idealW },
                             height: { ideal: targetResHeight },
                             frameRate: { ideal: targetFps }
@@ -1549,6 +1567,15 @@
                             width: { ideal: idealW },
                             height: { ideal: targetResHeight },
                             frameRate: targetFps >= 24 ? { min: 24, ideal: targetFps, max: Math.max(targetFps, 30) } : { ideal: targetFps }
+                        },
+                        audio: false
+                    },
+                    {
+                        video: {
+                            facingMode: { ideal: facingMode },
+                            width: { ideal: 1280 },
+                            height: { ideal: 720 },
+                            frameRate: { ideal: targetFps }
                         },
                         audio: false
                     },
@@ -1774,10 +1801,15 @@
                 pc.oniceconnectionstatechange = () => recalcWebrtcCount();
 
                 // 오디오는 전용 AudioWorklet + Web Worker가 48kHz 무손실 PCM으로 전송하므로 WebRTC에는 비디오 트랙만 연결
+                let hasHighResVideo = false;
                 currentStream.getVideoTracks().forEach(track => {
                     const sender = pc.addTrack(track, currentStream);
+                    const isHighRes = (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function')
+                        ? window.LiveBridgeWebRtcHelper.isHighResTrack(track)
+                        : (targetResHeight >= 1080);
+                    if (isHighRes) hasHighResVideo = true;
                     if (window.LiveBridgeWebRtcHelper) {
-                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, antiBlurEnabled);
+                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, antiBlurEnabled, { highRes: isHighRes });
                     }
                 });
                 if (window.LiveBridgeWebRtcHelper) {
@@ -1786,6 +1818,9 @@
 
                 await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
                 const answer = await pc.createAnswer();
+                if (answer && answer.sdp && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp === 'function') {
+                    answer.sdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(answer.sdp, { highRes: hasHighResVideo });
+                }
                 await pc.setLocalDescription(answer);
                 await waitForIceGathering(pc, 2500);
 

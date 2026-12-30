@@ -11086,7 +11086,7 @@ class YouTubeDirectStreamer:
         self._init_streamer_state(
             rtmp_url="rtmp://a.rtmp.youtube.com/live2",
             video_bitrate_kbps=5000,
-            keyframe_interval_sec=1,
+            keyframe_interval_sec=2,
             scope_seconds=10,
             start_telemetry_thread=True,
             tenant_slug=tenant_slug,
@@ -11097,7 +11097,7 @@ class YouTubeDirectStreamer:
         self,
         rtmp_url: str = "rtmp://a.rtmp.youtube.com/live2",
         video_bitrate_kbps: int = 5000,
-        keyframe_interval_sec: int = 1,
+        keyframe_interval_sec: int = 2,
         scope_seconds: int = 10,
         start_telemetry_thread: bool = True,
         tenant_slug: str = "",
@@ -11115,6 +11115,15 @@ class YouTubeDirectStreamer:
         self.video_bitrate_kbps = video_bitrate_kbps
         self.audio_bitrate_kbps = 128
         self.keyframe_interval_sec = keyframe_interval_sec
+        self.input_mode = "server_mjpeg"
+        self.h264_stream_id = ""
+        self.sharpen = True
+        self._h264_queue = None
+        self._h264_chunks_received = 0
+        self._h264_bytes_received = 0
+        self._h264_last_chunk_ts = 0.0
+        self._h264_feeder_thread = None
+        self._last_start_params = {}
         self.started_at = None
         self.frames_sent = 0
         self.status_text = "대기 중"
@@ -12379,7 +12388,136 @@ class YouTubeDirectStreamer:
         threading.Thread(target=_proxy_worker, daemon=True).start()
         return proxy_srv, local_port
 
-    def start(self, rtmp_url=None, stream_key=None, width=720, height=1280, fps=30, video_bitrate_kbps=None, audio_bitrate_kbps=None, keyframe_interval_sec=None, is_auto_restart=False):
+    def _build_ffmpeg_cmd(self, ffmpeg_exe, audio_port, rtmp_output_args, v_bitrate, v_bufsize, a_bitrate, gop_size, video_codec_args=None):
+        """
+        송출 모드별 FFmpeg 커맨드라인을 생성합니다:
+        - h264_passthrough: 브라우저 로컬 H.264(-f matroska pipe:0) 무재인코딩(-c:v copy) + 48kHz PCM 오디오 AAC 믹싱
+        - server_mjpeg: 2초 키프레임(GOP 60) + 2배 VBV 버퍼 + lanczos 스케일러 + 선택적 약한 unsharp(0.35)
+        """
+        if self.input_mode == "h264_passthrough":
+            return [
+                ffmpeg_exe,
+                "-y",
+                "-stats",
+                "-fflags", "+genpts",
+                "-f", "matroska",
+                "-i", "pipe:0",
+                "-fflags", "+nobuffer",
+                "-probesize", "32",
+                "-analyzeduration", "0",
+                "-thread_queue_size", "64",
+                "-f", "s16le",
+                "-ar", "48000",
+                "-ac", "1",
+                "-i", f"tcp://127.0.0.1:{audio_port}",
+                "-map", "0:v:0",
+                "-map", "1:a:0",
+                "-c:v", "copy",
+                "-af", _build_ffmpeg_audio_filter(get_mobile_voice_profile()),
+                "-c:a", "aac",
+                "-b:a", "160k",
+                "-ar", "48000",
+                "-flvflags", "no_duration_filesize",
+                "-flush_packets", "1",
+                "-avoid_negative_ts", "make_zero",
+                "-max_muxing_queue_size", "1024",
+                *rtmp_output_args
+            ]
+
+        vf_parts = [f"scale={self.width}:{self.height}:flags=lanczos"]
+        if self.sharpen:
+            vf_parts.append("unsharp=5:5:0.35:5:5:0.0")
+        vf_parts.append("format=yuv420p")
+        vf_chain = ",".join(vf_parts)
+
+        codec_args = list(video_codec_args or [])
+        return [
+            ffmpeg_exe,
+            "-y",
+            "-stats",
+            "-fflags", "+nobuffer+flush_packets",
+            "-flags", "low_delay",
+            "-probesize", "4096",
+            "-analyzeduration", "0",
+            "-thread_queue_size", "64",
+            "-f", "image2pipe",
+            "-vcodec", "mjpeg",
+            "-framerate", str(self.fps),
+            "-i", "-",
+            "-fflags", "+nobuffer",
+            "-probesize", "32",
+            "-analyzeduration", "0",
+            "-thread_queue_size", "64",
+            "-f", "s16le",
+            "-ar", "48000",
+            "-ac", "1",
+            "-i", f"tcp://127.0.0.1:{audio_port}",
+            "-vf", vf_chain,
+            "-af", _build_ffmpeg_audio_filter(get_mobile_voice_profile()),
+            *codec_args,
+            "-c:a", "aac",
+            "-b:a", "160k",
+            "-ar", "48000",
+            "-flvflags", "no_duration_filesize",
+            "-flush_packets", "1",
+            "-muxdelay", "0",
+            "-muxpreload", "0",
+            "-max_interleave_delta", "0",
+            "-max_muxing_queue_size", "1024",
+            *rtmp_output_args
+        ]
+
+    def push_h264_chunk(self, chunk_bytes: bytes, stream_id: str = "", seq: int = 0):
+        """브라우저에서 인코딩된 Matroska H.264 바이너리 청크를 패스스루 큐에 순서대로 투입합니다."""
+        if not chunk_bytes:
+            return False, "empty_chunk"
+        with self.lock:
+            if not self.active or self.input_mode != "h264_passthrough":
+                return False, "not_passthrough"
+            if self.h264_stream_id and stream_id and self.h264_stream_id != stream_id:
+                return False, "stream_id_mismatch"
+            proc = self._proc
+            q = self._h264_queue
+            if proc is None or proc.poll() is not None or q is None:
+                return False, "ffmpeg_exited"
+        try:
+            q.put(bytes(chunk_bytes), timeout=0.25)
+            with self.lock:
+                self._h264_chunks_received += 1
+                self._h264_bytes_received += len(chunk_bytes)
+                self._h264_last_chunk_ts = time.time()
+                self.frames_sent = max(self.frames_sent, self._h264_chunks_received * max(1, int(round(self.fps * 0.2))))
+            return True, "ok"
+        except Exception:
+            return False, "queue_full"
+
+    def _h264_passthrough_feeder_loop(self, proc):
+        """브라우저 H.264 청크 큐를 FFmpeg stdin으로 무재인코딩(-c:v copy) 전달합니다."""
+        with _bind_tenant_runtime_context(self.tenant_slug, self.obs_db_path):
+            q = self._h264_queue
+            first_chunk_sent = False
+            while not self._stop_flag and self.active and proc.poll() is None and q is not None:
+                try:
+                    chunk = q.get(timeout=0.5)
+                except Exception:
+                    continue
+                if chunk is None:
+                    break
+                try:
+                    proc.stdin.write(chunk)
+                    proc.stdin.flush()
+                    if not first_chunk_sent:
+                        first_chunk_sent = True
+                        with self.lock:
+                            if self._stream_clock_t0 is None:
+                                self._stream_clock_t0 = time.perf_counter()
+                        self._transcode_ready_event.set()
+                except (BrokenPipeError, OSError):
+                    break
+                except Exception:
+                    break
+
+    def start(self, rtmp_url=None, stream_key=None, width=720, height=1280, fps=30, video_bitrate_kbps=None, audio_bitrate_kbps=None, keyframe_interval_sec=None, is_auto_restart=False, input_mode="server_mjpeg", h264_stream_id="", sharpen=True):
         persist_yt = (self.__class__ is YouTubeDirectStreamer)
         if persist_yt:
             rtmp_base = (rtmp_url or self.rtmp_url or database.get_overlay_state("youtube_rtmp_url", "rtmp://a.rtmp.youtube.com/live2") or "rtmp://a.rtmp.youtube.com/live2").strip()
@@ -12390,23 +12528,29 @@ class YouTubeDirectStreamer:
         if not s_key:
             return {"ok": False, "message": "유튜브 스트림 키(Stream Key)를 입력해 주세요."}
 
+        eff_w = max(480, min(1920, int(width or 720)))
+        eff_h = max(360, min(1920, int(height or 1280)))
+        is_1080p = max(eff_w, eff_h) >= 1600
+        eff_input_mode = "h264_passthrough" if str(input_mode or "").strip().lower() == "h264_passthrough" else "server_mjpeg"
+        eff_stream_id = str(h264_stream_id or "").strip() if eff_input_mode == "h264_passthrough" else ""
+        eff_sharpen = bool(sharpen)
+
         if persist_yt:
-            saved_v_kbps = database.get_overlay_state("youtube_video_bitrate_kbps", 5000)
-            if saved_v_kbps == 6800 and video_bitrate_kbps is None:
-                saved_v_kbps = 5000
+            saved_v_kbps = database.get_overlay_state("youtube_video_bitrate_kbps", 6500 if is_1080p else 5000)
+            if video_bitrate_kbps is None and is_1080p and int(saved_v_kbps or 0) < 6000:
+                saved_v_kbps = 6500
             saved_a_kbps = database.get_overlay_state("youtube_audio_bitrate_kbps", 128)
-            saved_kf_sec = database.get_overlay_state("youtube_keyframe_sec", 1)
-            if saved_kf_sec == 2 and keyframe_interval_sec is None:
-                saved_kf_sec = 1
+            saved_kf_sec = database.get_overlay_state("youtube_keyframe_sec", 2)
         else:
-            saved_v_kbps = self.video_bitrate_kbps or 5000
+            saved_v_kbps = 6500 if (is_1080p and video_bitrate_kbps is None) else (self.video_bitrate_kbps or 5000)
             saved_a_kbps = self.audio_bitrate_kbps or 128
-            saved_kf_sec = self.keyframe_interval_sec or 1
+            saved_kf_sec = self.keyframe_interval_sec or 2
         saved_gain_pct = database.get_overlay_state("youtube_audio_gain_pct", 240)
         lo_v, hi_v = getattr(self, "_v_kbps_bounds", (1000, 18000))
-        v_kbps = max(lo_v, min(hi_v, int(video_bitrate_kbps if video_bitrate_kbps is not None else (saved_v_kbps or 4500))))
+        default_v_fallback = 6500 if is_1080p else 5000
+        v_kbps = max(lo_v, min(hi_v, int(video_bitrate_kbps if video_bitrate_kbps is not None else (saved_v_kbps or default_v_fallback))))
         a_kbps = max(64, min(320, int(audio_bitrate_kbps if audio_bitrate_kbps is not None else (saved_a_kbps or 128))))
-        kf_sec = max(1, min(4, int(keyframe_interval_sec if keyframe_interval_sec is not None else (saved_kf_sec or 1))))
+        kf_sec = max(1, min(4, int(keyframe_interval_sec if keyframe_interval_sec is not None else (saved_kf_sec or 2))))
         gain_pct = max(50, min(1200, int(saved_gain_pct or 240)))
 
         if persist_yt:
@@ -12425,8 +12569,8 @@ class YouTubeDirectStreamer:
         with self.lock:
             self.rtmp_url = rtmp_base
             self.stream_key = s_key
-            self.width = max(480, min(1920, int(width or 720)))
-            self.height = max(360, min(1920, int(height or 1280)))
+            self.width = eff_w
+            self.height = eff_h
             # H.264 인코더는 짝수 해상도 필수
             if self.width % 2 != 0:
                 self.width += 1
@@ -12437,6 +12581,24 @@ class YouTubeDirectStreamer:
             self._last_pushed_frame_seq = 0
             self.audio_bitrate_kbps = a_kbps
             self.keyframe_interval_sec = kf_sec
+            self.input_mode = eff_input_mode
+            self.h264_stream_id = eff_stream_id
+            self.sharpen = eff_sharpen
+            self._h264_chunks_received = 0
+            self._h264_bytes_received = 0
+            self._h264_last_chunk_ts = 0.0
+            self._h264_queue = queue.Queue(maxsize=64) if eff_input_mode == "h264_passthrough" else None
+            self._last_start_params = {
+                "rtmp_url": rtmp_base,
+                "stream_key": s_key,
+                "width": self.width,
+                "height": self.height,
+                "fps": self.fps,
+                "video_bitrate_kbps": v_kbps,
+                "audio_bitrate_kbps": a_kbps,
+                "keyframe_interval_sec": kf_sec,
+                "sharpen": eff_sharpen,
+            }
             self._stop_flag = False
             self._user_requested_active = True
             self.active = True
@@ -12497,8 +12659,8 @@ class YouTubeDirectStreamer:
         ffmpeg_exe = self.get_ffmpeg_exe()
 
         v_bitrate = f"{v_kbps}k"
-        # 1초 분량 초저지연 VBV 버퍼(1x bitrate)로 인코더 버퍼 지연 최소화 및 CBR 안정성 동시 확보
-        v_bufsize = f"{max(1500, v_kbps)}k"
+        # 2배 VBV 버퍼(2x bitrate)로 2초 키프레임 직후 화질 저하 방지 및 CBR 안정성 동시 확보
+        v_bufsize = f"{max(2000, v_kbps * 2)}k"
         a_bitrate = f"{a_kbps}k"
         gop_size = str(self.fps * self.keyframe_interval_sec)
 
@@ -12603,41 +12765,16 @@ class YouTubeDirectStreamer:
                 local_proxied_rtmp
             ]
 
-        cmd = [
-            ffmpeg_exe,
-            "-y",
-            "-stats",
-            "-fflags", "+nobuffer+flush_packets",
-            "-flags", "low_delay",
-            "-probesize", "4096",
-            "-analyzeduration", "0",
-            "-thread_queue_size", "64",
-            "-f", "image2pipe",
-            "-vcodec", "mjpeg",
-            "-framerate", str(self.fps),
-            "-i", "-",
-            "-fflags", "+nobuffer",
-            "-probesize", "32",
-            "-analyzeduration", "0",
-            "-thread_queue_size", "64",
-            "-f", "s16le",
-            "-ar", "48000",
-            "-ac", "1",
-            "-i", f"tcp://127.0.0.1:{audio_port}",
-            "-vf", f"scale={self.width}:{self.height}:flags=fast_bilinear,format=yuv420p",
-            "-af", _build_ffmpeg_audio_filter(get_mobile_voice_profile()),
-            *video_codec_args,
-            "-c:a", "aac",
-            "-b:a", "160k",
-            "-ar", "48000",
-            "-flvflags", "no_duration_filesize",
-            "-flush_packets", "1",
-            "-muxdelay", "0",
-            "-muxpreload", "0",
-            "-max_interleave_delta", "0",
-            "-max_muxing_queue_size", "1024",
-            *rtmp_output_args
-        ]
+        cmd = self._build_ffmpeg_cmd(
+            ffmpeg_exe=ffmpeg_exe,
+            audio_port=audio_port,
+            rtmp_output_args=rtmp_output_args,
+            v_bitrate=v_bitrate,
+            v_bufsize=v_bufsize,
+            a_bitrate=a_bitrate,
+            gop_size=gop_size,
+            video_codec_args=video_codec_args,
+        )
 
         try:
             proc = subprocess.Popen(
@@ -12660,14 +12797,21 @@ class YouTubeDirectStreamer:
                 self.status_text = f"FFmpeg 실행 실패: {e}"
             return {"ok": False, "message": f"FFmpeg 송출 프로세스 시작 실패: {e}"}
 
-        self._compositor_thread = threading.Thread(target=self._compositor_loop, args=(proc,), daemon=True)
-        self._compositor_thread.start()
+        if self.input_mode == "h264_passthrough":
+            self._compositor_thread = None
+            self._feeder_thread = None
+            self._h264_feeder_thread = threading.Thread(target=self._h264_passthrough_feeder_loop, args=(proc,), daemon=True)
+            self._h264_feeder_thread.start()
+        else:
+            self._h264_feeder_thread = None
+            self._compositor_thread = threading.Thread(target=self._compositor_loop, args=(proc,), daemon=True)
+            self._compositor_thread.start()
+
+            self._feeder_thread = threading.Thread(target=self._feeder_loop, args=(proc,), daemon=True)
+            self._feeder_thread.start()
 
         self._audio_feeder_thread = threading.Thread(target=self._audio_feeder_loop, args=(audio_srv, proc), daemon=True)
         self._audio_feeder_thread.start()
-
-        self._feeder_thread = threading.Thread(target=self._feeder_loop, args=(proc,), daemon=True)
-        self._feeder_thread.start()
 
         self._stderr_thread = threading.Thread(target=self._stderr_reader, args=(proc,), daemon=True)
         self._stderr_thread.start()
@@ -13473,10 +13617,13 @@ class YouTubeDirectStreamer:
             self.active = False
             proc = self._proc
             self._proc = None
+            h264_q = self._h264_queue
+            self._h264_queue = None
             audio_srv = self._audio_srv_sock
             self._audio_srv_sock = None
             threads_to_join = [
                 getattr(self, "_feeder_thread", None),
+                getattr(self, "_h264_feeder_thread", None),
                 getattr(self, "_audio_feeder_thread", None),
                 getattr(self, "_compositor_thread", None),
             ]
@@ -13484,11 +13631,19 @@ class YouTubeDirectStreamer:
                 self.status_text = "대기 중"
                 self.started_at = None
                 self.last_error = ""
+                self.input_mode = "server_mjpeg"
+                self.h264_stream_id = ""
                 self._latest_server_built_frame = None
                 self.latest_composite_frame = None
                 self._last_comp_cam_seq = -1
                 self._last_comp_ov_ts = -1.0
                 self._overlay_owner_last_ts = 0.0
+
+        if h264_q is not None:
+            try:
+                h264_q.put_nowait(None)
+            except Exception:
+                pass
 
         if audio_srv is not None:
             try:
@@ -14714,13 +14869,9 @@ class YouTubeDirectStreamer:
             live_stage, diagnostic_reason = self._compute_live_stage_and_reason(verified_live)
             saved_key = self.stream_key or database.get_overlay_state("youtube_stream_key", "")
             saved_rtmp = self.rtmp_url or database.get_overlay_state("youtube_rtmp_url", "rtmp://a.rtmp.youtube.com/live2")
-            saved_v_kbps = int(database.get_overlay_state("youtube_video_bitrate_kbps", self.video_bitrate_kbps or 4500) or 4500)
-            if saved_v_kbps == 6800:
-                saved_v_kbps = 4500
+            saved_v_kbps = int(database.get_overlay_state("youtube_video_bitrate_kbps", self.video_bitrate_kbps or 5000) or 5000)
             saved_a_kbps = int(database.get_overlay_state("youtube_audio_bitrate_kbps", self.audio_bitrate_kbps or 128) or 128)
-            saved_kf_sec = int(database.get_overlay_state("youtube_keyframe_sec", self.keyframe_interval_sec or 1) or 1)
-            if saved_kf_sec == 2 and not self.active:
-                saved_kf_sec = 1
+            saved_kf_sec = int(database.get_overlay_state("youtube_keyframe_sec", self.keyframe_interval_sec or 2) or 2)
             saved_gain_pct = int(database.get_overlay_state("youtube_audio_gain_pct", self.audio_gain_pct or 240) or 240)
             self.audio_gain_pct = max(50, min(1200, saved_gain_pct))
             saved_agc = str(database.get_overlay_state("youtube_audio_agc_enabled", "1" if self.audio_agc_enabled else "0"))
@@ -14775,6 +14926,11 @@ class YouTubeDirectStreamer:
                 "audio_bitrate_kbps": self.audio_bitrate_kbps if self.active else saved_a_kbps,
                 "keyframe_interval_sec": self.keyframe_interval_sec if self.active else saved_kf_sec,
                 "encoder_name": enc_label,
+                "input_mode": self.input_mode,
+                "h264_stream_id": self.h264_stream_id,
+                "passthrough_active": bool(self.active and self.input_mode == "h264_passthrough"),
+                "sharpen": bool(self.sharpen),
+                "h264_chunks_received": int(self._h264_chunks_received),
                 "audio_sample_rate_hz": 48000,
                 "audio_active": audio_active,
                 "audio_source": audio_source,
@@ -15314,6 +15470,9 @@ class _SecondaryPlatformDirectStreamer(YouTubeDirectStreamer):
         audio_bitrate_kbps=None,
         keyframe_interval_sec=None,
         is_auto_restart=False,
+        input_mode="server_mjpeg",
+        h264_stream_id="",
+        sharpen=True,
     ):
         prefix = self._platform_key
         default_rtmp = self._default_rtmp_url
@@ -15354,6 +15513,9 @@ class _SecondaryPlatformDirectStreamer(YouTubeDirectStreamer):
             audio_bitrate_kbps=a_kbps,
             keyframe_interval_sec=kf_sec,
             is_auto_restart=is_auto_restart,
+            input_mode=input_mode,
+            h264_stream_id=h264_stream_id,
+            sharpen=sharpen,
         )
         if res.get("ok"):
             with self.lock:
@@ -15440,6 +15602,11 @@ class _SecondaryPlatformDirectStreamer(YouTubeDirectStreamer):
                 "audio_bitrate_kbps": self.audio_bitrate_kbps if self.active else saved_a_kbps,
                 "keyframe_interval_sec": self.keyframe_interval_sec if self.active else saved_kf_sec,
                 "encoder_name": enc_label,
+                "input_mode": self.input_mode,
+                "h264_stream_id": self.h264_stream_id,
+                "passthrough_active": bool(self.active and self.input_mode == "h264_passthrough"),
+                "sharpen": bool(self.sharpen),
+                "h264_chunks_received": int(self._h264_chunks_received),
                 "elapsed_seconds": elapsed,
                 "frames_sent": self.frames_sent,
                 "ffmpeg_telemetry": dict(self._ffmpeg_telemetry),
@@ -16056,9 +16223,12 @@ def api_tiktok_rtmp_start():
     fps, ok_fps = _parse_optional_rtmp_int(data, "fps", 30, 1, 120)
     video_bitrate_kbps, ok_vb = _parse_optional_rtmp_int(data, "video_bitrate_kbps", 4000, 100, 50000)
     audio_bitrate_kbps, ok_ab = _parse_optional_rtmp_int(data, "audio_bitrate_kbps", 128, 32, 512)
-    keyframe_interval_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", 1, 1, 10)
+    keyframe_interval_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", 2, 1, 10)
     if not (ok_w and ok_h and ok_fps and ok_vb and ok_ab and ok_kf):
         return jsonify({"status": "error", "message": "송출 해상도/프레임/비트레이트 파라미터가 올바르지 않습니다."}), 400
+    input_mode = "h264_passthrough" if str(data.get("input_mode") or "").strip().lower() == "h264_passthrough" else "server_mjpeg"
+    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if input_mode == "h264_passthrough" else ""
+    sharpen = bool(data.get("sharpen", True))
 
     res = tiktok_direct_streamer.start(
         rtmp_url=rtmp_url,
@@ -16068,7 +16238,10 @@ def api_tiktok_rtmp_start():
         fps=fps,
         video_bitrate_kbps=video_bitrate_kbps,
         audio_bitrate_kbps=audio_bitrate_kbps,
-        keyframe_interval_sec=keyframe_interval_sec
+        keyframe_interval_sec=keyframe_interval_sec,
+        input_mode=input_mode,
+        h264_stream_id=h264_stream_id,
+        sharpen=sharpen,
     )
     if res.get("ok"):
         _sync_mall_live_started(title=title or None)
@@ -16227,6 +16400,9 @@ def api_instagram_rtmp_start():
     keyframe_interval_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", 2, 1, 10)
     if not (ok_w and ok_h and ok_fps and ok_vb and ok_ab and ok_kf):
         return jsonify({"status": "error", "message": "송출 해상도/프레임/비트레이트 파라미터가 올바르지 않습니다."}), 400
+    input_mode = "h264_passthrough" if str(data.get("input_mode") or "").strip().lower() == "h264_passthrough" else "server_mjpeg"
+    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if input_mode == "h264_passthrough" else ""
+    sharpen = bool(data.get("sharpen", True))
 
     res = instagram_direct_streamer.start(
         rtmp_url=rtmp_url,
@@ -16236,7 +16412,10 @@ def api_instagram_rtmp_start():
         fps=fps,
         video_bitrate_kbps=video_bitrate_kbps,
         audio_bitrate_kbps=audio_bitrate_kbps,
-        keyframe_interval_sec=keyframe_interval_sec
+        keyframe_interval_sec=keyframe_interval_sec,
+        input_mode=input_mode,
+        h264_stream_id=h264_stream_id,
+        sharpen=sharpen,
     )
     if res.get("ok"):
         _sync_mall_live_started(title=title or None)
@@ -16325,6 +16504,9 @@ def api_simulcast_rtmp_start():
     started_platforms = []
     errors = []
     skip_chat_poller = bool(data.get("skip_chat_poller", False))
+    input_mode = "h264_passthrough" if str(data.get("input_mode") or "").strip().lower() == "h264_passthrough" else "server_mjpeg"
+    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if input_mode == "h264_passthrough" else ""
+    sharpen = bool(data.get("sharpen", True))
 
     if yt_key:
         yt_res = youtube_direct_streamer.start(
@@ -16335,7 +16517,10 @@ def api_simulcast_rtmp_start():
             fps=fps,
             video_bitrate_kbps=yt_v_kbps,
             audio_bitrate_kbps=yt_a_kbps,
-            keyframe_interval_sec=yt_kf_sec
+            keyframe_interval_sec=yt_kf_sec,
+            input_mode=input_mode,
+            h264_stream_id=h264_stream_id,
+            sharpen=sharpen,
         )
         if yt_res.get("ok"):
             started_platforms.append("유튜브(YouTube)")
@@ -16354,7 +16539,10 @@ def api_simulcast_rtmp_start():
             fps=fps,
             video_bitrate_kbps=tt_v_kbps,
             audio_bitrate_kbps=tt_a_kbps,
-            keyframe_interval_sec=tt_kf_sec
+            keyframe_interval_sec=tt_kf_sec,
+            input_mode=input_mode,
+            h264_stream_id=h264_stream_id,
+            sharpen=sharpen,
         )
         if tt_res.get("ok"):
             started_platforms.append("틱톡(TikTok)")
@@ -16372,7 +16560,10 @@ def api_simulcast_rtmp_start():
             fps=fps,
             video_bitrate_kbps=ig_v_kbps,
             audio_bitrate_kbps=ig_a_kbps,
-            keyframe_interval_sec=ig_kf_sec
+            keyframe_interval_sec=ig_kf_sec,
+            input_mode=input_mode,
+            h264_stream_id=h264_stream_id,
+            sharpen=sharpen,
         )
         if ig_res.get("ok"):
             started_platforms.append("인스타그램(Instagram)")
@@ -18961,11 +19152,14 @@ def api_youtube_rtmp_start():
     width, ok_w = _parse_optional_rtmp_int(data, "width", 720, 160, 3840)
     height, ok_h = _parse_optional_rtmp_int(data, "height", 1280, 160, 3840)
     fps, ok_fps = _parse_optional_rtmp_int(data, "fps", 30, 1, 120)
-    video_bitrate_kbps, ok_vb = _parse_optional_rtmp_int(data, "video_bitrate_kbps", 4500, 100, 50000)
+    video_bitrate_kbps, ok_vb = _parse_optional_rtmp_int(data, "video_bitrate_kbps", 6500 if max(width or 0, height or 0) >= 1600 else 5000, 100, 50000)
     audio_bitrate_kbps, ok_ab = _parse_optional_rtmp_int(data, "audio_bitrate_kbps", 128, 32, 512)
-    keyframe_interval_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", 1, 1, 10)
+    keyframe_interval_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", 2, 1, 10)
     if not (ok_w and ok_h and ok_fps and ok_vb and ok_ab and ok_kf):
         return jsonify({"status": "error", "message": "송출 해상도/프레임/비트레이트 파라미터가 올바르지 않습니다."}), 400
+    input_mode = "h264_passthrough" if str(data.get("input_mode") or "").strip().lower() == "h264_passthrough" else "server_mjpeg"
+    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if input_mode == "h264_passthrough" else ""
+    sharpen = bool(data.get("sharpen", True))
 
     res = youtube_direct_streamer.start(
         rtmp_url=rtmp_url,
@@ -18975,7 +19169,10 @@ def api_youtube_rtmp_start():
         fps=fps,
         video_bitrate_kbps=video_bitrate_kbps,
         audio_bitrate_kbps=audio_bitrate_kbps,
-        keyframe_interval_sec=keyframe_interval_sec
+        keyframe_interval_sec=keyframe_interval_sec,
+        input_mode=input_mode,
+        h264_stream_id=h264_stream_id,
+        sharpen=sharpen,
     )
     # 채널 URL이 입력되어 있고 아직 채팅 연결 전이라면 자동으로 채팅 수집도 함께 시작
     skip_chat_poller = bool(data.get("skip_chat_poller", False))
@@ -19039,6 +19236,104 @@ def api_youtube_rtmp_frame():
         youtube_direct_streamer.update_frame(frame_bytes, seq=seq)
         return jsonify({"status": "ok"}), 200
     return jsonify({"status": "error", "message": "no frame"}), 400
+
+
+@app.route('/api/rtmp/h264-chunk', methods=['POST'])
+def api_rtmp_h264_chunk():
+    """브라우저 로컬 인코더가 생성한 Matroska H.264 청크를 모든 활성 패스스루 플랫폼(유튜브/틱톡/인스타)으로 동시 팬아웃합니다."""
+    chunk_bytes = request.data
+    if not chunk_bytes:
+        return jsonify({"status": "error", "message": "empty chunk"}), 400
+    stream_id = str(request.args.get("stream_id") or "").strip()
+    seq = request.args.get("seq", type=int) or 0
+
+    targets = []
+    errors = {}
+    for plat_name, streamer in (
+        ("youtube", youtube_direct_streamer),
+        ("tiktok", tiktok_direct_streamer),
+        ("instagram", instagram_direct_streamer),
+    ):
+        try:
+            if streamer.active and getattr(streamer, "input_mode", "server_mjpeg") == "h264_passthrough":
+                ok_push, reason = streamer.push_h264_chunk(chunk_bytes, stream_id=stream_id, seq=seq)
+                if ok_push:
+                    targets.append(plat_name)
+                else:
+                    errors[plat_name] = reason
+        except Exception as exc:
+            errors[plat_name] = str(exc)
+
+    if targets:
+        return jsonify({
+            "status": "ok",
+            "seq": seq,
+            "delivered": len(targets),
+            "targets": targets,
+            "errors": errors,
+        }), 200
+
+    return jsonify({
+        "status": "error",
+        "fallback_required": True,
+        "reason": "no_active_passthrough_target" if not errors else next(iter(errors.values())),
+        "errors": errors,
+    }), 200
+
+
+@app.route('/api/rtmp/fallback-to-server', methods=['POST'])
+def api_rtmp_fallback_to_server():
+    """브라우저 H.264 인코딩 지연/오류 시 방송 세션(채팅·주문·기록) 초기화 없이 모든 활성 패스스루 플랫폼을 서버 FFmpeg 모드로 무중단 전환합니다."""
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        data = {}
+    override_w = data.get("width")
+    override_h = data.get("height")
+    reason = str(data.get("reason") or "client_fallback").strip()
+
+    switched = []
+    errors = {}
+    for plat_name, streamer in (
+        ("youtube", youtube_direct_streamer),
+        ("tiktok", tiktok_direct_streamer),
+        ("instagram", instagram_direct_streamer),
+    ):
+        try:
+            if not streamer.active or getattr(streamer, "input_mode", "server_mjpeg") != "h264_passthrough":
+                continue
+            saved_p = dict(getattr(streamer, "_last_start_params", {}) or {})
+            w = int(override_w) if override_w else int(saved_p.get("width") or streamer.width or 720)
+            h = int(override_h) if override_h else int(saved_p.get("height") or streamer.height or 1280)
+            res = streamer.start(
+                rtmp_url=saved_p.get("rtmp_url") or streamer.rtmp_url,
+                stream_key=saved_p.get("stream_key") or streamer.stream_key,
+                width=w,
+                height=h,
+                fps=int(saved_p.get("fps") or streamer.fps or 30),
+                video_bitrate_kbps=saved_p.get("video_bitrate_kbps") or streamer.video_bitrate_kbps,
+                audio_bitrate_kbps=saved_p.get("audio_bitrate_kbps") or streamer.audio_bitrate_kbps,
+                keyframe_interval_sec=saved_p.get("keyframe_interval_sec") or 2,
+                is_auto_restart=True,
+                input_mode="server_mjpeg",
+                h264_stream_id="",
+                sharpen=bool(saved_p.get("sharpen", True)),
+            )
+            if res.get("ok"):
+                switched.append(plat_name)
+            else:
+                errors[plat_name] = res.get("message") or "restart_failed"
+        except Exception as exc:
+            errors[plat_name] = str(exc)
+
+    return jsonify({
+        "status": "ok",
+        "reason": reason,
+        "switched": switched,
+        "errors": errors,
+        "rtmp": youtube_direct_streamer.get_state(),
+        "tiktok_rtmp": tiktok_direct_streamer.get_state(),
+        "instagram_rtmp": instagram_direct_streamer.get_state(),
+    }), 200
 
 
 @app.route('/api/youtube/rtmp/overlay', methods=['POST'])
@@ -20232,6 +20527,7 @@ class KeepAliveWSGIRequestHandler(WSGIRequestHandler):
                 "/api/remote-cam/latest-frame",
                 "/api/audio/scope",
                 "/api/youtube/rtmp/frame",
+                "/api/rtmp/h264-chunk",
                 "/api/youtube/rtmp/overlay",
                 "/api/youtube/status",
                 "/api/tiktok/status",

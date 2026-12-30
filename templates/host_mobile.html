@@ -1037,7 +1037,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=1"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=2"></script>
 </head>
 <body>
     <div id="mobileHostShell">
@@ -2436,15 +2436,19 @@
                     const senders = pc.getSenders() || [];
                     for (const sender of senders) {
                         if (sender && sender.track && sender.track.kind === 'video') {
+                            const isHighRes = (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function')
+                                ? window.LiveBridgeWebRtcHelper.isHighResTrack(sender.track)
+                                : false;
                             if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams === 'function') {
-                                window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, hostAntiBlurEnabled);
+                                window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, hostAntiBlurEnabled, { highRes: isHighRes });
                             } else if (typeof sender.getParameters === 'function' && typeof sender.setParameters === 'function') {
                                 try {
                                     const params = sender.getParameters() || {};
                                     if (!Array.isArray(params.encodings) || params.encodings.length === 0) params.encodings = [{}];
-                                    params.encodings[0].maxBitrate = hostAntiBlurEnabled ? 5500000 : 4000000;
+                                    params.encodings[0].maxBitrate = isHighRes ? (hostAntiBlurEnabled ? 8000000 : 6000000) : (hostAntiBlurEnabled ? 5500000 : 4000000);
+                                    params.encodings[0].minBitrate = isHighRes ? (hostAntiBlurEnabled ? 2500000 : 1500000) : (hostAntiBlurEnabled ? 1500000 : 1000000);
                                     params.encodings[0].maxFramerate = 30;
-                                    params.degradationPreference = 'balanced';
+                                    params.degradationPreference = 'maintain-resolution';
                                     sender.setParameters(params).catch(() => {});
                                 } catch (e) {}
                             }
@@ -2534,17 +2538,23 @@
                 pc.onconnectionstatechange = () => cleanupHostWebRtcPeers();
                 pc.oniceconnectionstatechange = () => cleanupHostWebRtcPeers();
 
+                let hasHighResVideo = false;
                 localMediaStream.getVideoTracks().forEach((track) => {
                     const sender = pc.addTrack(track, localMediaStream);
+                    const isHighRes = (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function')
+                        ? window.LiveBridgeWebRtcHelper.isHighResTrack(track)
+                        : false;
+                    if (isHighRes) hasHighResVideo = true;
                     if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams === 'function') {
-                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, hostAntiBlurEnabled);
+                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, hostAntiBlurEnabled, { highRes: isHighRes });
                     } else if (sender && typeof sender.getParameters === 'function' && typeof sender.setParameters === 'function') {
                         try {
                             const params = sender.getParameters() || {};
                             if (!Array.isArray(params.encodings) || params.encodings.length === 0) params.encodings = [{}];
-                            params.encodings[0].maxBitrate = hostAntiBlurEnabled ? 5500000 : 4000000;
+                            params.encodings[0].maxBitrate = isHighRes ? (hostAntiBlurEnabled ? 8000000 : 6000000) : (hostAntiBlurEnabled ? 5500000 : 4000000);
+                            params.encodings[0].minBitrate = isHighRes ? (hostAntiBlurEnabled ? 2500000 : 1500000) : (hostAntiBlurEnabled ? 1500000 : 1000000);
                             params.encodings[0].maxFramerate = 30;
-                            params.degradationPreference = 'balanced';
+                            params.degradationPreference = 'maintain-resolution';
                             sender.setParameters(params).catch(() => {});
                         } catch (e) {}
                     }
@@ -2555,6 +2565,9 @@
 
                 await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
                 const answer = await pc.createAnswer();
+                if (answer && answer.sdp && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp === 'function') {
+                    answer.sdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(answer.sdp, { highRes: hasHighResVideo });
+                }
                 await pc.setLocalDescription(answer);
                 await new Promise((resolve) => {
                     if (pc.iceGatheringState === 'complete') return resolve();
@@ -3359,6 +3372,7 @@
             try {
                 const audioConstraints = getHostAudioConstraints();
                 const videoOnlyCandidates = [
+                    { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 1080 }, height: { ideal: 1920 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: false },
                     { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: false },
                     { video: { facingMode: { ideal: currentFacingMode }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: false },
                     { video: { facingMode: currentFacingMode }, audio: false },
@@ -3367,6 +3381,7 @@
                 const constraintsList = isHostMicMuted
                     ? videoOnlyCandidates
                     : [
+                        { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 1080 }, height: { ideal: 1920 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: audioConstraints },
                         { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: audioConstraints },
                         { video: { facingMode: { ideal: currentFacingMode }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: audioConstraints },
                         { video: { facingMode: currentFacingMode }, audio: true },

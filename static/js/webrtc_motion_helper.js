@@ -1,8 +1,9 @@
 /**
- * Live Bridge WebRTC Motion & Anti-Afterimage Helper
+ * Live Bridge WebRTC Motion, Resolution Defense & Anti-Afterimage Helper
  * - contentHint = 'motion' for camera video tracks
  * - H.264 codec preference on RTCPeerConnection video transceivers
- * - Dynamic WebRTC sender bitrate / framerate / balanced degradationPreference
+ * - SDP H.264 min/start/max bitrate boost (no blurry startup ramp)
+ * - Dynamic WebRTC sender bitrate / framerate / maintain-resolution degradationPreference
  * - Hardware fast-shutter / 60fps HAL fallback constraints for anti-blur
  */
 (function (global) {
@@ -70,24 +71,92 @@
         }
     }
 
-    function applyAntiBlurSenderParams(sender, antiBlurEnabled) {
+    function isHighResTrack(track) {
+        if (!track || typeof track.getSettings !== 'function') return false;
+        try {
+            const st = track.getSettings() || {};
+            return Math.max(Number(st.width || 0), Number(st.height || 0)) >= 1600;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function applyAntiBlurSenderParams(sender, antiBlurEnabled, options) {
         if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
             return Promise.resolve(false);
         }
         try {
             const enabled = !!antiBlurEnabled;
+            const opts = options && typeof options === 'object' ? options : {};
+            const highRes = (typeof opts.highRes === 'boolean') ? opts.highRes : isHighResTrack(sender.track);
             const params = sender.getParameters() || {};
             if (!Array.isArray(params.encodings) || params.encodings.length === 0) {
                 params.encodings = [{}];
             }
-            params.encodings[0].maxBitrate = enabled ? 5500000 : 4000000;
-            params.encodings[0].minBitrate = enabled ? 1200000 : 800000;
+            if (highRes) {
+                params.encodings[0].maxBitrate = enabled ? 8000000 : 6000000;
+                params.encodings[0].minBitrate = enabled ? 2500000 : 1500000;
+            } else {
+                params.encodings[0].maxBitrate = enabled ? 5500000 : 4000000;
+                params.encodings[0].minBitrate = enabled ? 1500000 : 1000000;
+            }
             params.encodings[0].maxFramerate = 30;
-            params.degradationPreference = 'balanced';
+            params.degradationPreference = 'maintain-resolution';
             return Promise.resolve(sender.setParameters(params)).then(() => true).catch(() => false);
         } catch (e) {
             return Promise.resolve(false);
         }
+    }
+
+    function boostH264BitrateInSdp(sdp, options) {
+        if (!sdp || typeof sdp !== 'string') return sdp;
+        const opts = options && typeof options === 'object' ? options : {};
+        const highRes = Boolean(opts.highRes);
+        const minKbps = highRes ? 2500 : 1500;
+        const startKbps = highRes ? 4500 : 3500;
+        const maxKbps = highRes ? 8000 : 5500;
+        const bitrateSuffix = `x-google-min-bitrate=${minKbps};x-google-start-bitrate=${startKbps};x-google-max-bitrate=${maxKbps}`;
+
+        const eol = sdp.indexOf('\r\n') !== -1 ? '\r\n' : '\n';
+        const lines = sdp.split(/\r?\n/);
+        const h264Pts = new Set();
+        for (let i = 0; i < lines.length; i++) {
+            const m = lines[i].match(/^a=rtpmap:(\d+)\s+H264\/90000(?:\s|$)/i);
+            if (m) h264Pts.add(m[1]);
+        }
+        if (h264Pts.size === 0) return sdp;
+
+        const updatedPts = new Set();
+        const outLines = [];
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const fm = line.match(/^a=fmtp:(\d+)\s+(.*)$/i);
+            if (fm && h264Pts.has(fm[1])) {
+                const pt = fm[1];
+                const rawParams = fm[2]
+                    .split(';')
+                    .map((p) => p.trim())
+                    .filter((p) => p && !/^x-google-(min|start|max)-bitrate=\d+$/i.test(p));
+                rawParams.push(bitrateSuffix);
+                outLines.push(`a=fmtp:${pt} ${rawParams.join(';')}`);
+                updatedPts.add(pt);
+                continue;
+            }
+            outLines.push(line);
+        }
+
+        // Insert missing a=fmtp lines right after a=rtpmap for any H.264 PT without fmtp
+        const finalLines = [];
+        for (let i = 0; i < outLines.length; i++) {
+            const line = outLines[i];
+            finalLines.push(line);
+            const rm = line.match(/^a=rtpmap:(\d+)\s+H264\/90000(?:\s|$)/i);
+            if (rm && !updatedPts.has(rm[1])) {
+                finalLines.push(`a=fmtp:${rm[1]} ${bitrateSuffix}`);
+                updatedPts.add(rm[1]);
+            }
+        }
+        return finalLines.join(eol);
     }
 
     async function applyAntiBlurCameraConstraints(track, antiBlurEnabled) {
@@ -182,6 +251,8 @@
         applyMotionHint: applyMotionHint,
         preferH264OnPeer: preferH264OnPeer,
         applyAntiBlurSenderParams: applyAntiBlurSenderParams,
-        applyAntiBlurCameraConstraints: applyAntiBlurCameraConstraints
+        boostH264BitrateInSdp: boostH264BitrateInSdp,
+        applyAntiBlurCameraConstraints: applyAntiBlurCameraConstraints,
+        isHighResTrack: isHighResTrack
     };
 })(typeof window !== 'undefined' ? window : globalThis);

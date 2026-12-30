@@ -3349,10 +3349,218 @@
         } catch (e) {}
     }
 
+    // SaaS 적응형 인코딩 · WebGL 샤프닝 · 브라우저 H.264 패스스루 상태
+    let studioHwProfile = null;
+    let studioQualityProfile = 'auto'; // 'auto' | '1080p' | '720p'
+    let studioSharpenEnabled = true;
+    let studioSharpener = null;
+    let browserH264Publisher = null;
+    let activeH264StreamId = '';
+    let studioEncoderFallbackActive = false;
+
+    function getEffectiveStudioQualityMode() {
+        if (studioQualityProfile === '1080p' || studioQualityProfile === '720p') return studioQualityProfile;
+        if (studioHwProfile && studioHwProfile.recommendedResolution) return studioHwProfile.recommendedResolution;
+        return '720p';
+    }
+
+    function updateStudioEncoderBadge(overrideText) {
+        const badge = document.getElementById('studioEncoderModeBadge');
+        if (!badge) return;
+        if (overrideText) {
+            badge.innerText = overrideText;
+            return;
+        }
+        const effRes = getEffectiveStudioQualityMode();
+        const isPassthrough = Boolean(
+            (browserH264Publisher && browserH264Publisher.isRunning())
+            || (!studioEncoderFallbackActive && studioHwProfile && studioHwProfile.h264Supported)
+        );
+        if (studioEncoderFallbackActive || !(studioHwProfile && studioHwProfile.h264Supported)) {
+            badge.innerText = `☁️ 서버 인코딩 · ${effRes}`;
+        } else if (isPassthrough) {
+            badge.innerText = `⚡ 로컬 PC H.264 패스스루 · ${effRes}`;
+        } else {
+            badge.innerText = `⚡ 자동 (${effRes})`;
+        }
+    }
+
+    function initStudioAdaptiveEncoder() {
+        if (!global.StudioAdaptiveEncoder || typeof global.StudioAdaptiveEncoder.detectHardwareProfile !== 'function') {
+            updateStudioEncoderBadge('☁️ 서버 인코딩 · 720p');
+            return;
+        }
+        studioHwProfile = global.StudioAdaptiveEncoder.detectHardwareProfile();
+        try {
+            const savedProfile = localStorage.getItem(tKey('studio_quality_profile'));
+            if (savedProfile === 'auto' || savedProfile === '1080p' || savedProfile === '720p') {
+                studioQualityProfile = savedProfile;
+            }
+            const savedSharpen = localStorage.getItem(tKey('studio_sharpen_enabled'));
+            if (savedSharpen === '0') studioSharpenEnabled = false;
+            else if (savedSharpen === '1') studioSharpenEnabled = true;
+            else studioSharpenEnabled = Boolean(studioHwProfile.recommendedSharpen);
+        } catch (e) {
+            studioSharpenEnabled = Boolean(studioHwProfile.recommendedSharpen);
+        }
+
+        const qSel = document.getElementById('studioQualityProfileSelect');
+        if (qSel) qSel.value = studioQualityProfile;
+        const shpChk = document.getElementById('chkStudioSharpenEnable');
+        if (shpChk) {
+            shpChk.checked = studioSharpenEnabled;
+            if (!studioHwProfile.webglHardware) {
+                shpChk.title = '이 PC에서는 WebGL 가속이 감지되지 않아 서버 폴백 시에만 선명화가 적용됩니다.';
+            }
+        }
+        const vBitInp = document.getElementById('ytVideoBitrateInput');
+        if (vBitInp && (!vBitInp.dataset.userEdited)) {
+            const effMode = getEffectiveStudioQualityMode();
+            vBitInp.value = effMode === '1080p' ? '6500' : '5000';
+        }
+        if (studioHwProfile.webglHardware && typeof global.StudioAdaptiveEncoder.createSharpener === 'function') {
+            studioSharpener = global.StudioAdaptiveEncoder.createSharpener(0.35);
+        }
+        updateStudioEncoderBadge();
+    }
+
+    function onStudioQualityProfileChange() {
+        const qSel = document.getElementById('studioQualityProfileSelect');
+        const next = qSel ? String(qSel.value || 'auto') : 'auto';
+        studioQualityProfile = (next === '1080p' || next === '720p') ? next : 'auto';
+        try { localStorage.setItem(tKey('studio_quality_profile'), studioQualityProfile); } catch (e) {}
+        const effMode = getEffectiveStudioQualityMode();
+        const vBitInp = document.getElementById('ytVideoBitrateInput');
+        if (vBitInp) {
+            vBitInp.value = effMode === '1080p' ? '6500' : '5000';
+        }
+        updateStudioEncoderBadge();
+        toast(`송출 화질 모드가 [${effMode === '1080p' ? 'Full HD 1080p' : '표준 고선명 720p'}]로 설정되었습니다.`);
+    }
+
+    function onStudioSharpenToggle(enabled) {
+        studioSharpenEnabled = Boolean(enabled);
+        try { localStorage.setItem(tKey('studio_sharpen_enabled'), studioSharpenEnabled ? '1' : '0'); } catch (e) {}
+        toast(studioSharpenEnabled ? '✨ 실시간 선명도 보정(0.35) 켜짐' : '실시간 선명도 보정 꺼짐');
+    }
+
+    function hasActiveLocalOrWebRtcVideo() {
+        const videoEl = document.getElementById('monitorVideo');
+        return Boolean(
+            (webcamStream && webcamStream.active)
+            || (screenStream && screenStream.active)
+            || (videoEl && videoEl.style.display !== 'none' && videoEl.readyState >= 2 && videoEl.videoWidth > 0)
+        );
+    }
+
+    function canUseBrowserH264Passthrough() {
+        if (studioEncoderFallbackActive) return false;
+        if (!studioHwProfile || !studioHwProfile.h264Supported || !studioHwProfile.h264MimeType) return false;
+        if (!global.StudioAdaptiveEncoder || typeof global.StudioAdaptiveEncoder.createBrowserH264Publisher !== 'function') return false;
+        return hasActiveLocalOrWebRtcVideo();
+    }
+
+    function stopBrowserH264Publisher() {
+        if (browserH264Publisher) {
+            try { browserH264Publisher.stop(); } catch (e) {}
+            browserH264Publisher = null;
+        }
+        activeH264StreamId = '';
+        updateStudioEncoderBadge();
+    }
+
+    async function fallbackActiveStreamsToServer(reason) {
+        if (studioEncoderFallbackActive) return;
+        studioEncoderFallbackActive = true;
+        stopBrowserH264Publisher();
+        updateStudioEncoderBadge('☁️ 서버 인코딩 폴백');
+        try {
+            const dim = getRtmpOutputDimensions();
+            await safeFetchJson('/api/rtmp/fallback-to-server', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ width: dim.w, height: dim.h, reason: String(reason || 'client_fallback') })
+            });
+            toast('🔄 브라우저 인코딩 지연/오류로 서버 인코딩 모드로 자동 전환했습니다.');
+        } catch (e) {}
+    }
+
+    async function downgradePassthroughTo720p(reason) {
+        if (getEffectiveStudioQualityMode() === '720p') {
+            await fallbackActiveStreamsToServer('sustained_lag_720p_' + String(reason || ''));
+            return;
+        }
+        studioQualityProfile = '720p';
+        try { localStorage.setItem(tKey('studio_quality_profile'), '720p'); } catch (e) {}
+        const qSel = document.getElementById('studioQualityProfileSelect');
+        if (qSel) qSel.value = '720p';
+        const vBitInp = document.getElementById('ytVideoBitrateInput');
+        if (vBitInp) vBitInp.value = '4500';
+        stopBrowserH264Publisher();
+        toast('⚠️ PC 부하가 감지되어 720p 고선명 모드로 자동 전환했습니다.');
+        await fallbackActiveStreamsToServer('downgrade_720p_' + String(reason || ''));
+    }
+
+    function ensureBrowserH264PublisherStarted(streamId, bitrateKbps) {
+        if (!streamId || !studioHwProfile || !studioHwProfile.h264Supported || !ytCompositeCanvas) return false;
+        if (browserH264Publisher && browserH264Publisher.isRunning() && activeH264StreamId === streamId) {
+            return true;
+        }
+        stopBrowserH264Publisher();
+        activeH264StreamId = streamId;
+        const pub = global.StudioAdaptiveEncoder.createBrowserH264Publisher({
+            canvas: ytCompositeCanvas,
+            mimeType: studioHwProfile.h264MimeType,
+            videoBitsPerSecond: Math.max(1500000, Number(bitrateKbps || 5000) * 1000),
+            fps: 30,
+            streamId: streamId,
+            chunkEndpoint: obsUrl('/api/rtmp/h264-chunk'),
+            getHeaders: () => {
+                const h = {};
+                const tok = (global.StudioCommon && typeof global.StudioCommon.getCsrfToken === 'function')
+                    ? global.StudioCommon.getCsrfToken()
+                    : (global.__CSRF_TOKEN__ || '');
+                if (tok) h['X-CSRF-Token'] = tok;
+                return h;
+            },
+            onDegradeNeeded: (reason) => { downgradePassthroughTo720p(reason); },
+            onFallbackNeeded: (reason) => { fallbackActiveStreamsToServer(reason); }
+        });
+        if (pub && pub.start()) {
+            browserH264Publisher = pub;
+            updateStudioEncoderBadge();
+            return true;
+        }
+        browserH264Publisher = null;
+        activeH264StreamId = '';
+        return false;
+    }
+
+    function preparePassthroughLaunchParams() {
+        studioEncoderFallbackActive = false;
+        const usePt = canUseBrowserH264Passthrough();
+        if (usePt) {
+            if (!activeH264StreamId) {
+                activeH264StreamId = 'h264_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+            }
+            return {
+                input_mode: 'h264_passthrough',
+                h264_stream_id: activeH264StreamId,
+                sharpen: studioSharpenEnabled
+            };
+        }
+        return {
+            input_mode: 'server_mjpeg',
+            h264_stream_id: '',
+            sharpen: studioSharpenEnabled
+        };
+    }
+
     function getRtmpOutputDimensions() {
         const isVertical = (currentResW || 720) < (currentResH || 1280);
+        const effMode = getEffectiveStudioQualityMode();
         const presetVal = document.getElementById('resolutionPresetSelect')?.value || '';
-        const useFhd = (presetVal === '1080x1920' || presetVal === '1920x1080');
+        const useFhd = (effMode === '1080p') || (studioQualityProfile === 'auto' && (presetVal === '1080x1920' || presetVal === '1920x1080'));
         return {
             w: useFhd ? (isVertical ? 1080 : 1920) : (isVertical ? 720 : 1280),
             h: useFhd ? (isVertical ? 1920 : 1080) : (isVertical ? 1280 : 720)
@@ -3374,6 +3582,8 @@
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
             const dim = getRtmpOutputDimensions();
+            const ptParams = preparePassthroughLaunchParams();
+            const ytBitrate = parseInt(document.getElementById('ytVideoBitrateInput')?.value || (dim.h >= 1600 || dim.w >= 1600 ? '6500' : '5000'), 10) || 5000;
             const { ok, data } = await safeFetchJson('/api/youtube/rtmp/start', {
                 method: 'POST',
                 headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
@@ -3385,15 +3595,24 @@
                     width: dim.w,
                     height: dim.h,
                     fps: 30,
-                    video_bitrate_kbps: parseInt(document.getElementById('ytVideoBitrateInput')?.value || '4500', 10) || 4500,
+                    video_bitrate_kbps: ytBitrate,
                     audio_bitrate_kbps: parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128,
-                    keyframe_interval_sec: parseInt(document.getElementById('ytKeyframeIntervalInput')?.value || '1', 10) || 1
+                    keyframe_interval_sec: parseInt(document.getElementById('ytKeyframeIntervalInput')?.value || '2', 10) || 2,
+                    input_mode: ptParams.input_mode,
+                    h264_stream_id: ptParams.h264_stream_id,
+                    sharpen: ptParams.sharpen
                 })
             });
             if (ok && data.status === 'ok') {
                 isYouTubeRtmpActive = true;
+                if (ptParams.input_mode === 'h264_passthrough' && data.rtmp && data.rtmp.passthrough_active) {
+                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, ytBitrate);
+                    if (!startedPub) await fallbackActiveStreamsToServer('publisher_start_failed');
+                }
                 runYouTubeCompositeCanvasLoop(true);
-                toast('🟡 유튜브 송출 신호를 전송하고 있습니다.');
+                toast(browserH264Publisher && browserH264Publisher.isRunning()
+                    ? '⚡ 로컬 PC H.264 패스스루로 유튜브 송출을 시작했습니다.'
+                    : '🟡 유튜브 송출 신호를 전송하고 있습니다.');
                 await syncYouTubeDirectStatus();
             } else {
                 toast(data.message || '유튜브 송출 시작 실패');
@@ -3408,6 +3627,7 @@
     async function stopYouTubeDirectRtmp() {
         try {
             isYouTubeRtmpActive = false;
+            if (!isTikTokRtmpActive && !isInstagramRtmpActive) stopBrowserH264Publisher();
             const { ok, data } = await safeFetchJson('/api/youtube/rtmp/stop', { method: 'POST' });
             if (data && data.broadcast_ended) {
                 applyBroadcastEndStudioReset(data);
@@ -3490,6 +3710,8 @@
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
             const dim = getRtmpOutputDimensions();
+            const ptParams = preparePassthroughLaunchParams();
+            const ttBitrate = parseInt(document.getElementById('ttVideoBitrateInput')?.value || '4000', 10) || 4000;
             const { ok, data } = await safeFetchJson('/api/tiktok/rtmp/start', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -3501,13 +3723,20 @@
                     width: dim.w,
                     height: dim.h,
                     fps: 30,
-                    video_bitrate_kbps: parseInt(document.getElementById('ttVideoBitrateInput')?.value || '4000', 10) || 4000,
+                    video_bitrate_kbps: ttBitrate,
                     audio_bitrate_kbps: parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128,
-                    keyframe_interval_sec: parseInt(document.getElementById('ttKeyframeIntervalInput')?.value || '1', 10) || 1
+                    keyframe_interval_sec: parseInt(document.getElementById('ttKeyframeIntervalInput')?.value || '2', 10) || 2,
+                    input_mode: ptParams.input_mode,
+                    h264_stream_id: ptParams.h264_stream_id,
+                    sharpen: ptParams.sharpen
                 })
             });
             if (ok && data.status === 'ok') {
                 isTikTokRtmpActive = true;
+                if (ptParams.input_mode === 'h264_passthrough' && data.rtmp && data.rtmp.passthrough_active) {
+                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, ttBitrate);
+                    if (!startedPub) await fallbackActiveStreamsToServer('publisher_start_failed');
+                }
                 runYouTubeCompositeCanvasLoop(true);
                 toast('🟡 틱톡 송출 신호를 전송하고 있습니다.');
                 await syncYouTubeDirectStatus();
@@ -3524,6 +3753,7 @@
     async function stopTikTokDirectRtmp() {
         try {
             isTikTokRtmpActive = false;
+            if (!isYouTubeRtmpActive && !isInstagramRtmpActive) stopBrowserH264Publisher();
             const { ok, data } = await safeFetchJson('/api/tiktok/rtmp/stop', { method: 'POST' });
             if (data && data.broadcast_ended) {
                 applyBroadcastEndStudioReset(data);
@@ -3607,6 +3837,8 @@
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
             const dim = getRtmpOutputDimensions();
+            const ptParams = preparePassthroughLaunchParams();
+            const igBitrate = parseInt(document.getElementById('igVideoBitrateInput')?.value || '2500', 10) || 2500;
             const { ok, data } = await safeFetchJson('/api/instagram/rtmp/start', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -3618,13 +3850,20 @@
                     width: dim.w,
                     height: dim.h,
                     fps: 30,
-                    video_bitrate_kbps: parseInt(document.getElementById('igVideoBitrateInput')?.value || '2500', 10) || 2500,
+                    video_bitrate_kbps: igBitrate,
                     audio_bitrate_kbps: parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128,
-                    keyframe_interval_sec: parseInt(document.getElementById('igKeyframeIntervalInput')?.value || '2', 10) || 2
+                    keyframe_interval_sec: parseInt(document.getElementById('igKeyframeIntervalInput')?.value || '2', 10) || 2,
+                    input_mode: ptParams.input_mode,
+                    h264_stream_id: ptParams.h264_stream_id,
+                    sharpen: ptParams.sharpen
                 })
             });
             if (ok && data.status === 'ok') {
                 isInstagramRtmpActive = true;
+                if (ptParams.input_mode === 'h264_passthrough' && data.rtmp && data.rtmp.passthrough_active) {
+                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, igBitrate);
+                    if (!startedPub) await fallbackActiveStreamsToServer('publisher_start_failed');
+                }
                 runYouTubeCompositeCanvasLoop(true);
                 toast('🟡 인스타그램 송출 신호를 전송하고 있습니다.');
                 await syncYouTubeDirectStatus();
@@ -3641,6 +3880,7 @@
     async function stopInstagramDirectRtmp() {
         try {
             isInstagramRtmpActive = false;
+            if (!isYouTubeRtmpActive && !isTikTokRtmpActive) stopBrowserH264Publisher();
             const { ok, data } = await safeFetchJson('/api/instagram/rtmp/stop', { method: 'POST' });
             if (data && data.broadcast_ended) {
                 applyBroadcastEndStudioReset(data);
@@ -3669,7 +3909,11 @@
             if (btn) { btn.innerText = '⏳ 동시 송출 연결 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
             const dim = getRtmpOutputDimensions();
+            const ptParams = preparePassthroughLaunchParams();
             const audioBitrate = parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128;
+            const ytSimBitrate = parseInt(document.getElementById('ytVideoBitrateInput')?.value || (dim.h >= 1600 || dim.w >= 1600 ? '6500' : '5000'), 10) || 5000;
+            const ttSimBitrate = parseInt(document.getElementById('ttVideoBitrateInput')?.value || '4000', 10) || 4000;
+            const igSimBitrate = parseInt(document.getElementById('igVideoBitrateInput')?.value || '2500', 10) || 2500;
             const { ok, data } = await safeFetchJson('/api/simulcast/rtmp/start', {
                 method: 'POST',
                 headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
@@ -3678,22 +3922,25 @@
                     width: dim.w,
                     height: dim.h,
                     fps: 30,
+                    input_mode: ptParams.input_mode,
+                    h264_stream_id: ptParams.h264_stream_id,
+                    sharpen: ptParams.sharpen,
                     yt_rtmp_url: document.getElementById('ytRtmpUrlInput')?.value.trim() || 'rtmp://a.rtmp.youtube.com/live2',
                     yt_stream_key: ytStreamKey,
                     yt_channel_input: document.getElementById('ytChannelInput')?.value.trim() || '',
-                    yt_video_bitrate_kbps: parseInt(document.getElementById('ytVideoBitrateInput')?.value || '4500', 10) || 4500,
+                    yt_video_bitrate_kbps: ytSimBitrate,
                     yt_audio_bitrate_kbps: audioBitrate,
-                    yt_keyframe_interval_sec: parseInt(document.getElementById('ytKeyframeIntervalInput')?.value || '1', 10) || 1,
+                    yt_keyframe_interval_sec: parseInt(document.getElementById('ytKeyframeIntervalInput')?.value || '2', 10) || 2,
                     tt_rtmp_url: document.getElementById('ttRtmpUrlInput')?.value.trim() || 'rtmp://push.tiktok.com/live',
                     tt_stream_key: ttStreamKey,
                     tt_channel_input: document.getElementById('ttChannelInput')?.value.trim() || '',
-                    tt_video_bitrate_kbps: parseInt(document.getElementById('ttVideoBitrateInput')?.value || '4000', 10) || 4000,
+                    tt_video_bitrate_kbps: ttSimBitrate,
                     tt_audio_bitrate_kbps: audioBitrate,
-                    tt_keyframe_interval_sec: parseInt(document.getElementById('ttKeyframeIntervalInput')?.value || '1', 10) || 1,
+                    tt_keyframe_interval_sec: parseInt(document.getElementById('ttKeyframeIntervalInput')?.value || '2', 10) || 2,
                     ig_rtmp_url: document.getElementById('igRtmpUrlInput')?.value.trim() || 'rtmps://live-upload.instagram.com:443/rtmp/',
                     ig_stream_key: igStreamKey,
                     ig_channel_input: document.getElementById('igChannelInput')?.value.trim() || '',
-                    ig_video_bitrate_kbps: parseInt(document.getElementById('igVideoBitrateInput')?.value || '2500', 10) || 2500,
+                    ig_video_bitrate_kbps: igSimBitrate,
                     ig_audio_bitrate_kbps: audioBitrate,
                     ig_keyframe_interval_sec: parseInt(document.getElementById('igKeyframeIntervalInput')?.value || '2', 10) || 2
                 })
@@ -3702,6 +3949,16 @@
                 if (data.rtmp && data.rtmp.active) isYouTubeRtmpActive = true;
                 if (data.tiktok_rtmp && data.tiktok_rtmp.active) isTikTokRtmpActive = true;
                 if (data.instagram_rtmp && data.instagram_rtmp.active) isInstagramRtmpActive = true;
+                const anyPt = Boolean(
+                    (data.rtmp && data.rtmp.passthrough_active)
+                    || (data.tiktok_rtmp && data.tiktok_rtmp.passthrough_active)
+                    || (data.instagram_rtmp && data.instagram_rtmp.passthrough_active)
+                );
+                if (ptParams.input_mode === 'h264_passthrough' && anyPt) {
+                    const maxBps = Math.max(ytStreamKey ? ytSimBitrate : 0, ttStreamKey ? ttSimBitrate : 0, igStreamKey ? igSimBitrate : 0) || 5000;
+                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, maxBps);
+                    if (!startedPub) await fallbackActiveStreamsToServer('publisher_start_failed');
+                }
                 runYouTubeCompositeCanvasLoop(true);
                 toast(`🟡 ${data.message || '동시 송출 신호를 전송하기 시작했습니다.'}`);
                 await syncYouTubeDirectStatus();
@@ -3723,6 +3980,7 @@
             isYouTubeRtmpActive = false;
             isTikTokRtmpActive = false;
             isInstagramRtmpActive = false;
+            stopBrowserH264Publisher();
             const { ok, data } = await safeFetchJson('/api/simulcast/rtmp/stop', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -4580,6 +4838,10 @@
                 ctx.restore();
             }
 
+            // 텍스트/오버레이가 깨지지 않도록 카메라 합성 레이어에만 초경량 WebGL 샤프닝 적용
+            if (studioSharpenEnabled && studioSharpener && studioSharpener.isAvailable()) {
+                studioSharpener.applyToCanvas(ytCompositeCanvas, mainCtx);
+            }
             mainCtx.drawImage(ytOverlayOnlyCanvas, 0, 0);
 
             const hasLocalBrowserVideo = Boolean(
@@ -4655,7 +4917,10 @@
                 ytPendingOverlayResync = true;
             }
 
-            if (hasLocalBrowserVideo && ytRtmpInFlight < MAX_RTMP_IN_FLIGHT) {
+            const passthroughRunning = Boolean(browserH264Publisher && browserH264Publisher.isRunning());
+            if (passthroughRunning) {
+                browserH264Publisher.recordCompositeFrame();
+            } else if (hasLocalBrowserVideo && ytRtmpInFlight < MAX_RTMP_IN_FLIGHT) {
                 const blob = await new Promise((resolve) => ytCompositeCanvas.toBlob(resolve, 'image/jpeg', 0.88));
                 if (blob) {
                     const seq = ++ytRtmpFrameSeq;
@@ -7031,6 +7296,8 @@
         saveCameraColorProfile({ enabled: Boolean(enabled), preset: nextPreset, auto_wb: true });
     }
 
+    global.onStudioQualityProfileChange = onStudioQualityProfileChange;
+    global.onStudioSharpenToggle = onStudioSharpenToggle;
     global.loadCameraColorProfile = loadCameraColorProfile;
     global.saveCameraColorProfile = saveCameraColorProfile;
     global.selectCameraColorPreset = selectCameraColorPreset;
@@ -7045,6 +7312,7 @@
         } catch (e) {}
 
         initDualCameraMultiview();
+        initStudioAdaptiveEncoder();
         initStudioTelemetryMeters();
         initPhoneAudioMonitor();
         loadCameraColorProfile();
