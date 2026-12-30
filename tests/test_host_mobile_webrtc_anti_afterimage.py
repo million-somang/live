@@ -37,9 +37,11 @@ def test_host_mobile_has_webrtc_turn_anti_blur_and_hd_30fps_pipeline():
         "'image/jpeg', 0.65",
         "HOST_MAX_FRAME_IN_FLIGHT = 1",
         "HOST_FALLBACK_FRAME_INTERVAL_MS = 45",
-        "HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 1000",
+        "HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 2000",
         "hostWebRtcNegotiatingUntil",
         "vTrans.direction = 'sendonly'",
+        "resizeMode: 'crop-and-scale'",
+        "ensureHostWebRtcPortraitOrientation",
         "frameRate: { ideal: 30, max: 30 }",
         "credentials: 'same-origin'",
         "X-CSRF-Token",
@@ -86,7 +88,7 @@ def test_studio_auto_webrtc_retry_and_cache_buster():
     assert proc.returncode == 0, f"JS syntax error in unified_studio_obs.js: {proc.stderr}"
 
     studio_html = _read(STUDIO_HTML_PATH)
-    assert "unified_studio_obs.js?v=20261230h" in studio_html
+    assert "unified_studio_obs.js?v=20261230i" in studio_html
 
 
 def test_nonblocking_ssl_server_avoids_accept_thread_blocking():
@@ -115,5 +117,6 @@ def test_zero_fps_freeze_guards_present():
     hm_html = _read(HOST_MOBILE_PATH)
     assert "isNegotiating ? 250" in hm_html
     assert "vTrans.direction = 'sendonly'" in hm_html
-    assert "vTrans.sender.setStreams(localMediaStream)" in hm_html
+    assert "vTrans.sender.setStreams(outboundStream)" in hm_html
+    assert "intervalMs: 8000" in hm_html
     assert hm_html.index("pc.setRemoteDescription(new RTCSessionDescription(offerSdp))") < hm_html.index("vTrans.sender.replaceTrack(mainVTrack)")

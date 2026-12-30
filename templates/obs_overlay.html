@@ -1240,8 +1240,21 @@
     </div>
 
     <script src="/static/js/studio_common.js"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=2"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=3"></script>
     <script>
+        function overlayObsUrl(path) {
+            const raw = String(path || '').trim();
+            if (!raw) return '';
+            if (/^(?:https?:)?\/\//i.test(raw) || raw.startsWith('data:') || raw.startsWith('blob:')) return raw;
+            if (window.StudioCommon && typeof window.StudioCommon.obsUrl === 'function') {
+                return window.StudioCommon.obsUrl(raw);
+            }
+            const m = String(window.location.pathname || '').match(/^\/([^/]+)\/obs(?:\/|$)/i);
+            const base = (m && m[1] && m[1].toLowerCase() !== 'overlay') ? `/${m[1]}/obs` : '';
+            if (base && raw.startsWith('/api/') && !raw.startsWith(base + '/')) return `${base}${raw}`;
+            return raw;
+        }
+
         const processedOrderIds = new Set();
         let lastLotteryId = null;
         let lastOverlayData = null;
@@ -1300,7 +1313,14 @@
             }
         }
 
+        let lastOvTelemetryPaintMs = 0;
+        let lastOvTelemetryWasIdle = false;
         function animateOverlayTelemetryHud() {
+            const nowMs = performance.now();
+            if (document.visibilityState === 'hidden' || (nowMs - lastOvTelemetryPaintMs) < 75) {
+                requestAnimationFrame(animateOverlayTelemetryHud);
+                return;
+            }
             const st = overlayTelemetryState;
             if (st.targetLevelPct > st.displayLevelPct) {
                 st.displayLevelPct += (st.targetLevelPct - st.displayLevelPct) * 0.42;
@@ -1318,6 +1338,14 @@
 
             const lvl = st.displayLevelPct;
             const pk = st.displayPeakPct;
+            const isIdleNow = (lvl === 0 && pk === 0 && st.targetLevelPct === 0 && st.targetPeakPct === 0);
+            if (isIdleNow && lastOvTelemetryWasIdle) {
+                lastOvTelemetryPaintMs = nowMs;
+                requestAnimationFrame(animateOverlayTelemetryHud);
+                return;
+            }
+            lastOvTelemetryPaintMs = nowMs;
+            lastOvTelemetryWasIdle = isIdleNow;
 
             const track = document.getElementById('ovTelVuTrack');
             if (track) {
@@ -1341,32 +1369,43 @@
             const eqWrap = document.getElementById('ovTelEqBars');
             if (eqWrap) {
                 const bars = eqWrap.children;
-                const phase = performance.now() * 0.016;
+                const phase = nowMs * 0.016;
                 for (let i = 0; i < bars.length; i++) {
                     let hPct = 20;
                     if (lvl > 1.0) {
                         const wave = Math.sin(phase + i * 1.4) * 0.28 + 0.78;
                         hPct = Math.max(20, Math.min(100, Math.round(lvl * wave)));
                     }
-                    bars[i].style.height = hPct + '%';
-                    bars[i].style.backgroundColor = hPct >= 85 ? '#ef4444' : (hPct >= 65 ? '#f59e0b' : '#10b981');
+                    const nextH = hPct + '%';
+                    const nextBg = hPct >= 85 ? '#ef4444' : (hPct >= 65 ? '#f59e0b' : '#10b981');
+                    if (bars[i].style.height !== nextH) bars[i].style.height = nextH;
+                    if (bars[i].style.backgroundColor !== nextBg) bars[i].style.backgroundColor = nextBg;
                 }
             }
 
             const audioTxt = document.getElementById('ovTelAudioText');
             if (audioTxt) {
                 const pct = Math.round(lvl);
-                audioTxt.innerText = `🎤 ${pct}%`;
-                audioTxt.style.color = pct >= 85 ? '#fca5a5' : (pct >= 65 ? '#fde047' : (pct > 1 ? '#34d399' : '#94a3b8'));
+                const nextTxt = `🎤 ${pct}%`;
+                const nextCol = pct >= 85 ? '#fca5a5' : (pct >= 65 ? '#fde047' : (pct > 1 ? '#34d399' : '#94a3b8'));
+                if (audioTxt.innerText !== nextTxt) audioTxt.innerText = nextTxt;
+                if (audioTxt.style.color !== nextCol) audioTxt.style.color = nextCol;
             }
 
             requestAnimationFrame(animateOverlayTelemetryHud);
         }
 
-        // 1초 간격 오버레이 상태 동기화
+        // 오버레이 상태 동기화 (in-flight 가드 및 타임아웃으로 HTTP/1.1 소켓 점유 방지)
+        let overlayDataInFlight = false;
         async function fetchOverlayData() {
+            if (overlayDataInFlight || document.visibilityState === 'hidden') return;
+            overlayDataInFlight = true;
+            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            const timerId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 4000) : null;
             try {
-                const res = await fetch('/api/overlay/data');
+                const res = await fetch(overlayObsUrl('/api/overlay/data'), {
+                    signal: ctrl ? ctrl.signal : undefined
+                });
                 if (!res.ok) return;
                 const data = await res.json();
                 lastOverlayData = data;
@@ -1396,6 +1435,9 @@
                 updateTopWidgetsLayout();
             } catch (err) {
                 // OBS 소스는 콘솔 에러 무시
+            } finally {
+                if (timerId) clearTimeout(timerId);
+                overlayDataInFlight = false;
             }
         }
 
@@ -1686,7 +1728,7 @@
 
         // 루프 시작
         initOverlayTelemetryHud();
-        setInterval(fetchOverlayData, 1000);
+        setInterval(fetchOverlayData, 1500);
         fetchOverlayData();
 
         // ==========================================
@@ -1778,11 +1820,11 @@
                     toggleCamPreview();
                 }
             } else if (currentCamSource === 'mobile') {
-                // 2. 스마트폰 무선 카메라 피드 (WebRTC P2P 초저지연 + MJPEG 폴백)
+                // 2. 스마트폰 무선 카메라 피드 (WebRTC P2P 초저지연 + 경량 after_seq 프레임 펌프 폴백)
                 videoElem.style.display = 'none';
-                streamImg.src = '/api/camera/stream?t=' + Date.now();
                 streamImg.style.display = 'block';
                 isMobileOverlayActive = true;
+                startOverlayFramePump('main', null);
                 connectOverlayMobileWebRtc();
             }
         }
@@ -2219,6 +2261,104 @@
             }
         }
 
+        const overlayFramePumps = {};
+        function stopOverlayFramePump(roleKey) {
+            const p = overlayFramePumps[roleKey];
+            if (!p) return;
+            p.disposed = true;
+            if (p.timerId) clearTimeout(p.timerId);
+            if (p.abortCtrl) { try { p.abortCtrl.abort(); } catch (e) {} }
+            while (p.blobUrls.length) {
+                const u = p.blobUrls.pop();
+                try { URL.revokeObjectURL(u); } catch (e) {}
+            }
+            delete overlayFramePumps[roleKey];
+        }
+        function stopAllOverlayFramePumps() {
+            Object.keys(overlayFramePumps).forEach(stopOverlayFramePump);
+        }
+        function startOverlayFramePump(roleKey, camSlot) {
+            if (isMonitorIframe) return;
+            const imgEl = roleKey === 'sub'
+                ? document.getElementById('overlaySubStreamImg')
+                : document.getElementById('overlayStreamImg');
+            if (!imgEl) return;
+            const existing = overlayFramePumps[roleKey];
+            if (existing && !existing.disposed && existing.camSlot === camSlot) return;
+            stopOverlayFramePump(roleKey);
+
+            const state = {
+                disposed: false,
+                inFlight: false,
+                camSlot: camSlot,
+                lastSeq: null,
+                consecutive204: 0,
+                timerId: null,
+                abortCtrl: null,
+                blobUrls: []
+            };
+            overlayFramePumps[roleKey] = state;
+
+            const scheduleNext = (ms) => {
+                if (state.disposed) return;
+                if (state.timerId) clearTimeout(state.timerId);
+                state.timerId = setTimeout(tick, Math.max(0, ms));
+            };
+            const tick = async () => {
+                if (state.disposed || state.inFlight) return;
+                const videoElem = document.getElementById('overlayCamVideo');
+                const hasLiveWebRtc = (roleKey === 'main' && videoElem && videoElem.srcObject && videoElem.style.display !== 'none' && videoElem.readyState >= 2 && videoElem.videoWidth > 0);
+                if (!isMobileOverlayActive || hasLiveWebRtc || document.visibilityState === 'hidden') {
+                    scheduleNext(800);
+                    return;
+                }
+                state.inFlight = true;
+                const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                state.abortCtrl = ctrl;
+                const watchdog = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 2500) : null;
+                let nextMs = 300;
+                try {
+                    const camParam = (state.camSlot === 1 || state.camSlot === 2) ? `cam=${state.camSlot}&` : '';
+                    const seqParam = state.lastSeq !== null ? `after_seq=${state.lastSeq}&` : '';
+                    const url = overlayObsUrl(`/api/camera/latest-frame?${camParam}${seqParam}t=${Date.now()}`);
+                    const res = await fetch(url, { cache: 'no-store', credentials: 'same-origin', signal: ctrl ? ctrl.signal : undefined });
+                    if (watchdog) clearTimeout(watchdog);
+                    if (state.disposed) return;
+                    const seqHdr = res.headers.get('X-Frame-Seq');
+                    const parsedSeq = (seqHdr !== null && /^\d+$/.test(seqHdr.trim())) ? parseInt(seqHdr.trim(), 10) : null;
+                    const isAct = res.headers.get('X-Camera-Active') === '1';
+                    if (res.status === 204) {
+                        if (parsedSeq !== null) state.lastSeq = parsedSeq;
+                        state.consecutive204 = Math.min(state.consecutive204 + 1, 20);
+                        nextMs = isAct ? (state.consecutive204 <= 2 ? 120 : 350) : 700;
+                    } else if (res.ok && res.status === 200) {
+                        const blob = await res.blob();
+                        if (!state.disposed && blob && blob.size > 0 && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+                            const bUrl = URL.createObjectURL(blob);
+                            imgEl.src = bUrl;
+                            state.blobUrls.push(bUrl);
+                            while (state.blobUrls.length > 2) {
+                                const oldU = state.blobUrls.shift();
+                                setTimeout(() => { try { URL.revokeObjectURL(oldU); } catch (e) {} }, 400);
+                            }
+                            if (parsedSeq !== null) state.lastSeq = parsedSeq;
+                            state.consecutive204 = 0;
+                            nextMs = isAct ? 80 : 600;
+                        }
+                    }
+                } catch (e) {
+                    if (watchdog) clearTimeout(watchdog);
+                    nextMs = 500;
+                } finally {
+                    if (state.abortCtrl === ctrl) state.abortCtrl = null;
+                    state.inFlight = false;
+                    scheduleNext(nextMs);
+                }
+            };
+            tick();
+        }
+        window.addEventListener('beforeunload', stopAllOverlayFramePumps);
+
         let cachedOverlayIceServers = null;
         let cachedOverlayIceTs = 0;
         async function fetchOverlayWebRtcIceServers() {
@@ -2227,7 +2367,7 @@
                 return cachedOverlayIceServers;
             }
             try {
-                const res = await fetch('/api/camera/webrtc/ice-config');
+                const res = await fetch(overlayObsUrl('/api/camera/webrtc/ice-config'));
                 if (res && res.ok) {
                     const data = await res.json();
                     if (data && Array.isArray(data.ice_servers) && data.ice_servers.length > 0) {
@@ -2270,8 +2410,13 @@
 
                 pc.ontrack = (event) => {
                     if (!isMobileOverlayActive) return;
-                    if (event.streams && event.streams[0]) {
-                        videoElem.srcObject = event.streams[0];
+                    const incomingStream = (event.streams && event.streams[0])
+                        ? event.streams[0]
+                        : (event.track ? new MediaStream([event.track]) : null);
+                    if (incomingStream) {
+                        videoElem.muted = true;
+                        videoElem.playsInline = true;
+                        videoElem.srcObject = incomingStream;
                         videoElem.onloadeddata = activateWebRtcVideoIfReady;
                         videoElem.onplaying = activateWebRtcVideoIfReady;
                         videoElem.play().then(activateWebRtcVideoIfReady).catch(() => {});
@@ -2283,9 +2428,7 @@
                     if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
                         stopOverlayMobileWebRtc();
                         videoElem.style.display = 'none';
-                        if (!streamImg.src || !streamImg.src.includes('/api/camera/stream')) {
-                            streamImg.src = '/api/camera/stream?t=' + Date.now();
-                        }
+                        startOverlayFramePump('main', null);
                         streamImg.style.display = 'block';
                         if (overlayWebRtcAttempts < MAX_OVERLAY_WEBRTC_ATTEMPTS) {
                             overlayWebRtcRetryTimer = setTimeout(connectOverlayMobileWebRtc, 3000);
@@ -2310,7 +2453,7 @@
 
                 if (!isMobileOverlayActive || overlayWebRtcPc !== pc) return;
 
-                await fetch('/api/camera/webrtc/offer', {
+                await fetch(overlayObsUrl('/api/camera/webrtc/offer'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -2333,7 +2476,7 @@
                         return;
                     }
                     try {
-                        const res = await fetch('/api/camera/webrtc/answer/' + peerId);
+                        const res = await fetch(overlayObsUrl('/api/camera/webrtc/answer/' + peerId));
                         const data = await res.json();
                         if (data.status === 'answered' && data.sdp) {
                             await pc.setRemoteDescription(new RTCSessionDescription({
@@ -2348,7 +2491,7 @@
                             return;
                         }
                     } catch (e) {}
-                    overlayWebRtcRetryTimer = setTimeout(pollAnswer, 600);
+                    overlayWebRtcRetryTimer = setTimeout(pollAnswer, 700);
                 };
                 pollAnswer();
             } catch (e) {
@@ -2367,7 +2510,7 @@
             if (active) {
                 isMobileOverlayActive = true;
                 overlayWebRtcAttempts = 0;
-                streamImg.src = '/api/camera/stream?t=' + Date.now();
+                startOverlayFramePump('main', null);
                 streamImg.style.display = 'block';
                 videoElem.style.display = 'none';
                 applyBgMode('screen');
@@ -2414,6 +2557,7 @@
 
         function stopAllVideoFeeds() {
             isMobileOverlayActive = false;
+            stopAllOverlayFramePumps();
             stopOverlayMobileWebRtc();
             const videoElem = document.getElementById('overlayCamVideo');
             const streamImg = document.getElementById('overlayStreamImg');
@@ -2481,29 +2625,27 @@
             if (layout === 'split_v') {
                 streamImg.style.top = '0'; streamImg.style.left = '0';
                 streamImg.style.width = '100vw'; streamImg.style.height = '50vh';
-                streamImg.src = '/api/camera/stream?cam=1&t=' + Date.now();
+                startOverlayFramePump('main', 1);
                 subImg.style.display = 'block';
                 subImg.style.top = '50vh'; subImg.style.left = '0';
                 subImg.style.width = '100vw'; subImg.style.height = '50vh';
                 subImg.style.borderRadius = '0'; subImg.style.border = 'none';
                 subImg.style.borderTop = '3px solid #38bdf8';
-                subImg.src = '/api/camera/stream?cam=2&t=' + Date.now();
+                startOverlayFramePump('sub', 2);
             } else if (layout === 'split_h') {
                 streamImg.style.top = '0'; streamImg.style.left = '0';
                 streamImg.style.width = '50vw'; streamImg.style.height = '100vh';
-                streamImg.src = '/api/camera/stream?cam=1&t=' + Date.now();
+                startOverlayFramePump('main', 1);
                 subImg.style.display = 'block';
                 subImg.style.top = '0'; subImg.style.left = '50vw';
                 subImg.style.width = '50vw'; subImg.style.height = '100vh';
                 subImg.style.borderRadius = '0'; subImg.style.border = 'none';
                 subImg.style.borderLeft = '3px solid #38bdf8';
-                subImg.src = '/api/camera/stream?cam=2&t=' + Date.now();
+                startOverlayFramePump('sub', 2);
             } else {
                 streamImg.style.top = '0'; streamImg.style.left = '0';
                 streamImg.style.width = '100vw'; streamImg.style.height = '100vh';
-                if (!streamImg.src || streamImg.src.includes('cam=')) {
-                    streamImg.src = '/api/camera/stream?t=' + Date.now();
-                }
+                startOverlayFramePump('main', null);
                 if (layout === 'pip') {
                     const pos = overlaySwitcherState.pip_position || 'bottom-right';
                     subImg.style.display = 'block';
@@ -2514,8 +2656,9 @@
                     subImg.style.bottom = pos.includes('bottom') ? '14vh' : 'auto';
                     subImg.style.left = pos.includes('left') ? '3.5vw' : 'auto';
                     subImg.style.right = pos.includes('right') ? '3.5vw' : 'auto';
-                    subImg.src = `/api/camera/stream?cam=${subCam}&t=` + Date.now();
+                    startOverlayFramePump('sub', subCam);
                 } else {
+                    stopOverlayFramePump('sub');
                     subImg.style.display = 'none';
                 }
             }
@@ -2524,7 +2667,7 @@
         async function syncOverlayMobileCamAuto() {
             if (isMonitorIframe || activeCamStream) return;
             try {
-                const res = await fetch('/api/camera/host-info');
+                const res = await fetch(overlayObsUrl('/api/camera/host-info'));
                 if (!res.ok) return;
                 const data = await res.json();
                 const isNowActive = !!(data.camera_active || data.vdo_connected);
@@ -2542,7 +2685,7 @@
                         const videoElem = document.getElementById('overlayCamVideo');
                         const hasVideo = videoElem && videoElem.srcObject && videoElem.style.display !== 'none' && videoElem.readyState >= 2 && videoElem.videoWidth > 0;
                         if (!hasVideo && streamImg && (streamImg.style.display === 'none' || !streamImg.src || (streamImg.complete && streamImg.naturalWidth === 0))) {
-                            streamImg.src = '/api/camera/stream?t=' + Date.now();
+                            startOverlayFramePump('main', null);
                             streamImg.style.display = 'block';
                             applyBgMode('screen');
                         }

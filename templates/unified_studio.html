@@ -10,11 +10,11 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <link rel="stylesheet" href="/static/css/light_theme.css">
-    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261229j">
+    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261230i">
     <script src="/static/js/studio_common.js"></script>
-    <script src="/static/js/local_agent_bridge.js?v=20261229f"></script>
+    <script src="/static/js/local_agent_bridge.js?v=20261230i"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=2"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=3"></script>
 </head>
 <body class="font-regular">
     <div id="unifiedStudioShell" class="unified-studio-shell" data-entry-mode="{{ entry_mode|default('unified') }}">
@@ -781,8 +781,8 @@
                                         <span id="cam1ConnStatusText" style="font-size:0.6rem; color:#94a3b8;">대기</span>
                                     </div>
                                     <div style="position:relative; flex:1; min-height:0; background:#020617; overflow:hidden;">
-                                        <video id="cam1MultiviewVideo" style="position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:none;" autoplay playsinline muted></video>
-                                        <img id="cam1MultiviewImg" src="{{ (obs_base_url + '/api/camera/latest-frame?cam=1') if obs_base_url else '/api/camera/latest-frame?cam=1' }}" alt="카메라 1 미리보기" style="position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:block;">
+                                        <video id="cam1MultiviewVideo" style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:none;" autoplay playsinline muted></video>
+                                        <img id="cam1MultiviewImg" src="{{ (obs_base_url + '/api/camera/latest-frame?cam=1') if obs_base_url else '/api/camera/latest-frame?cam=1' }}" alt="카메라 1 미리보기" style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block;">
                                         <div style="position:absolute; bottom:3px; left:3px; right:3px; z-index:2; display:flex; gap:3px;" onclick="event.stopPropagation();">
                                             <button type="button" onclick="openQrModal(1)" style="flex:1; font-size:0.6rem; font-weight:800; padding:2px 4px; border-radius:4px; border:1px solid #38bdf8; background:rgba(15,23,42,0.88); color:#38bdf8; cursor:pointer;">📱 QR</button>
                                             <button type="button" id="btnCam1QuickWebcam" onclick="toggleCamWebcam(1)" style="flex:1; font-size:0.6rem; font-weight:800; padding:2px 4px; border-radius:4px; border:1px solid rgba(255,255,255,0.28); background:rgba(15,23,42,0.88); color:#e2e8f0; cursor:pointer;">💻 웹캠</button>
@@ -798,8 +798,8 @@
                                         <span id="cam2ConnStatusText" style="font-size:0.6rem; color:#94a3b8;">대기</span>
                                     </div>
                                     <div style="position:relative; flex:1; min-height:0; background:#020617; overflow:hidden;">
-                                        <video id="cam2MultiviewVideo" style="position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:none;" autoplay playsinline muted></video>
-                                        <img id="cam2MultiviewImg" src="{{ (obs_base_url + '/api/camera/latest-frame?cam=2') if obs_base_url else '/api/camera/latest-frame?cam=2' }}" alt="카메라 2 미리보기" style="position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:block;">
+                                        <video id="cam2MultiviewVideo" style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:none;" autoplay playsinline muted></video>
+                                        <img id="cam2MultiviewImg" src="{{ (obs_base_url + '/api/camera/latest-frame?cam=2') if obs_base_url else '/api/camera/latest-frame?cam=2' }}" alt="카메라 2 미리보기" style="position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block;">
                                         <div style="position:absolute; bottom:3px; left:3px; right:3px; z-index:2; display:flex; gap:3px;" onclick="event.stopPropagation();">
                                             <button type="button" onclick="openQrModal(2)" style="flex:1; font-size:0.6rem; font-weight:800; padding:2px 4px; border-radius:4px; border:1px solid #38bdf8; background:rgba(15,23,42,0.88); color:#38bdf8; cursor:pointer;">📱 QR</button>
                                             <button type="button" id="btnCam2QuickWebcam" onclick="toggleCamWebcam(2)" style="flex:1; font-size:0.6rem; font-weight:800; padding:2px 4px; border-radius:4px; border:1px solid rgba(255,255,255,0.28); background:rgba(15,23,42,0.88); color:#e2e8f0; cursor:pointer;">💻 웹캠</button>
@@ -3029,13 +3029,13 @@
 
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
-    <script src="/static/js/unified_studio_broadcast.js?v=20261229j"></script>
+    <script src="/static/js/unified_studio_broadcast.js?v=20261230i"></script>
     <script src="/static/js/studio_beauty_filter.js?v=20261230h"></script>
     <script src="/static/js/studio_adaptive_encoder.js?v=20261230d"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261230h"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261230i"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>
-    <script src="/static/js/studio_assist.js?v=20261228d"></script>
+    <script src="/static/js/studio_assist.js?v=20261230i"></script>
 </body>
 </html>

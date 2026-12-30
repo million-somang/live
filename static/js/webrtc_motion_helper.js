@@ -1,10 +1,10 @@
 /**
- * Live Bridge WebRTC Motion, Resolution Defense & Anti-Afterimage Helper
+ * Live Bridge WebRTC Motion, Smooth 25-30FPS & Anti-Afterimage Helper
  * - contentHint = 'motion' for camera video tracks
  * - H.264 codec preference on RTCPeerConnection video transceivers
- * - SDP H.264 min/start/max bitrate boost (no blurry startup ramp)
- * - Dynamic WebRTC sender bitrate / framerate / maintain-resolution degradationPreference
- * - Hardware fast-shutter / 60fps HAL fallback constraints for anti-blur
+ * - SDP H.264 adaptive min/start/max bitrate (0.4~3.5Mbps HD / 0.6~4.5Mbps highRes)
+ * - Dynamic WebRTC sender bitrate / 30fps / maintain-framerate degradationPreference
+ * - Hardware fast-shutter / 60fps HAL fallback constraints preserving portrait aspectRatio/resizeMode
  */
 (function (global) {
     'use strict';
@@ -94,14 +94,14 @@
                 params.encodings = [{}];
             }
             if (highRes) {
-                params.encodings[0].maxBitrate = enabled ? 8000000 : 6000000;
-                params.encodings[0].minBitrate = enabled ? 2500000 : 1500000;
+                params.encodings[0].maxBitrate = enabled ? 4500000 : 3800000;
+                params.encodings[0].minBitrate = 600000;
             } else {
-                params.encodings[0].maxBitrate = enabled ? 5500000 : 4000000;
-                params.encodings[0].minBitrate = enabled ? 1500000 : 1000000;
+                params.encodings[0].maxBitrate = enabled ? 3500000 : 2800000;
+                params.encodings[0].minBitrate = 400000;
             }
             params.encodings[0].maxFramerate = 30;
-            params.degradationPreference = 'maintain-resolution';
+            params.degradationPreference = 'maintain-framerate';
             return Promise.resolve(sender.setParameters(params)).then(() => true).catch(() => false);
         } catch (e) {
             return Promise.resolve(false);
@@ -112,9 +112,9 @@
         if (!sdp || typeof sdp !== 'string') return sdp;
         const opts = options && typeof options === 'object' ? options : {};
         const highRes = Boolean(opts.highRes);
-        const minKbps = highRes ? 2500 : 1500;
-        const startKbps = highRes ? 4500 : 3500;
-        const maxKbps = highRes ? 8000 : 5500;
+        const minKbps = highRes ? 600 : 400;
+        const startKbps = highRes ? 2200 : 1500;
+        const maxKbps = highRes ? 4500 : 3500;
         const bitrateSuffix = `x-google-min-bitrate=${minKbps};x-google-start-bitrate=${startKbps};x-google-max-bitrate=${maxKbps}`;
 
         const eol = sdp.indexOf('\r\n') !== -1 ? '\r\n' : '\n';
@@ -159,8 +159,9 @@
         return finalLines.join(eol);
     }
 
-    async function applyAntiBlurCameraConstraints(track, antiBlurEnabled) {
+    async function applyAntiBlurCameraConstraints(track, antiBlurEnabled, options) {
         const enabled = !!antiBlurEnabled;
+        const opts = options && typeof options === 'object' ? options : {};
         if (!track || typeof track.getCapabilities !== 'function' || typeof track.applyConstraints !== 'function') {
             return {
                 supported: false,
@@ -176,6 +177,57 @@
             caps = {};
         }
 
+        let curSettings = {};
+        try {
+            if (typeof track.getSettings === 'function') {
+                curSettings = track.getSettings() || {};
+            }
+        } catch (e) {
+            curSettings = {};
+        }
+
+        const curW = Number(curSettings.width || 0);
+        const curH = Number(curSettings.height || 0);
+        const preservePortrait = opts.portrait === true || (opts.portrait !== false && curH > 0 && curW > 0 && curH >= curW);
+        const targetAspect = (typeof opts.aspectRatio === 'number' && opts.aspectRatio > 0)
+            ? opts.aspectRatio
+            : (preservePortrait ? (9 / 16) : (curW > 0 && curH > 0 ? (curW / curH) : null));
+        const targetResizeMode = typeof opts.resizeMode === 'string'
+            ? opts.resizeMode
+            : (curSettings.resizeMode || (preservePortrait ? 'crop-and-scale' : ''));
+
+        const applyWithOrientationPreserved = async (extraConstraints) => {
+            const base = {};
+            if (preservePortrait) {
+                base.width = { ideal: curW > 0 ? curW : 720 };
+                base.height = { ideal: curH > 0 ? curH : 1280 };
+            }
+            if (targetAspect) {
+                base.aspectRatio = { ideal: targetAspect };
+            }
+            const withResize = Object.assign({}, base, extraConstraints || {});
+            if (targetResizeMode) {
+                withResize.resizeMode = targetResizeMode;
+            }
+            try {
+                await track.applyConstraints(withResize);
+                return true;
+            } catch (e1) {
+                if (targetResizeMode) {
+                    const withoutResize = Object.assign({}, base, extraConstraints || {});
+                    try {
+                        await track.applyConstraints(withoutResize);
+                        return true;
+                    } catch (e2) {}
+                }
+                if (extraConstraints && Object.keys(extraConstraints).length > 0) {
+                    await track.applyConstraints(extraConstraints);
+                    return true;
+                }
+                throw e1;
+            }
+        };
+
         if (enabled) {
             if (caps.exposureTime && typeof caps.exposureTime.min === 'number' && typeof caps.exposureTime.max === 'number') {
                 try {
@@ -189,7 +241,7 @@
                     } else if (caps.iso && typeof caps.iso.min === 'number' && typeof caps.iso.max === 'number') {
                         adv.iso = Math.min(caps.iso.max, Math.max(caps.iso.min, 400));
                     }
-                    await track.applyConstraints({ advanced: [adv] });
+                    await applyWithOrientationPreserved({ advanced: [adv] });
                     return {
                         supported: true,
                         mode: 'shutter',
@@ -202,7 +254,7 @@
 
             if (caps.frameRate && typeof caps.frameRate.max === 'number' && caps.frameRate.max >= 60) {
                 try {
-                    await track.applyConstraints({ frameRate: { min: 30, ideal: 60, max: 60 } });
+                    await applyWithOrientationPreserved({ frameRate: { min: 30, ideal: 60, max: 60 } });
                     return {
                         supported: true,
                         mode: 'fps60',
@@ -212,7 +264,7 @@
             }
 
             try {
-                await track.applyConstraints({ frameRate: { min: 24, ideal: 30, max: 30 } });
+                await applyWithOrientationPreserved({ frameRate: { min: 24, ideal: 30, max: 30 } });
             } catch (e) {}
 
             return {
@@ -222,11 +274,11 @@
             };
         }
 
-        // Disable anti-blur: restore continuous exposure & 30fps
+        // Disable anti-blur: restore continuous exposure & 30fps while preserving portrait orientation
         const hasContinuous = Array.isArray(caps.exposureMode) && caps.exposureMode.indexOf('continuous') !== -1;
         if (hasContinuous) {
             try {
-                await track.applyConstraints({
+                await applyWithOrientationPreserved({
                     advanced: [{ exposureMode: 'continuous' }],
                     frameRate: { ideal: 30, max: 30 }
                 });
@@ -238,7 +290,7 @@
             } catch (e) {}
         }
         try {
-            await track.applyConstraints({ frameRate: { ideal: 30, max: 30 } });
+            await applyWithOrientationPreserved({ frameRate: { ideal: 30, max: 30 } });
         } catch (e) {}
         return {
             supported: true,

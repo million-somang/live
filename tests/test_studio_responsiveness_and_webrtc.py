@@ -232,26 +232,145 @@ def test_studio_zero_mjpeg_streams_smooth_frames_and_responsive_ui(isolated_serv
                 timeout=8000,
             )
 
-            # Verify UI responsiveness: opening and closing #studioControlModal must finish well under 2s
+            # Verify UI responsiveness across multiple Studio controls/tabs/buttons/modals under live streaming
             t0 = time.monotonic()
-            page.click("#panelObsStudio .controls-pane .studio-tabs .tab-btn[data-studio-tab='tab-screen']", timeout=2000)
-            page.wait_for_selector("#studioControlModal", state="visible", timeout=2000)
-            page.click("#btnCloseStudioControlModal", timeout=2000)
-            page.wait_for_selector("#studioControlModal", state="hidden", timeout=2000)
-            elapsed = time.monotonic() - t0
-            assert elapsed < 2.0, f"Studio modal interaction too slow: {elapsed:.2f}s"
+            for tab_id in ("tab-screen", "tab-widgets", "tab-ticker", "tab-monitoring"):
+                page.click(f"#panelObsStudio .controls-pane .studio-tabs .tab-btn[data-studio-tab='{tab_id}']", timeout=2000)
+                page.wait_for_selector("#studioControlModal", state="visible", timeout=2000)
+                page.click("#btnCloseStudioControlModal", timeout=2000)
+                page.wait_for_selector("#studioControlModal", state="hidden", timeout=2000)
 
-            # Verify beauty cache v2 stays OFF and no /api/camera/stream was ever opened
-            assert stream_requests == [], f"Unexpected infinite MJPEG requests: {stream_requests}"
+            page.click("#btnScenePresetPopover", timeout=2000)
+            page.wait_for_selector("#scenePresetBar", state="visible", timeout=2000)
+            page.click("#btnCloseScenePresetPopover", timeout=2000)
+
+            page.click("#btnQuickProductPicker", timeout=2000)
+            page.wait_for_selector("#quickProductPickerModal", state="visible", timeout=2000)
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#quickProductPickerModal", state="hidden", timeout=2000)
+
+            for layout in ("pip", "split_v", "single"):
+                page.click(f"#btnCamLayout_{layout}", timeout=2000)
+
+            page.click("#btnToggleDualCamCollapse", timeout=2000)
+            page.click("#btnToggleDualCamCollapse", timeout=2000)
+            elapsed = time.monotonic() - t0
+            assert elapsed < 5.0, f"Studio multi-control interaction too slow: {elapsed:.2f}s"
+
+            # Open sibling /host + /overlay/obs tabs on SAME origin and verify Studio stays fast (no 6-socket freeze)
+            overlay_stream_requests = []
+            host_page = context.new_page()
+            overlay_page = context.new_page()
+            overlay_page.on(
+                "request",
+                lambda req: overlay_stream_requests.append(req.url) if "/api/camera/stream" in req.url else None,
+            )
+            host_page.goto(f"{base_url}/host", wait_until="domcontentloaded")
+            overlay_page.goto(f"{base_url}/overlay/obs", wait_until="domcontentloaded")
+            page.wait_for_timeout(1200)
+
+            # Verify Studio API fetch + button click remain responsive with sibling tabs active
+            fetch_probe = page.evaluate(
+                """async () => {
+                    const t0 = performance.now();
+                    const ctrl = new AbortController();
+                    const id = setTimeout(() => ctrl.abort(), 2500);
+                    try {
+                        const r = await fetch('/api/camera/host-info', { signal: ctrl.signal });
+                        clearTimeout(id);
+                        return { ok: r.ok, status: r.status, ms: Math.round(performance.now() - t0) };
+                    } catch (e) {
+                        clearTimeout(id);
+                        return { ok: false, err: String(e), ms: Math.round(performance.now() - t0) };
+                    }
+                }"""
+            )
+            assert fetch_probe["ok"] and fetch_probe["ms"] < 1500, fetch_probe
+            page.click("#btnCamLayout_pip", timeout=2000)
+            page.click("#btnCamLayout_single", timeout=2000)
+
+            # Verify object-fit: cover unified on left & right elements
+            fit_info = page.evaluate(
+                """() => {
+                    const ids = ['monitorVideo', 'monitorStreamImg', 'cam1MultiviewVideo', 'cam1MultiviewImg', 'cam2MultiviewVideo', 'cam2MultiviewImg'];
+                    const out = {};
+                    for (const id of ids) {
+                        const el = document.getElementById(id);
+                        out[id] = el ? getComputedStyle(el).objectFit : null;
+                    }
+                    return out;
+                }"""
+            )
+            for k, v in fit_info.items():
+                assert v == "cover", f"Expected object-fit: cover on #{k}, got {v}"
+
+            # Verify bounded latest-frame request count (no 28 req/sec 204 storm)
+            hits_before = len(latest_frame_hits)
+            page.wait_for_timeout(1500)
+            hits_delta = len(latest_frame_hits) - hits_before
+            assert hits_delta <= 18, f"latest-frame polling storm detected: {hits_delta} reqs in 1.5s"
+
+            # Verify no /api/camera/stream was ever opened by Studio or /overlay/obs
+            assert stream_requests == [], f"Unexpected infinite MJPEG requests in Studio: {stream_requests}"
+            assert overlay_stream_requests == [], f"Unexpected infinite MJPEG requests in Overlay: {overlay_stream_requests}"
             assert len(latest_frame_hits) >= 2
             assert page_errors == [], f"pageerror: {page_errors}"
             assert console_errors == [], f"console.error: {console_errors}"
+            host_page.close()
+            overlay_page.close()
         finally:
             context.close()
             browser.close()
 
 
+def test_mjpeg_stream_per_client_replacement_and_cap(isolated_server):
+    """Same client opening repeated /api/camera/stream slots terminates superseded generators & caps at 2."""
+    _, app = isolated_server
+    client = app.test_client()
+    csrf = _login_admin(client)
+    hdrs = {"X-CSRF-Token": csrf} if csrf else {}
+    client.post("/api/camera/frame?cam=1&seq=1", data=_make_jpeg((10, 200, 50)), content_type="image/jpeg", headers=hdrs)
+    client.post("/api/camera/frame?cam=2&seq=1", data=_make_jpeg((200, 20, 50)), content_type="image/jpeg", headers=hdrs)
+
+    r1 = client.get("/api/camera/stream?cam=1")
+    it1 = iter(r1.response)
+    chunk1 = next(it1)
+    assert b"--frame" in chunk1
+
+    # Opening cam=1 again from the same client must set stop_event on r1's generator
+    r1_new = client.get("/api/camera/stream?cam=1")
+    it1_new = iter(r1_new.response)
+    assert b"--frame" in next(it1_new)
+
+    # r1's generator must terminate promptly instead of looping forever
+    with pytest.raises(StopIteration):
+        for _ in range(5):
+            next(it1)
+
+    # Opening cam=2 (2nd slot) and default main (3rd distinct slot) must evict the oldest (r1_new)
+    r2 = client.get("/api/camera/stream?cam=2")
+    it2 = iter(r2.response)
+    assert b"--frame" in next(it2)
+
+    r3 = client.get("/api/camera/stream")
+    it3 = iter(r3.response)
+    assert b"--frame" in next(it3)
+
+    with pytest.raises(StopIteration):
+        for _ in range(5):
+            next(it1_new)
+
+    r1.close()
+    r1_new.close()
+    r2.close()
+    r3.close()
+
+
 def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
+    helper_js_path = os.path.join(ROOT_DIR, "static", "js", "webrtc_motion_helper.js")
+    with open(helper_js_path, "r", encoding="utf-8") as fp:
+        helper_src = fp.read()
+
     with sync_playwright() as p:
         browser = p.chromium.launch(
             headless=True,
@@ -260,88 +379,351 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
         context = browser.new_context()
         page = context.new_page()
         try:
-            page.set_content("<html><body><video id='rx' autoplay muted playsinline></video><canvas id='tx' width='320' height='180'></canvas></body></html>")
+            page.set_content(
+                "<html><body>"
+                "<video id='rxPortrait' autoplay muted playsinline></video>"
+                "<video id='rxFallback' autoplay muted playsinline></video>"
+                "<canvas id='txPortrait' width='360' height='640'></canvas>"
+                "<canvas id='txLandscapeSrc' width='640' height='360'></canvas>"
+                "<canvas id='txPortraitFallback' width='360' height='640'></canvas>"
+                "</body></html>"
+            )
+            page.add_script_tag(content=helper_src)
             result = page.evaluate(
                 """async () => {
-                    const canvas = document.getElementById('tx');
-                    const ctx = canvas.getContext('2d');
-                    let frame = 0;
-                    const draw = () => {
-                        frame++;
-                        ctx.fillStyle = `rgb(${(frame * 7) % 255}, 90, 200)`;
-                        ctx.fillRect(0, 0, canvas.width, canvas.height);
-                        ctx.fillStyle = '#ffffff';
-                        ctx.font = '24px sans-serif';
-                        ctx.fillText('F' + frame, 20, 90);
+                    // 1. Verify helper maintain-framerate, adaptive 0.4~3.5Mbps / 0.6~4.5Mbps, and portrait constraint preservation
+                    const helper = window.LiveBridgeWebRtcHelper;
+                    let capturedParamsHd = null;
+                    let capturedParamsHigh = null;
+                    const fakeSender = {
+                        getParameters: () => ({ encodings: [{}] }),
+                        setParameters: (p) => { capturedParamsHd = JSON.parse(JSON.stringify(p)); return Promise.resolve(); }
                     };
-                    draw();
-                    const drawTimer = setInterval(draw, 33);
-                    const txStream = canvas.captureStream(30);
-                    const txTrack = txStream.getVideoTracks()[0];
+                    await helper.applyAntiBlurSenderParams(fakeSender, true, { highRes: false });
+                    const fakeSenderHigh = {
+                        getParameters: () => ({ encodings: [{}] }),
+                        setParameters: (p) => { capturedParamsHigh = JSON.parse(JSON.stringify(p)); return Promise.resolve(); }
+                    };
+                    await helper.applyAntiBlurSenderParams(fakeSenderHigh, true, { highRes: true });
 
-                    const rxVideo = document.getElementById('rx');
-                    const offerPc = new RTCPeerConnection({ iceServers: [] });
-                    const answerPc = new RTCPeerConnection({ iceServers: [] });
+                    const appliedConstraintsList = [];
+                    const fakePortraitTrack = {
+                        getCapabilities: () => ({ frameRate: { min: 15, max: 30 } }),
+                        getSettings: () => ({ width: 720, height: 1280, resizeMode: 'crop-and-scale' }),
+                        applyConstraints: (c) => { appliedConstraintsList.push(c); return Promise.resolve(); }
+                    };
+                    await helper.applyAntiBlurCameraConstraints(fakePortraitTrack, true, { portrait: true, aspectRatio: 9 / 16, resizeMode: 'crop-and-scale' });
 
-                    offerPc.onicecandidate = (e) => { if (e.candidate) answerPc.addIceCandidate(e.candidate).catch(() => {}); };
-                    answerPc.onicecandidate = (e) => { if (e.candidate) offerPc.addIceCandidate(e.candidate).catch(() => {}); };
-
-                    let ontrackEventStreamsCount = -1;
-                    const videoReady = new Promise((resolve, reject) => {
-                        const timer = setTimeout(() => reject(new Error('timeout waiting for rx video frames')), 8000);
-                        const checkReady = () => {
-                            if (rxVideo.videoWidth > 0 && rxVideo.readyState >= 2) {
-                                clearTimeout(timer);
-                                resolve({ width: rxVideo.videoWidth, height: rxVideo.videoHeight, readyState: rxVideo.readyState });
+                    async function runPeerTest(srcCanvas, rxVideoEl, cropLandscapeToPortrait) {
+                        const ctx = srcCanvas.getContext('2d');
+                        let frame = 0;
+                        let outCanvas = srcCanvas;
+                        let outCtx = ctx;
+                        if (cropLandscapeToPortrait) {
+                            outCanvas = document.getElementById('txPortraitFallback');
+                            outCtx = outCanvas.getContext('2d');
+                        }
+                        const draw = () => {
+                            frame++;
+                            ctx.fillStyle = `rgb(${(frame * 7) % 255}, 90, 200)`;
+                            ctx.fillRect(0, 0, srcCanvas.width, srcCanvas.height);
+                            ctx.fillStyle = '#ffffff';
+                            ctx.font = '24px sans-serif';
+                            ctx.fillText('F' + frame, 20, 90);
+                            if (cropLandscapeToPortrait) {
+                                const vw = srcCanvas.width, vh = srcCanvas.height;
+                                const targetRatio = outCanvas.width / outCanvas.height;
+                                const sw = Math.max(1, Math.round(vh * targetRatio));
+                                const sx = Math.max(0, Math.floor((vw - sw) / 2));
+                                outCtx.drawImage(srcCanvas, sx, 0, sw, vh, 0, 0, outCanvas.width, outCanvas.height);
                             }
                         };
-                        offerPc.ontrack = (event) => {
-                            ontrackEventStreamsCount = event.streams ? event.streams.length : 0;
-                            const incomingStream = (event.streams && event.streams[0])
-                                ? event.streams[0]
-                                : (event.track ? new MediaStream([event.track]) : null);
-                            if (incomingStream) {
-                                rxVideo.muted = true;
-                                rxVideo.playsInline = true;
-                                rxVideo.srcObject = incomingStream;
-                                rxVideo.onloadeddata = checkReady;
-                                rxVideo.onplaying = checkReady;
-                                rxVideo.play().then(checkReady).catch(() => {});
-                            }
-                        };
-                    });
+                        draw();
+                        const drawTimer = setInterval(draw, 33);
+                        const txStream = outCanvas.captureStream(30);
+                        const txTrack = txStream.getVideoTracks()[0];
 
-                    offerPc.addTransceiver('video', { direction: 'recvonly' });
-                    const offer = await offerPc.createOffer();
-                    await offerPc.setLocalDescription(offer);
+                        const offerPc = new RTCPeerConnection({ iceServers: [] });
+                        const answerPc = new RTCPeerConnection({ iceServers: [] });
+                        offerPc.onicecandidate = (e) => { if (e.candidate) answerPc.addIceCandidate(e.candidate).catch(() => {}); };
+                        answerPc.onicecandidate = (e) => { if (e.candidate) offerPc.addIceCandidate(e.candidate).catch(() => {}); };
 
-                    await answerPc.setRemoteDescription(offer);
-                    const transceivers = answerPc.getTransceivers();
-                    const vTrans = transceivers.find((t) => t && ((t.receiver && t.receiver.track && t.receiver.track.kind === 'video') || t.mid === '0'));
-                    vTrans.direction = 'sendonly';
-                    await vTrans.sender.replaceTrack(txTrack);
-                    const hasSetStreams = typeof vTrans.sender.setStreams === 'function';
-                    if (hasSetStreams) {
-                        vTrans.sender.setStreams(txStream);
+                        const videoReady = new Promise((resolve, reject) => {
+                            const timer = setTimeout(() => reject(new Error('timeout waiting for rx video frames')), 8000);
+                            const checkReady = () => {
+                                if (rxVideoEl.videoWidth > 0 && rxVideoEl.readyState >= 2) {
+                                    clearTimeout(timer);
+                                    resolve({ width: rxVideoEl.videoWidth, height: rxVideoEl.videoHeight, readyState: rxVideoEl.readyState });
+                                }
+                            };
+                            offerPc.ontrack = (event) => {
+                                const incomingStream = (event.streams && event.streams[0])
+                                    ? event.streams[0]
+                                    : (event.track ? new MediaStream([event.track]) : null);
+                                if (incomingStream) {
+                                    rxVideoEl.muted = true;
+                                    rxVideoEl.playsInline = true;
+                                    rxVideoEl.srcObject = incomingStream;
+                                    rxVideoEl.onloadeddata = checkReady;
+                                    rxVideoEl.onplaying = checkReady;
+                                    rxVideoEl.play().then(checkReady).catch(() => {});
+                                }
+                            };
+                        });
+
+                        offerPc.addTransceiver('video', { direction: 'recvonly' });
+                        const offer = await offerPc.createOffer();
+                        await offerPc.setLocalDescription(offer);
+
+                        await answerPc.setRemoteDescription(offer);
+                        const transceivers = answerPc.getTransceivers();
+                        const vTrans = transceivers.find((t) => t && ((t.receiver && t.receiver.track && t.receiver.track.kind === 'video') || t.mid === '0'));
+                        vTrans.direction = 'sendonly';
+                        await vTrans.sender.replaceTrack(txTrack);
+                        if (typeof vTrans.sender.setStreams === 'function') {
+                            vTrans.sender.setStreams(txStream);
+                        }
+                        const answer = await answerPc.createAnswer();
+                        await answerPc.setLocalDescription(answer);
+                        await offerPc.setRemoteDescription(answer);
+
+                        const info = await videoReady;
+                        clearInterval(drawTimer);
+                        txStream.getTracks().forEach((t) => t.stop());
+                        offerPc.close();
+                        answerPc.close();
+                        return info;
                     }
-                    const answer = await answerPc.createAnswer();
-                    await answerPc.setLocalDescription(answer);
-                    await offerPc.setRemoteDescription(answer);
 
-                    const info = await videoReady;
-                    clearInterval(drawTimer);
-                    txStream.getTracks().forEach((t) => t.stop());
-                    offerPc.close();
-                    answerPc.close();
+                    const portraitNative = await runPeerTest(
+                        document.getElementById('txPortrait'),
+                        document.getElementById('rxPortrait'),
+                        false
+                    );
+                    const portraitFallback = await runPeerTest(
+                        document.getElementById('txLandscapeSrc'),
+                        document.getElementById('rxFallback'),
+                        true
+                    );
                     return {
-                        ...info,
-                        hasSetStreams,
-                        ontrackEventStreamsCount,
+                        capturedParamsHd,
+                        capturedParamsHigh,
+                        appliedConstraintsList,
+                        portraitNative,
+                        portraitFallback
                     };
                 }"""
             )
-            assert result["width"] == 320 and result["height"] == 180, result
-            assert result["readyState"] >= 2, result
+            assert result["capturedParamsHd"]["degradationPreference"] == "maintain-framerate"
+            assert result["capturedParamsHd"]["encodings"][0]["minBitrate"] == 400000
+            assert result["capturedParamsHd"]["encodings"][0]["maxBitrate"] == 3500000
+            assert result["capturedParamsHd"]["encodings"][0]["maxFramerate"] == 30
+            assert result["capturedParamsHigh"]["encodings"][0]["minBitrate"] == 600000
+            assert result["capturedParamsHigh"]["encodings"][0]["maxBitrate"] == 4500000
+
+            assert len(result["appliedConstraintsList"]) >= 1
+            first_c = result["appliedConstraintsList"][0]
+            assert first_c.get("resizeMode") == "crop-and-scale"
+            assert abs(first_c.get("aspectRatio", {}).get("ideal", 0) - (9 / 16)) < 0.01
+
+            assert result["portraitNative"]["width"] == 360 and result["portraitNative"]["height"] == 640
+            assert result["portraitFallback"]["width"] == 360 and result["portraitFallback"]["height"] == 640
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_studio_left_right_multiview_webrtc_sync_cover_stats_and_disconnect_fallback(isolated_server):
+    """Real Playwright Chromium E2E on /live-studio with live WebRTC sender peer answering Studio's offer:
+    - Left #cam1MultiviewVideo and right #monitorVideo bind the IDENTICAL MediaStream
+    - #cam1MultiviewImg is hidden while WebRTC is live; both sides use object-fit: cover & portrait 9:16
+    - Left card #cam1ConnStatusText displays real pc.getStats() WebRTC FPS & resolution badge
+    - toggleMirror() syncs .mirrored on both #monitorVideo and #cam1MultiviewVideo
+    - Disconnecting sender peer restores #cam1MultiviewImg cleanly
+    """
+    base_url, app = isolated_server
+    client = app.test_client()
+    csrf = _login_admin(client)
+    hdrs = {"X-CSRF-Token": csrf} if csrf else {}
+
+    # Seed cam 1 active frame so Studio triggers connectStudioMobileWebRtc()
+    r_up = client.post("/api/camera/frame?cam=1&seq=1", data=_make_jpeg((40, 120, 220), size=(360, 640)), content_type="image/jpeg", headers=hdrs)
+    assert r_up.status_code == 200
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(
+            headless=True,
+            args=["--autoplay-policy=no-user-gesture-required"],
+        )
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        studio_page = context.new_page()
+        sender_page = context.new_page()
+        page_errors = []
+        studio_page.on("pageerror", lambda err: page_errors.append(str(err)))
+        try:
+            _login_admin(studio_page, base_url)
+            studio_page.goto(f"{base_url}/live-studio", wait_until="domcontentloaded")
+            studio_page.wait_for_selector("#unifiedWorkspace")
+
+            # Open sender page on same origin and run a real WebRTC answerer loop against /api/camera/webrtc/offers?cam=1
+            sender_page.goto(f"{base_url}/portal", wait_until="domcontentloaded")
+            sender_page.evaluate(
+                """() => {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 360;
+                    canvas.height = 640;
+                    document.body.appendChild(canvas);
+                    const ctx = canvas.getContext('2d');
+                    let f = 0;
+                    const draw = () => {
+                        f++;
+                        ctx.fillStyle = `rgb(${(f * 13) % 255}, 110, 210)`;
+                        ctx.fillRect(0, 0, canvas.width, canvas.height);
+                        ctx.fillStyle = '#fff';
+                        ctx.font = '32px sans-serif';
+                        ctx.fillText('PORTRAIT ' + f, 30, 320);
+                    };
+                    draw();
+                    window.__txTimer = setInterval(draw, 33);
+                    const txStream = canvas.captureStream(30);
+                    window.__txStream = txStream;
+                    window.__txPeers = [];
+                    const answered = new Set();
+
+                    const getCsrf = () => {
+                        const m = document.querySelector('meta[name="csrf-token"]');
+                        return (m && m.getAttribute('content')) || window.__CSRF_TOKEN__ || '';
+                    };
+
+                    window.__txPoll = setInterval(async () => {
+                        try {
+                            const r = await fetch('/api/camera/webrtc/offers?cam=1', { credentials: 'same-origin' });
+                            if (!r.ok) return;
+                            const data = await r.json();
+                            const offers = (data && data.offers) || [];
+                            for (const item of offers) {
+                                if (!item || !item.peer_id || !item.offer || answered.has(item.peer_id)) continue;
+                                answered.add(item.peer_id);
+                                const pc = new RTCPeerConnection({ iceServers: [] });
+                                window.__txPeers.push(pc);
+                                await pc.setRemoteDescription(new RTCSessionDescription(item.offer));
+                                const vt = txStream.getVideoTracks()[0];
+                                const vTrans = (pc.getTransceivers() || []).find(t => t && ((t.receiver && t.receiver.track && t.receiver.track.kind === 'video') || t.mid === '0'));
+                                if (vTrans && vTrans.sender) {
+                                    vTrans.direction = 'sendonly';
+                                    await vTrans.sender.replaceTrack(vt);
+                                    if (typeof vTrans.sender.setStreams === 'function') vTrans.sender.setStreams(txStream);
+                                } else {
+                                    pc.addTrack(vt, txStream);
+                                }
+                                const ans = await pc.createAnswer();
+                                await pc.setLocalDescription(ans);
+                                await new Promise((resolve) => {
+                                    if (pc.iceGatheringState === 'complete') return resolve();
+                                    const t = setTimeout(resolve, 1500);
+                                    pc.onicegatheringstatechange = () => {
+                                        if (pc.iceGatheringState === 'complete') { clearTimeout(t); resolve(); }
+                                    };
+                                });
+                                const h = { 'Content-Type': 'application/json' };
+                                const tok = getCsrf();
+                                if (tok) h['X-CSRF-Token'] = tok;
+                                await fetch('/api/camera/webrtc/answer?cam=1', {
+                                    method: 'POST',
+                                    credentials: 'same-origin',
+                                    headers: h,
+                                    body: JSON.stringify({ peer_id: item.peer_id, cam: 1, answer: pc.localDescription })
+                                });
+                            }
+                        } catch (e) {}
+                    }, 250);
+                }"""
+            )
+
+            # Wait until Studio establishes real WebRTC video on BOTH right #monitorVideo and left #cam1MultiviewVideo
+            studio_page.wait_for_function(
+                """() => {
+                    const mv = document.getElementById('monitorVideo');
+                    const lv = document.getElementById('cam1MultiviewVideo');
+                    const li = document.getElementById('cam1MultiviewImg');
+                    return mv && lv && li
+                        && mv.srcObject && lv.srcObject
+                        && mv.srcObject === lv.srcObject
+                        && mv.style.display === 'block'
+                        && lv.style.display === 'block'
+                        && li.style.display === 'none'
+                        && mv.videoWidth > 0 && mv.videoHeight > mv.videoWidth
+                        && lv.videoWidth > 0 && lv.videoHeight > lv.videoWidth;
+                }""",
+                timeout=15000,
+            )
+
+            # Wait briefly for real pc.getStats() badge update on left card #cam1ConnStatusText
+            studio_page.wait_for_function(
+                """() => {
+                    const el = document.getElementById('cam1ConnStatusText');
+                    return el && el.innerText.includes('⚡') && el.innerText.includes('360×640');
+                }""",
+                timeout=6000,
+            )
+
+            live_state = studio_page.evaluate(
+                """() => {
+                    const mv = document.getElementById('monitorVideo');
+                    const lv = document.getElementById('cam1MultiviewVideo');
+                    const li = document.getElementById('cam1MultiviewImg');
+                    const badge = document.getElementById('cam1ConnStatusText');
+                    return {
+                        sameStream: mv.srcObject === lv.srcObject,
+                        rightDims: [mv.videoWidth, mv.videoHeight],
+                        leftDims: [lv.videoWidth, lv.videoHeight],
+                        rightFit: getComputedStyle(mv).objectFit,
+                        leftFit: getComputedStyle(lv).objectFit,
+                        leftImgHidden: li.style.display === 'none',
+                        badgeText: badge ? badge.innerText : '',
+                        rtcState: window.__getStudioWebRtcState ? window.__getStudioWebRtcState() : null,
+                    };
+                }"""
+            )
+            assert live_state["sameStream"] is True, live_state
+            assert live_state["rightDims"] == [360, 640], live_state
+            assert live_state["leftDims"] == [360, 640], live_state
+            assert live_state["rightFit"] == "cover" and live_state["leftFit"] == "cover", live_state
+            assert live_state["leftImgHidden"] is True, live_state
+            assert "⚡" in live_state["badgeText"] and "360×640" in live_state["badgeText"], live_state
+
+            # Verify mirror toggle syncs BOTH right #monitorVideo and left #cam1MultiviewVideo
+            mirror_synced = studio_page.evaluate(
+                """() => {
+                    window.toggleMirror();
+                    const mv = document.getElementById('monitorVideo');
+                    const lv = document.getElementById('cam1MultiviewVideo');
+                    const bothOn = mv.classList.contains('mirrored') && lv.classList.contains('mirrored');
+                    window.toggleMirror();
+                    const bothOff = !mv.classList.contains('mirrored') && !lv.classList.contains('mirrored');
+                    return { bothOn, bothOff };
+                }"""
+            )
+            assert mirror_synced == {"bothOn": True, "bothOff": True}, mirror_synced
+
+            # Disconnect sender peer and verify clean fallback on left multiview card
+            sender_page.evaluate(
+                """() => {
+                    clearInterval(window.__txPoll);
+                    clearInterval(window.__txTimer);
+                    (window.__txPeers || []).forEach(pc => { try { pc.close(); } catch (e) {} });
+                    if (window.__txStream) window.__txStream.getTracks().forEach(t => t.stop());
+                }"""
+            )
+            studio_page.wait_for_function(
+                """() => {
+                    const lv = document.getElementById('cam1MultiviewVideo');
+                    const li = document.getElementById('cam1MultiviewImg');
+                    return lv && li && !lv.srcObject && lv.style.display === 'none' && li.style.display === 'block';
+                }""",
+                timeout=10000,
+            )
+            assert page_errors == [], f"pageerror: {page_errors}"
         finally:
             context.close()
             browser.close()

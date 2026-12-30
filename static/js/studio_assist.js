@@ -486,7 +486,12 @@
         }
     }
 
+    let preflightInFlight = false;
     async function evaluatePreflightChecks(options = {}) {
+        if (preflightInFlight && !options.showToast) {
+            return latestPreflightResult;
+        }
+        preflightInFlight = true;
         const sig = getClientMediaSignals();
         const qs = new URLSearchParams({
             client_cam: sig.client_cam,
@@ -494,8 +499,12 @@
             client_mic_db: sig.client_mic_db
         }).toString();
 
+        const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const timerId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 4000) : null;
         try {
-            const res = await fetch(`/api/studio/preflight?${qs}`);
+            const res = await fetch(`/api/studio/preflight?${qs}`, {
+                signal: ctrl ? ctrl.signal : undefined
+            });
             if (!res.ok) return latestPreflightResult;
             const data = await res.json();
             latestPreflightResult = data;
@@ -511,6 +520,9 @@
             return data;
         } catch (e) {
             return latestPreflightResult;
+        } finally {
+            if (timerId) clearTimeout(timerId);
+            preflightInFlight = false;
         }
     }
 

@@ -205,8 +205,23 @@
     // 3. /api/camera/host-info 스마트 병합: 로컬 에이전트(방식 1) + 클라우드 서버(방식 2) 동시 감지
     const nativeFetch = window.fetch.bind(window);
 
+    async function nativeFetchWithTimeout(url, init, timeoutMs) {
+        const ms = Number(timeoutMs || 0);
+        if (ms <= 0 || typeof AbortController === 'undefined' || (init && init.signal)) {
+            return nativeFetch(url, init);
+        }
+        const ctrl = new AbortController();
+        const timerId = setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, ms);
+        const nextInit = Object.assign({}, init || {}, { signal: ctrl.signal });
+        try {
+            return await nativeFetch(url, nextInit);
+        } finally {
+            clearTimeout(timerId);
+        }
+    }
+
     async function fetchMergedCameraHostInfo(relPath, init) {
-        const cloudPromise = nativeFetch(withObsBase(relPath), init).then(r => r.ok ? r.json() : null).catch(() => null);
+        const cloudPromise = nativeFetchWithTimeout(withObsBase(relPath), init, 4500).then(r => r.ok ? r.json() : null).catch(() => null);
         if (!bridgeState.connected) {
             const cloudData = await cloudPromise;
             if (cloudData && cloudData.local_bridge_connected && cloudData.local_ip) {
@@ -231,11 +246,11 @@
         const localUrl = buildLocalAgentUrl(relPath);
         const hostHdrs = new Headers();
         applyLocalBridgeHeaders(hostHdrs);
-        const localPromise = nativeFetch(localUrl, {
+        const localPromise = nativeFetchWithTimeout(localUrl, {
             method: 'GET',
             mode: 'cors',
             headers: hostHdrs,
-        }).then(r => r.ok ? r.json() : null).catch(() => null);
+        }, 1200).then(r => r.ok ? r.json() : null).catch(() => null);
 
         const [cloudData, localData] = await Promise.all([cloudPromise, localPromise]);
         if (!localData && cloudData) {
@@ -423,7 +438,7 @@
     }
 
     async function fetchMergedYouTubeStatus(relPath, init) {
-        const cloudPromise = nativeFetch(withObsBase(relPath), init).then(r => r.ok ? r.json() : null).catch(() => null);
+        const cloudPromise = nativeFetchWithTimeout(withObsBase(relPath), init, 4500).then(r => r.ok ? r.json() : null).catch(() => null);
         if (!bridgeState.connected) {
             const cloudData = await cloudPromise;
             return new Response(JSON.stringify(cloudData || { status: 'error' }), {
@@ -435,11 +450,11 @@
         const localUrl = buildLocalAgentUrl(relPath);
         const statusHdrs = new Headers();
         applyLocalBridgeHeaders(statusHdrs);
-        const localPromise = nativeFetch(localUrl, {
+        const localPromise = nativeFetchWithTimeout(localUrl, {
             method: 'GET',
             mode: 'cors',
             headers: statusHdrs,
-        }).then(r => r.ok ? r.json() : null).catch(() => null);
+        }, 1200).then(r => r.ok ? r.json() : null).catch(() => null);
 
         const [cloudData, localData] = await Promise.all([cloudPromise, localPromise]);
         if (localData && !cloudData) {
@@ -548,7 +563,7 @@
                     nextInit.headers = hdrs;
                     nextInit.mode = 'cors';
                     try {
-                        const localRes = await nativeFetch(targetLocalUrl, nextInit);
+                        const localRes = await nativeFetchWithTimeout(targetLocalUrl, nextInit, 3500);
                         if (localRes && localRes.ok) {
                             triggerCloudChatSyncForLocalRtmp(relPath, init);
                             return localRes;
@@ -628,7 +643,7 @@
         // 서버 간 역방향 브릿지(/api/agent/bridge-sync) 상태를 우선 확인하여 불필요한 127.0.0.1:5443 TLS 실패 소켓 생성을 방지
         if (window.location.protocol === 'http:' && isRemoteCloudHost) {
             try {
-                const rInfo = await nativeFetch(withObsBase('/api/camera/host-info'));
+                const rInfo = await nativeFetchWithTimeout(withObsBase('/api/camera/host-info'), {}, 2500);
                 if (rInfo.ok) {
                     const dInfo = await rInfo.json();
                     if (dInfo && dInfo.local_bridge_connected && dInfo.local_ip) {
@@ -678,15 +693,11 @@
         }
         for (const base of candidates) {
             try {
-                const ctrl = new AbortController();
-                const timer = setTimeout(() => ctrl.abort(), 1200);
-                const res = await nativeFetch(`${base}/api/agent/health?agent_bridge=1`, {
+                const res = await nativeFetchWithTimeout(`${base}/api/agent/health?agent_bridge=1`, {
                     method: 'GET',
                     mode: 'cors',
-                    signal: ctrl.signal,
-                });
-                clearTimeout(timer);
-                if (res.ok) {
+                }, 500);
+                if (res && res.ok) {
                     const data = await res.json();
                     const isRealAgent = Boolean(data && (data.service === 'live_bridge_agent' || (data.status === 'ok' && data.local_ip)));
                     if (isRealAgent) {

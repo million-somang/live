@@ -2200,6 +2200,16 @@ body {
     text-overflow: ellipsis;
 }
 
+.multiview-cam-card video,
+.multiview-cam-card img {
+    object-fit: cover;
+}
+
+.multiview-cam-card video.mirrored,
+.multiview-cam-card img.mirrored {
+    transform: scaleX(-1);
+}
+
 .monitor-right-column {
     flex: 1;
     min-width: 0;

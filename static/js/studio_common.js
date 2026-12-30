@@ -47,7 +47,10 @@
         }
         var pathname = (global.location && global.location.pathname) ? String(global.location.pathname) : '';
         var m = pathname.match(/^\/([^/]+)\/obs(?:\/|$)/i);
-        return m ? '/' + m[1] + '/obs' : '';
+        if (m && m[1] && m[1].toLowerCase() !== 'overlay') {
+            return '/' + m[1] + '/obs';
+        }
+        return '';
     }
 
     function obsUrl(path) {

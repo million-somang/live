@@ -24,44 +24,57 @@
     }
 
     async function safeFetchJson(url, options) {
-        if (global.StudioCommon && typeof global.StudioCommon.studioFetchJson === 'function') {
-            return await global.StudioCommon.studioFetchJson(url, options);
-        }
         const opts = Object.assign({}, options || {});
-        const res = await global.fetch(url, opts);
-        const ct = (res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '').toLowerCase();
-        let data = null;
-        if (ct.includes('application/json')) {
-            try {
-                data = await res.json();
-            } catch (e) {
-                data = { status: 'error', message: `서버 응답 JSON 파싱 오류 (${res.status || 0})` };
+        const timeoutMs = Number(opts.timeoutMs || 0);
+        delete opts.timeoutMs;
+        let ctrl = null;
+        let timerId = null;
+        if (timeoutMs > 0 && !opts.signal && typeof AbortController !== 'undefined') {
+            ctrl = new AbortController();
+            opts.signal = ctrl.signal;
+            timerId = setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, timeoutMs);
+        }
+        try {
+            if (global.StudioCommon && typeof global.StudioCommon.studioFetchJson === 'function') {
+                return await global.StudioCommon.studioFetchJson(url, opts);
             }
-        } else {
-            let text = '';
-            try {
-                text = await res.text();
-            } catch (e2) {
-                text = '';
-            }
-            if (text) {
+            const res = await global.fetch(url, opts);
+            const ct = (res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '').toLowerCase();
+            let data = null;
+            if (ct.includes('application/json')) {
                 try {
-                    data = JSON.parse(text);
-                } catch (e3) {
-                    const trimmed = text.trim();
-                    data = {
-                        status: 'error',
-                        message: trimmed.startsWith('<') ? `서버 오류 (${res.status || 0})` : trimmed.slice(0, 200)
-                    };
+                    data = await res.json();
+                } catch (e) {
+                    data = { status: 'error', message: `서버 응답 JSON 파싱 오류 (${res.status || 0})` };
+                }
+            } else {
+                let text = '';
+                try {
+                    text = await res.text();
+                } catch (e2) {
+                    text = '';
+                }
+                if (text) {
+                    try {
+                        data = JSON.parse(text);
+                    } catch (e3) {
+                        const trimmed = text.trim();
+                        data = {
+                            status: 'error',
+                            message: trimmed.startsWith('<') ? `서버 오류 (${res.status || 0})` : trimmed.slice(0, 200)
+                        };
+                    }
                 }
             }
+            return {
+                ok: res.ok,
+                status: res.status,
+                res: res,
+                data: (data && typeof data === 'object') ? data : {}
+            };
+        } finally {
+            if (timerId) clearTimeout(timerId);
         }
-        return {
-            ok: res.ok,
-            status: res.status,
-            res: res,
-            data: (data && typeof data === 'object') ? data : {}
-        };
     }
 
     // 전역 상태 (인라인 핸들러 호환을 위해 window 프로퍼티와 동기화)
@@ -1684,7 +1697,7 @@
         }
         isFetchingDashboard = true;
         try {
-            const { ok, data } = await safeFetchJson('/api/dashboard-summary?limit=500');
+            const { ok, data } = await safeFetchJson('/api/dashboard-summary?limit=500', { timeoutMs: 4500 });
             if (!ok) return;
 
             let didForceReset = false;
@@ -2896,9 +2909,12 @@
         banner.style.display = 'flex';
     }
 
+    let isSyncingHostMonitor = false;
     async function syncHostStudioMonitor() {
+        if (isSyncingHostMonitor) return;
+        isSyncingHostMonitor = true;
         try {
-            const { ok, data } = await safeFetchJson('/api/host/data?source=studio');
+            const { ok, data } = await safeFetchJson('/api/host/data?source=studio', { timeoutMs: 4500 });
             if (!ok) return;
 
             if (Object.prototype.hasOwnProperty.call(data, 'host_tip')) {
@@ -2971,7 +2987,9 @@
                 dot.style.background = hasActive ? '#ef4444' : '#10b981';
                 dot.style.boxShadow = hasActive ? '0 0 8px #ef4444' : 'none';
             }
-        } catch (e) {}
+        } catch (e) {} finally {
+            isSyncingHostMonitor = false;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -3655,7 +3673,7 @@
         loadAutoReplyState();
         fetchDashboardData();
         syncHostStudioMonitor();
-        setInterval(fetchDashboardData, 1000);
-        setInterval(syncHostStudioMonitor, 1500);
+        setInterval(fetchDashboardData, 1500);
+        setInterval(syncHostStudioMonitor, 2500);
     });
 })(window);

@@ -547,6 +547,13 @@
     let userManuallyDisabledMobileCam = false;
     let cachedStudioIceServers = null;
     let cachedStudioIceTs = 0;
+    let studioWebRtcStream = null;
+    let studioWebRtcCamSlot = 1;
+    let studioWebRtcStatsTimer = null;
+    let studioWebRtcStatsInFlight = false;
+    let studioWebRtcLiveStats = null;
+    let studioWebRtcPrevFrames = 0;
+    let studioWebRtcPrevStatsTs = 0;
 
     async function fetchStudioWebRtcIceServers() {
         const fallback = [
@@ -557,7 +564,7 @@
             return cachedStudioIceServers;
         }
         try {
-            const { ok, data } = await safeFetchJson(resolveCameraUrl('/api/camera/webrtc/ice-config'));
+            const { ok, data } = await safeFetchJson(resolveCameraUrl('/api/camera/webrtc/ice-config'), { timeoutMs: 4500 });
             if (ok && data && Array.isArray(data.ice_servers) && data.ice_servers.length > 0) {
                 cachedStudioIceServers = data.ice_servers;
                 cachedStudioIceTs = Date.now();
@@ -567,15 +574,147 @@
         return fallback;
     }
 
+    function syncMultiviewWebRtcBinding(camSlot, stream) {
+        const targetSlot = Number(camSlot) === 2 ? 2 : 1;
+        const hasLiveStream = Boolean(stream && _isMediaStreamLive(stream));
+        [1, 2].forEach((slot) => {
+            const mvVid = document.getElementById(slot === 1 ? 'cam1MultiviewVideo' : 'cam2MultiviewVideo');
+            const mvImg = document.getElementById(slot === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
+            const localWc = slot === 1 ? cam1LocalWebcamStream : cam2LocalWebcamStream;
+            if (localWc && _isMediaStreamLive(localWc)) {
+                return;
+            }
+            if (slot === targetSlot && hasLiveStream && mvVid) {
+                mvVid.muted = true;
+                mvVid.playsInline = true;
+                mvVid.style.objectFit = 'cover';
+                if (mvVid.srcObject !== stream) {
+                    mvVid.srcObject = stream;
+                    try {
+                        const p = mvVid.play();
+                        if (p && typeof p.catch === 'function') p.catch(() => {});
+                    } catch (e) {}
+                }
+                mvVid.style.display = 'block';
+                mvVid.classList.toggle('mirrored', !!isMirrored);
+                if (mvImg) mvImg.style.display = 'none';
+            } else {
+                if (mvVid && mvVid.srcObject && mvVid.srcObject !== localWc) {
+                    mvVid.srcObject = null;
+                    mvVid.style.display = 'none';
+                    mvVid.classList.remove('mirrored');
+                }
+                if (mvImg && mvImg.style.display === 'none') {
+                    mvImg.style.display = 'block';
+                }
+            }
+        });
+    }
+
+    function formatStudioWebRtcStatsBadge(statsObj) {
+        if (!statsObj) return '';
+        const fpsNum = Math.max(0, Math.round(Number(statsObj.fps || 0)));
+        const w = Number(statsObj.width || 0);
+        const h = Number(statsObj.height || 0);
+        if (w > 0 && h > 0) {
+            return `⚡ ${fpsNum}f (${w}×${h})`;
+        }
+        return `⚡ ${fpsNum}f`;
+    }
+
+    function renderStudioWebRtcLiveBadge() {
+        if (!studioWebRtcLiveStats || (Date.now() - studioWebRtcLiveStats.updatedAt) >= 5000) return;
+        const slot = Number(studioWebRtcLiveStats.camSlot) === 2 ? 2 : 1;
+        const localWc = slot === 1 ? cam1LocalWebcamStream : cam2LocalWebcamStream;
+        if (localWc && _isMediaStreamLive(localWc)) return;
+        const el = document.getElementById(slot === 1 ? 'cam1ConnStatusText' : 'cam2ConnStatusText');
+        if (!el) return;
+        el.innerText = formatStudioWebRtcStatsBadge(studioWebRtcLiveStats);
+        el.style.color = '#10b981';
+    }
+
+    function stopStudioWebRtcStatsPolling() {
+        if (studioWebRtcStatsTimer) {
+            clearInterval(studioWebRtcStatsTimer);
+            studioWebRtcStatsTimer = null;
+        }
+        studioWebRtcStatsInFlight = false;
+        studioWebRtcLiveStats = null;
+        studioWebRtcPrevFrames = 0;
+        studioWebRtcPrevStatsTs = 0;
+    }
+
+    function startStudioWebRtcStatsPolling(pc, camSlot, videoEl) {
+        stopStudioWebRtcStatsPolling();
+        if (!pc || typeof pc.getStats !== 'function') return;
+        const slot = Number(camSlot) === 2 ? 2 : 1;
+        const pollOnce = async () => {
+            if (studioWebRtcPc !== pc || studioWebRtcStatsInFlight) return;
+            studioWebRtcStatsInFlight = true;
+            try {
+                const stats = await pc.getStats();
+                if (studioWebRtcPc !== pc || !stats) return;
+                let fpsVal = 0;
+                let frameW = 0;
+                let frameH = 0;
+                let framesDecoded = 0;
+                let foundVideoInbound = false;
+                stats.forEach((rep) => {
+                    if (!rep || rep.type !== 'inbound-rtp') return;
+                    const kind = rep.kind || rep.mediaType || '';
+                    if (kind !== 'video') return;
+                    foundVideoInbound = true;
+                    if (typeof rep.framesPerSecond === 'number' && Number.isFinite(rep.framesPerSecond) && rep.framesPerSecond >= 0) {
+                        fpsVal = rep.framesPerSecond;
+                    }
+                    if (typeof rep.framesDecoded === 'number' && Number.isFinite(rep.framesDecoded)) {
+                        framesDecoded = rep.framesDecoded;
+                    }
+                    if (typeof rep.frameWidth === 'number' && rep.frameWidth > 0) frameW = rep.frameWidth;
+                    if (typeof rep.frameHeight === 'number' && rep.frameHeight > 0) frameH = rep.frameHeight;
+                });
+                const nowMs = Date.now();
+                if (foundVideoInbound) {
+                    if (fpsVal <= 0 && studioWebRtcPrevStatsTs > 0 && framesDecoded >= studioWebRtcPrevFrames) {
+                        const dtSec = (nowMs - studioWebRtcPrevStatsTs) / 1000;
+                        if (dtSec > 0.1) {
+                            fpsVal = (framesDecoded - studioWebRtcPrevFrames) / dtSec;
+                        }
+                    }
+                    studioWebRtcPrevFrames = framesDecoded;
+                    studioWebRtcPrevStatsTs = nowMs;
+                    if (!frameW && videoEl && videoEl.videoWidth > 0) frameW = videoEl.videoWidth;
+                    if (!frameH && videoEl && videoEl.videoHeight > 0) frameH = videoEl.videoHeight;
+                    studioWebRtcLiveStats = {
+                        camSlot: slot,
+                        fps: Math.max(0, Math.round(fpsVal * 10) / 10),
+                        width: frameW,
+                        height: frameH,
+                        updatedAt: nowMs
+                    };
+                    renderStudioWebRtcLiveBadge();
+                }
+            } catch (e) {} finally {
+                studioWebRtcStatsInFlight = false;
+            }
+        };
+        pollOnce();
+        studioWebRtcStatsTimer = setInterval(pollOnce, 1500);
+    }
+
     function stopStudioMobileWebRtc() {
         if (studioWebRtcRetryTimer) {
             clearTimeout(studioWebRtcRetryTimer);
             studioWebRtcRetryTimer = null;
         }
+        stopStudioWebRtcStatsPolling();
+        const prevSlot = studioWebRtcCamSlot;
+        studioWebRtcStream = null;
         if (studioWebRtcPc) {
             try { studioWebRtcPc.close(); } catch (e) {}
             studioWebRtcPc = null;
         }
+        syncMultiviewWebRtcBinding(prevSlot, null);
     }
 
     async function connectStudioMobileWebRtc() {
@@ -587,6 +726,8 @@
         const video = document.getElementById('monitorVideo');
         const img = document.getElementById('monitorStreamImg');
         if (!video || !img) return;
+        const activeMainCam = camSwitcherState.active_main_cam ? Number(camSwitcherState.active_main_cam) : 1;
+        studioWebRtcCamSlot = activeMainCam;
         const peerId = 'studio_' + Math.random().toString(36).substring(2, 9);
 
         try {
@@ -601,9 +742,23 @@
                 if (video.videoWidth > 0 && video.readyState >= 2) {
                     connected = true;
                     studioWebRtcAttempts = 0;
+                    studioWebRtcStream = video.srcObject || studioWebRtcStream;
+                    studioWebRtcCamSlot = activeMainCam;
+                    video.style.objectFit = 'cover';
+                    video.classList.toggle('mirrored', !!isMirrored);
                     video.style.display = 'block';
                     img.src = '';
                     img.style.display = 'none';
+                    syncMultiviewWebRtcBinding(activeMainCam, studioWebRtcStream);
+                    studioWebRtcLiveStats = {
+                        camSlot: activeMainCam,
+                        fps: 30,
+                        width: video.videoWidth || 0,
+                        height: video.videoHeight || 0,
+                        updatedAt: Date.now()
+                    };
+                    renderStudioWebRtcLiveBadge();
+                    startStudioWebRtcStatsPolling(pc, activeMainCam, video);
                     toast('⚡ 스마트폰 초저지연 카메라 연결이 완료되었습니다.');
                     if (typeof pc.getStats === 'function') {
                         pc.getStats().then((stats) => {
@@ -624,16 +779,21 @@
             };
 
             pc.ontrack = (event) => {
-                if (!isMobileActive) return;
+                if (!isMobileActive || studioWebRtcPc !== pc) return;
                 const incomingStream = (event.streams && event.streams[0])
                     ? event.streams[0]
                     : (event.track ? new MediaStream([event.track]) : null);
                 if (incomingStream) {
+                    studioWebRtcStream = incomingStream;
+                    studioWebRtcCamSlot = activeMainCam;
                     video.muted = true;
                     video.playsInline = true;
+                    video.style.objectFit = 'cover';
+                    video.classList.toggle('mirrored', !!isMirrored);
                     video.srcObject = incomingStream;
                     video.onloadeddata = activateStudioWebRtcVideoIfReady;
                     video.onplaying = activateStudioWebRtcVideoIfReady;
+                    syncMultiviewWebRtcBinding(activeMainCam, incomingStream);
                     video.play().then(activateStudioWebRtcVideoIfReady).catch(() => {});
                 }
             };
@@ -684,17 +844,23 @@
             });
 
             if (!isMobileActive || studioWebRtcPc !== pc) return;
-            const activeMainCam = camSwitcherState.active_main_cam ? Number(camSwitcherState.active_main_cam) : 1;
-            await fetch(resolveCameraUrl(`/api/camera/webrtc/offer?cam=${activeMainCam}`, activeMainCam), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    peer_id: peerId,
-                    cam: activeMainCam,
-                    sdp: pc.localDescription.sdp,
-                    type: pc.localDescription.type
-                })
-            });
+            const offerCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            const offerTimer = offerCtrl ? setTimeout(() => { try { offerCtrl.abort(); } catch (e) {} }, 4500) : null;
+            try {
+                await fetch(resolveCameraUrl(`/api/camera/webrtc/offer?cam=${activeMainCam}`, activeMainCam), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: offerCtrl ? offerCtrl.signal : undefined,
+                    body: JSON.stringify({
+                        peer_id: peerId,
+                        cam: activeMainCam,
+                        sdp: pc.localDescription.sdp,
+                        type: pc.localDescription.type
+                    })
+                });
+            } finally {
+                if (offerTimer) clearTimeout(offerTimer);
+            }
 
             const startWait = Date.now();
             const pollAnswer = async () => {
@@ -709,7 +875,7 @@
                     return;
                 }
                 try {
-                    const { ok, data } = await safeFetchJson(resolveCameraUrl('/api/camera/webrtc/answer/' + peerId, activeMainCam));
+                    const { ok, data } = await safeFetchJson(resolveCameraUrl('/api/camera/webrtc/answer/' + peerId, activeMainCam), { timeoutMs: 4000 });
                     if (ok && data.status === 'answered' && data.sdp) {
                         try {
                             await pc.setRemoteDescription(new RTCSessionDescription({ type: data.type || 'answer', sdp: data.sdp }));
@@ -731,13 +897,21 @@
                         return;
                     }
                 } catch (e) {}
-                studioWebRtcRetryTimer = setTimeout(pollAnswer, 600);
+                studioWebRtcRetryTimer = setTimeout(pollAnswer, 700);
             };
             pollAnswer();
         } catch (err) {
             stopStudioMobileWebRtc();
         }
     }
+
+    global.__getStudioWebRtcState = function () {
+        return {
+            connected: Boolean(studioWebRtcPc && studioWebRtcStream && _isMediaStreamLive(studioWebRtcStream)),
+            camSlot: studioWebRtcCamSlot,
+            liveStats: studioWebRtcLiveStats ? Object.assign({}, studioWebRtcLiveStats) : null
+        };
+    };
 
     const studioFramePumpRegistry = {};
     function requestImmediateStudioFramePump(camSlot) {
@@ -916,16 +1090,23 @@
 
     async function switchMainCamera(camId) {
         const targetCam = Number(camId) === 2 ? 2 : 1;
+        const prevCam = Number(camSwitcherState.active_main_cam || 1);
         isMobileActive = true;
         userManuallyDisabledMobileCam = false;
         try {
             const { ok, data } = await safeFetchJson('/api/camera/switcher', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ active_main_cam: targetCam })
+                body: JSON.stringify({ active_main_cam: targetCam }),
+                timeoutMs: 4500
             });
             if (ok && data.switcher) {
                 applyDualCameraSwitcherUI(data.switcher, data.cameras || null);
+                if (prevCam !== targetCam && studioWebRtcPc) {
+                    stopStudioMobileWebRtc();
+                    studioWebRtcAttempts = 0;
+                    connectStudioMobileWebRtc();
+                }
                 syncMainMonitorVideoSource(true);
                 syncChannel.postMessage({ type: 'CAMERA_SWITCHER_UPDATE', switcher: data.switcher });
                 if (isAnyDirectRtmpActive()) captureAndSendCompositeFrame(true);
@@ -1105,13 +1286,25 @@
                 el.style.left = posCss.left;
                 el.style.width = posCss.width;
                 el.style.height = posCss.height;
-                el.style.objectFit = (layout === 'split_v' || layout === 'split_h') ? 'cover' : 'contain';
+                el.style.objectFit = 'cover';
             });
 
             if (topWebcam && _isMediaStreamLive(topWebcam)) {
                 if (mainVideo.srcObject !== topWebcam) mainVideo.srcObject = topWebcam;
                 mainVideo.style.display = 'block';
                 mainImg.style.display = 'none';
+            } else if (
+                topCamId === studioWebRtcCamSlot
+                && studioWebRtcStream
+                && _isMediaStreamLive(studioWebRtcStream)
+            ) {
+                if (mainVideo.srcObject !== studioWebRtcStream) {
+                    mainVideo.srcObject = studioWebRtcStream;
+                    try { mainVideo.play().catch(() => {}); } catch (e) {}
+                }
+                mainVideo.style.display = 'block';
+                mainImg.style.display = 'none';
+                syncMultiviewWebRtcBinding(topCamId, studioWebRtcStream);
             } else {
                 const hasLiveWebRtc = mainVideo.srcObject && !topWebcam && mainVideo.readyState >= 2 && mainVideo.videoWidth > 0 && _isMediaStreamLive(mainVideo.srcObject);
                 if (!hasLiveWebRtc) {
@@ -1257,9 +1450,19 @@
             const st2 = document.getElementById('cam2ConnStatusText');
             const c1Active = !!(c1.active || c1.client_state === 'streaming' || cam1LocalWebcamStream || (activeCam === 1 && webcamStream));
             const c2Active = !!(c2.active || c2.client_state === 'streaming' || cam2LocalWebcamStream);
-            const setStatus = (el, camObj, isAct, hasWc) => {
+            const setStatus = (el, camObj, isAct, hasWc, slotNum) => {
                 if (!el) return;
-                if (isAct) {
+                const hasLiveRtcStats = (
+                    !hasWc
+                    && studioWebRtcPc
+                    && studioWebRtcLiveStats
+                    && Number(studioWebRtcLiveStats.camSlot) === slotNum
+                    && (Date.now() - studioWebRtcLiveStats.updatedAt) < 5000
+                );
+                if (hasLiveRtcStats) {
+                    el.innerText = formatStudioWebRtcStatsBadge(studioWebRtcLiveStats);
+                    el.style.color = '#10b981';
+                } else if (isAct) {
                     el.innerText = hasWc ? '웹캠' : `수신 (${camObj.fps || 0}f)`;
                     el.style.color = '#34d399';
                 } else if (camObj.client_state === 'page_loaded' || camObj.client_state === 'requesting_camera') {
@@ -1270,8 +1473,8 @@
                     el.style.color = '#94a3b8';
                 }
             };
-            setStatus(st1, c1, c1Active, !!cam1LocalWebcamStream);
-            setStatus(st2, c2, c2Active, !!cam2LocalWebcamStream);
+            setStatus(st1, c1, c1Active, !!cam1LocalWebcamStream, 1);
+            setStatus(st2, c2, c2Active, !!cam2LocalWebcamStream, 2);
         }
 
         if (prevCam !== activeCam || prevLayout !== layout) {
@@ -1287,6 +1490,7 @@
             if (!imgEl) return;
             let inFlight = false;
             let lastSeq = null;
+            let consecutive204 = 0;
             let abortCtrl = null;
             let timerId = null;
             let disposed = false;
@@ -1368,7 +1572,7 @@
                     && _isMediaStreamLive(mainVideoEl.srcObject)
                 );
                 if (localWc || mainHasLiveWebRtc || document.visibilityState === 'hidden') {
-                    scheduleNext(400);
+                    scheduleNext(mainHasLiveWebRtc ? 800 : 400);
                     return;
                 }
 
@@ -1402,7 +1606,12 @@
 
                     if (res.status === 204) {
                         if (parsedSeq !== null) lastSeq = parsedSeq;
-                        nextDelayMs = (isMainCam && isCamActive) ? 35 : (isMainCam ? 500 : 1000);
+                        consecutive204 = Math.min(consecutive204 + 1, 20);
+                        if (isMainCam && isCamActive) {
+                            nextDelayMs = consecutive204 <= 2 ? 120 : (consecutive204 <= 5 ? 250 : 450);
+                        } else {
+                            nextDelayMs = isMainCam ? 600 : 1200;
+                        }
                     } else if (res.ok && res.status === 200) {
                         const blob = await res.blob();
                         if (disposed) return;
@@ -1425,23 +1634,24 @@
                                 return;
                             }
                             if (decoded) {
+                                consecutive204 = 0;
                                 trackBlobUrl(blobUrl);
                                 applyDecodedFrame(blobUrl, nextUrl);
                                 if (parsedSeq !== null) lastSeq = parsedSeq;
                                 nextDelayMs = (isMainCam && (isCamActive || (parsedSeq !== null && parsedSeq > 0)))
-                                    ? 16
+                                    ? 80
                                     : (isMainCam ? 500 : 1000);
                             } else {
                                 try { URL.revokeObjectURL(blobUrl); } catch (e) {}
-                                nextDelayMs = isMainCam ? 300 : 1000;
+                                nextDelayMs = isMainCam ? 350 : 1000;
                             }
                         }
                     } else {
-                        nextDelayMs = isMainCam ? 400 : 1200;
+                        nextDelayMs = isMainCam ? 450 : 1200;
                     }
                 } catch (e) {
                     if (watchdogId) clearTimeout(watchdogId);
-                    nextDelayMs = isMainCam ? 400 : 1200;
+                    nextDelayMs = isMainCam ? 450 : 1200;
                 } finally {
                     if (abortCtrl === ctrl) abortCtrl = null;
                     inFlight = false;
@@ -1451,6 +1661,7 @@
 
             const kick = () => {
                 lastSeq = null;
+                consecutive204 = 0;
                 if (timerId) {
                     clearTimeout(timerId);
                     timerId = null;
@@ -1548,9 +1759,17 @@
         isMirrored = !isMirrored;
         const vid = document.getElementById('monitorVideo');
         const img = document.getElementById('monitorStreamImg');
+        const mv1Vid = document.getElementById('cam1MultiviewVideo');
+        const mv2Vid = document.getElementById('cam2MultiviewVideo');
+        const mv1Img = document.getElementById('cam1MultiviewImg');
+        const mv2Img = document.getElementById('cam2MultiviewImg');
         const btn = document.getElementById('btnMirror');
         if (vid) vid.classList.toggle('mirrored', isMirrored);
         if (img) img.classList.toggle('mirrored', isMirrored);
+        if (mv1Vid) mv1Vid.classList.toggle('mirrored', isMirrored);
+        if (mv2Vid) mv2Vid.classList.toggle('mirrored', isMirrored);
+        if (mv1Img) mv1Img.classList.toggle('mirrored', isMirrored);
+        if (mv2Img) mv2Img.classList.toggle('mirrored', isMirrored);
         if (btn) btn.classList.toggle('active', isMirrored);
         syncChannel.postMessage({ type: 'MIRROR_TOGGLE', isMirrored: isMirrored });
         saveWidgetSettings();
@@ -5357,8 +5576,14 @@
         }
     }
 
+    let lastTelemetryPaintMs = 0;
+    let lastTelemetryWasIdle = false;
     function animateStudioTelemetryLoop() {
         const nowMs = performance.now();
+        if (document.visibilityState === 'hidden' || (nowMs - lastTelemetryPaintMs) < 65) {
+            requestAnimationFrame(animateStudioTelemetryLoop);
+            return;
+        }
         const pcFresh = studioPcMicActive && (nowMs - ytTelemetryState.lastLocalPcTs < 280);
         const effTargetLvl = pcFresh ? Math.max(ytTelemetryState.targetLevelPct, ytTelemetryState.localPcLevelPct) : ytTelemetryState.targetLevelPct;
         const effTargetPeak = pcFresh ? Math.max(ytTelemetryState.targetPeakPct, ytTelemetryState.localPcPeakPct) : ytTelemetryState.targetPeakPct;
@@ -5373,6 +5598,14 @@
 
         const dispLvl = ytTelemetryState.displayLevelPct;
         const dispPeak = ytTelemetryState.displayPeakPct;
+        const isIdleNow = (dispLvl === 0 && dispPeak === 0 && effTargetLvl === 0 && effTargetPeak === 0);
+        if (isIdleNow && lastTelemetryWasIdle) {
+            lastTelemetryPaintMs = nowMs;
+            requestAnimationFrame(animateStudioTelemetryLoop);
+            return;
+        }
+        lastTelemetryPaintMs = nowMs;
+        lastTelemetryWasIdle = isIdleNow;
         updateVuTrackDom(document.getElementById('ytTelVuTrack'), dispLvl, dispPeak);
         updateVuTrackDom(document.getElementById('ytCardVuTrack'), dispLvl, dispPeak);
 
@@ -5386,8 +5619,10 @@
                     const wave = Math.sin(phase + i * 1.35) * 0.28 + 0.78;
                     hPct = Math.max(18, Math.min(100, Math.round(dispLvl * wave)));
                 }
-                bars[i].style.height = hPct + '%';
-                bars[i].style.backgroundColor = hPct >= 85 ? '#ef4444' : (hPct >= 66 ? '#f59e0b' : '#10b981');
+                const nextH = hPct + '%';
+                const nextBg = hPct >= 85 ? '#ef4444' : (hPct >= 66 ? '#f59e0b' : '#10b981');
+                if (bars[i].style.height !== nextH) bars[i].style.height = nextH;
+                if (bars[i].style.backgroundColor !== nextBg) bars[i].style.backgroundColor = nextBg;
             }
         }
 
@@ -5395,9 +5630,15 @@
         const dbStr = `${effDb.toFixed(1)} dB (${Math.round(dispLvl)}%)`;
         const dbColor = dispLvl >= 85 ? '#dc2626' : (dispLvl >= 65 ? '#d97706' : (dispLvl > 1 ? '#059669' : '#64748b'));
         const telDbEl = document.getElementById('ytTelDbValue');
-        if (telDbEl) { telDbEl.innerText = dbStr; telDbEl.style.color = dbColor; }
+        if (telDbEl) {
+            if (telDbEl.innerText !== dbStr) telDbEl.innerText = dbStr;
+            if (telDbEl.style.color !== dbColor) telDbEl.style.color = dbColor;
+        }
         const cardDbEl = document.getElementById('ytCardDbText');
-        if (cardDbEl) { cardDbEl.innerText = dbStr; cardDbEl.style.color = dbColor; }
+        if (cardDbEl) {
+            if (cardDbEl.innerText !== dbStr) cardDbEl.innerText = dbStr;
+            if (cardDbEl.style.color !== dbColor) cardDbEl.style.color = dbColor;
+        }
 
         requestAnimationFrame(animateStudioTelemetryLoop);
     }
@@ -6491,6 +6732,10 @@
             phoneMonitorNextPlayTime = 0;
             toast('🔊 스마트폰 음성 실시간 듣기가 켜졌습니다.');
         } else {
+            if (phoneMonitorTimer) {
+                clearInterval(phoneMonitorTimer);
+                phoneMonitorTimer = null;
+            }
             toast('🔇 스마트폰 음성 PC 듣기가 꺼졌습니다.');
         }
         updatePhoneAudioMonitorUi();
@@ -6510,8 +6755,14 @@
         const ctx = ensurePhoneMonitorAudioContext();
         if (!ctx || ctx.state !== 'running') return;
         phoneMonitorInFlight = true;
+        const audioCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const audioTimer = audioCtrl ? setTimeout(() => { try { audioCtrl.abort(); } catch (e) {} }, 2000) : null;
         try {
-            const res = await fetch(resolveCameraUrl(`/api/camera/audio/pull?after_seq=${phoneMonitorLastSeq}&v=2`), { cache: 'no-store' });
+            const res = await fetch(resolveCameraUrl(`/api/camera/audio/pull?after_seq=${phoneMonitorLastSeq}&v=2`), {
+                cache: 'no-store',
+                signal: audioCtrl ? audioCtrl.signal : undefined
+            });
+            if (audioTimer) clearTimeout(audioTimer);
             if (!res.ok) return;
             const seqHdr = parseInt(res.headers.get('X-Audio-Seq') || '0', 10);
             if (seqHdr > 0) phoneMonitorLastSeq = seqHdr;
@@ -6549,6 +6800,7 @@
             phoneMonitorNextPlayTime += audioBuf.duration;
         } catch (e) {
         } finally {
+            if (audioTimer) clearTimeout(audioTimer);
             phoneMonitorInFlight = false;
         }
     }
@@ -6581,7 +6833,9 @@
         ['pointerdown', 'click', 'touchstart', 'keydown'].forEach((evt) => {
             global.addEventListener(evt, unlockAudioOnGesture, { passive: true });
         });
-        if (!phoneMonitorTimer) phoneMonitorTimer = setInterval(pollPhoneMonitorAudioTick, 30);
+        if (phoneAudioMonitorEnabled && !phoneMonitorTimer) {
+            phoneMonitorTimer = setInterval(pollPhoneMonitorAudioTick, 30);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -6863,7 +7117,10 @@
             pushTxt.innerText = effectivePushUrl;
         }
         if (qrImg && effectivePushUrl) {
-            qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(effectivePushUrl)}`;
+            if (!qrImg.dataset || qrImg.dataset.lastPushUrl !== effectivePushUrl) {
+                qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(effectivePushUrl)}`;
+                if (qrImg.dataset) qrImg.dataset.lastPushUrl = effectivePushUrl;
+            }
         }
         if (badge) {
             const isCapturing = !!(screenStream && screenStream.active);
@@ -7972,10 +8229,10 @@
 
         if (!isSubWindowRole()) {
             syncMobileCameraAutoConnect();
-            setInterval(syncMobileCameraAutoConnect, 1000);
+            setInterval(syncMobileCameraAutoConnect, 1500);
         }
-        setInterval(syncYouTubeDirectStatus, 800);
-        setInterval(loadVdoNinjaConfig, 1500);
-        setInterval(syncStudioHostViewMode, 2000);
+        setInterval(syncYouTubeDirectStatus, 1500);
+        setInterval(loadVdoNinjaConfig, 4000);
+        setInterval(syncStudioHostViewMode, 3000);
     });
 })(window);

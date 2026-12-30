@@ -1037,7 +1037,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=2"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=3"></script>
     <script src="{{ obs_base_url or '' }}/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
@@ -1293,6 +1293,8 @@
         const MAX_HOST_AUDIO_BUFFER_SAMPLES = 48000;
         const MAX_HOST_AUDIO_IN_FLIGHT = 1;
         const hostAudioAbortCtrls = new Set();
+        let hostAudioFailStreak = 0;
+        let hostAudioBackoffUntil = 0;
 
         let monitorFrameTimer = null;
         let monitorFrameInFlight = false;
@@ -1300,11 +1302,16 @@
         let monitorPrevBlobUrl = '';
         let monitorWebRtcPc = null;
 
-        // 모바일 호스트 고화질 720p/1080p 30FPS WebRTC TURN(coturn) + 적응형 경량 HTTP 폴백 상태
+        // 모바일 호스트 세로 9:16 720×1280 30FPS WebRTC TURN(coturn) + 적응형 경량 HTTP 폴백 상태
         const HOST_MAX_FRAME_IN_FLIGHT = 1;
         const HOST_FALLBACK_FRAME_INTERVAL_MS = 45;
-        const HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 1000;
+        const HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 2000;
         let hostWebRtcNegotiatingUntil = 0;
+        let hostWebRtcPortraitCanvas = null;
+        let hostWebRtcPortraitStream = null;
+        let hostWebRtcPortraitRafId = null;
+        let hostWebRtcPortraitTimer = null;
+        let hostWebRtcPortraitLastDrawMs = 0;
         let cameraUploadInFlightCount = 0;
         let cameraUploadLastSentAt = 0;
         let cameraUploadRafId = null;
@@ -2342,6 +2349,7 @@
             stopHostAudioPipeline({ closeContext: true });
             hasHostAudioTrack = false;
             stopHostWebRtcSignaling();
+            stopHostWebRtcPortraitFallback();
             if (cameraUploadRafId !== null && typeof cancelAnimationFrame === 'function') {
                 try { cancelAnimationFrame(cameraUploadRafId); } catch (e) {}
                 cameraUploadRafId = null;
@@ -2452,10 +2460,10 @@
                                 try {
                                     const params = sender.getParameters() || {};
                                     if (!Array.isArray(params.encodings) || params.encodings.length === 0) params.encodings = [{}];
-                                    params.encodings[0].maxBitrate = isHighRes ? (hostAntiBlurEnabled ? 8000000 : 6000000) : (hostAntiBlurEnabled ? 5500000 : 4000000);
-                                    params.encodings[0].minBitrate = isHighRes ? (hostAntiBlurEnabled ? 2500000 : 1500000) : (hostAntiBlurEnabled ? 1500000 : 1000000);
+                                    params.encodings[0].maxBitrate = isHighRes ? (hostAntiBlurEnabled ? 4500000 : 3800000) : (hostAntiBlurEnabled ? 3500000 : 2800000);
+                                    params.encodings[0].minBitrate = isHighRes ? 600000 : 400000;
                                     params.encodings[0].maxFramerate = 30;
-                                    params.degradationPreference = 'maintain-resolution';
+                                    params.degradationPreference = 'maintain-framerate';
                                     sender.setParameters(params).catch(() => {});
                                 } catch (e) {}
                             }
@@ -2473,9 +2481,12 @@
             if (cachedHostIceServers && (Date.now() - cachedHostIceTs) < 600000) {
                 return cachedHostIceServers;
             }
+            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            const timerId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 4500) : null;
             try {
                 const res = await fetch(obsUrl('/api/camera/webrtc/ice-config'), {
-                    credentials: 'same-origin'
+                    credentials: 'same-origin',
+                    signal: ctrl ? ctrl.signal : undefined
                 });
                 if (res && res.ok) {
                     const data = await res.json();
@@ -2485,8 +2496,134 @@
                         return cachedHostIceServers;
                     }
                 }
-            } catch (e) {}
+            } catch (e) {} finally {
+                if (timerId) clearTimeout(timerId);
+            }
             return fallback;
+        }
+
+        function stopHostWebRtcPortraitFallback() {
+            if (hostWebRtcPortraitRafId !== null && typeof cancelAnimationFrame === 'function') {
+                try { cancelAnimationFrame(hostWebRtcPortraitRafId); } catch (e) {}
+                hostWebRtcPortraitRafId = null;
+            }
+            if (hostWebRtcPortraitTimer !== null) {
+                clearTimeout(hostWebRtcPortraitTimer);
+                hostWebRtcPortraitTimer = null;
+            }
+            hostWebRtcPortraitLastDrawMs = 0;
+            if (hostWebRtcPortraitStream) {
+                try {
+                    hostWebRtcPortraitStream.getTracks().forEach((t) => { try { t.stop(); } catch (e) {} });
+                } catch (e) {}
+                hostWebRtcPortraitStream = null;
+            }
+        }
+
+        function syncOutboundVideoTrackToPeers(nextStream) {
+            if (!nextStream || typeof nextStream.getVideoTracks !== 'function') return;
+            const nextTrack = nextStream.getVideoTracks()[0];
+            if (!nextTrack) return;
+            for (const pc of hostWebRtcPeers.values()) {
+                if (!pc || typeof pc.getSenders !== 'function') continue;
+                try {
+                    for (const sender of (pc.getSenders() || [])) {
+                        if (sender && sender.track && sender.track.kind === 'video' && sender.track !== nextTrack) {
+                            sender.replaceTrack(nextTrack).then(() => {
+                                if (typeof sender.setStreams === 'function') {
+                                    try { sender.setStreams(nextStream); } catch (e) {}
+                                }
+                            }).catch(() => {});
+                        }
+                    }
+                } catch (e) {}
+            }
+        }
+
+        function ensureHostWebRtcPortraitOrientation() {
+            if (!localMediaStream || !isLocalCameraActive || isPageUnloading) return localMediaStream;
+            const rawTrack = localMediaStream.getVideoTracks()[0] || null;
+            if (!rawTrack) return localMediaStream;
+
+            let st = {};
+            try {
+                if (typeof rawTrack.getSettings === 'function') st = rawTrack.getSettings() || {};
+            } catch (e) {}
+            const srcW = Number((camVideoEl && camVideoEl.videoWidth) || st.width || 0);
+            const srcH = Number((camVideoEl && camVideoEl.videoHeight) || st.height || 0);
+
+            // 네이티브 세로 9:16(또는 세로 방향) 트랙이면 캔버스 오버헤드 없이 직통 송출
+            if (!srcW || !srcH || srcH >= srcW) {
+                if (hostWebRtcPortraitStream) {
+                    stopHostWebRtcPortraitFallback();
+                    syncOutboundVideoTrackToPeers(localMediaStream);
+                }
+                return localMediaStream;
+            }
+
+            // Android HAL 등이 crop-and-scale을 무시하고 가로(landscape) 프레임을 준 경우에만 9:16 캔버스 폴백 활성
+            const existingTrack = hostWebRtcPortraitStream && hostWebRtcPortraitStream.getVideoTracks
+                ? hostWebRtcPortraitStream.getVideoTracks()[0]
+                : null;
+            if (existingTrack && existingTrack.readyState === 'live') {
+                return hostWebRtcPortraitStream;
+            }
+
+            stopHostWebRtcPortraitFallback();
+            if (!hostWebRtcPortraitCanvas) {
+                hostWebRtcPortraitCanvas = document.createElement('canvas');
+            }
+            const outH = Math.min(1280, Math.max(720, srcH)) & ~1;
+            const outW = Math.max(360, Math.round(outH * (9 / 16))) & ~1;
+            hostWebRtcPortraitCanvas.width = outW;
+            hostWebRtcPortraitCanvas.height = outH;
+            const pCtx = hostWebRtcPortraitCanvas.getContext('2d', { alpha: false });
+            if (!pCtx || typeof hostWebRtcPortraitCanvas.captureStream !== 'function') {
+                return localMediaStream;
+            }
+
+            const drawPortraitFrame = () => {
+                hostWebRtcPortraitRafId = null;
+                hostWebRtcPortraitTimer = null;
+                if (isPageUnloading || !isLocalCameraActive || !hostWebRtcPortraitStream || !camVideoEl) return;
+                const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+                    ? performance.now()
+                    : Date.now();
+                if ((nowMs - hostWebRtcPortraitLastDrawMs) >= 30) {
+                    const vw = camVideoEl.videoWidth || 0;
+                    const vh = camVideoEl.videoHeight || 0;
+                    if (vw > 0 && vh > 0) {
+                        const targetRatio = outW / outH;
+                        const curRatio = vw / vh;
+                        let sx = 0, sy = 0, sw = vw, sh = vh;
+                        if (curRatio > targetRatio) {
+                            sw = Math.max(1, Math.min(vw, Math.round(vh * targetRatio)));
+                            sx = Math.max(0, Math.floor((vw - sw) / 2));
+                        } else if (curRatio < targetRatio) {
+                            sh = Math.max(1, Math.min(vh, Math.round(vw / targetRatio)));
+                            sy = Math.max(0, Math.floor((vh - sh) / 2));
+                        }
+                        try {
+                            pCtx.drawImage(camVideoEl, sx, sy, sw, sh, 0, 0, outW, outH);
+                            hostWebRtcPortraitLastDrawMs = nowMs;
+                        } catch (e) {}
+                    }
+                }
+                if (document.visibilityState === 'visible' && typeof requestAnimationFrame === 'function') {
+                    hostWebRtcPortraitRafId = requestAnimationFrame(drawPortraitFrame);
+                } else {
+                    hostWebRtcPortraitTimer = setTimeout(drawPortraitFrame, 33);
+                }
+            };
+
+            const streamOut = hostWebRtcPortraitCanvas.captureStream(30);
+            if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyMotionHint === 'function') {
+                window.LiveBridgeWebRtcHelper.applyMotionHint(streamOut);
+            }
+            hostWebRtcPortraitStream = streamOut;
+            drawPortraitFrame();
+            syncOutboundVideoTrackToPeers(hostWebRtcPortraitStream);
+            return hostWebRtcPortraitStream;
         }
 
         function cleanupHostWebRtcPeers(excludePrefix) {
@@ -2550,7 +2687,10 @@
                 await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
 
                 let hasHighResVideo = false;
-                const vTracks = localMediaStream.getVideoTracks();
+                const outboundStream = ensureHostWebRtcPortraitOrientation() || localMediaStream;
+                const vTracks = (outboundStream && typeof outboundStream.getVideoTracks === 'function')
+                    ? outboundStream.getVideoTracks()
+                    : localMediaStream.getVideoTracks();
                 const mainVTrack = vTracks[0] || null;
                 if (mainVTrack) {
                     const transceivers = (typeof pc.getTransceivers === 'function') ? (pc.getTransceivers() || []) : [];
@@ -2560,11 +2700,11 @@
                         try { vTrans.direction = 'sendonly'; } catch (e) {}
                         await vTrans.sender.replaceTrack(mainVTrack);
                         if (typeof vTrans.sender.setStreams === 'function') {
-                            try { vTrans.sender.setStreams(localMediaStream); } catch (e) {}
+                            try { vTrans.sender.setStreams(outboundStream); } catch (e) {}
                         }
                         sender = vTrans.sender;
                     } else {
-                        sender = pc.addTrack(mainVTrack, localMediaStream);
+                        sender = pc.addTrack(mainVTrack, outboundStream);
                     }
                     const isHighRes = (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function')
                         ? window.LiveBridgeWebRtcHelper.isHighResTrack(mainVTrack)
@@ -2576,10 +2716,10 @@
                         try {
                             const params = sender.getParameters() || {};
                             if (!Array.isArray(params.encodings) || params.encodings.length === 0) params.encodings = [{}];
-                            params.encodings[0].maxBitrate = isHighRes ? (hostAntiBlurEnabled ? 8000000 : 6000000) : (hostAntiBlurEnabled ? 5500000 : 4000000);
-                            params.encodings[0].minBitrate = isHighRes ? (hostAntiBlurEnabled ? 2500000 : 1500000) : (hostAntiBlurEnabled ? 1500000 : 1000000);
+                            params.encodings[0].maxBitrate = isHighRes ? (hostAntiBlurEnabled ? 4500000 : 3800000) : (hostAntiBlurEnabled ? 3500000 : 2800000);
+                            params.encodings[0].minBitrate = isHighRes ? 600000 : 400000;
                             params.encodings[0].maxFramerate = 30;
-                            params.degradationPreference = 'maintain-resolution';
+                            params.degradationPreference = 'maintain-framerate';
                             sender.setParameters(params).catch(() => {});
                         } catch (e) {}
                     }
@@ -2630,16 +2770,23 @@
                 const csrfToken = getCameraCsrfToken();
                 if (csrfToken) hdrs['X-CSRF-Token'] = csrfToken;
 
-                await fetch(obsUrl('/api/camera/webrtc/answer?cam=1'), {
-                    method: 'POST',
-                    credentials: 'same-origin',
-                    headers: hdrs,
-                    body: JSON.stringify({
-                        peer_id: peerId,
-                        cam: 1,
-                        answer: pc.localDescription
-                    })
-                });
+                const ansCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                const ansTimer = ansCtrl ? setTimeout(() => { try { ansCtrl.abort(); } catch (e) {} }, 4500) : null;
+                try {
+                    await fetch(obsUrl('/api/camera/webrtc/answer?cam=1'), {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: hdrs,
+                        signal: ansCtrl ? ansCtrl.signal : undefined,
+                        body: JSON.stringify({
+                            peer_id: peerId,
+                            cam: 1,
+                            answer: pc.localDescription
+                        })
+                    });
+                } finally {
+                    if (ansTimer) clearTimeout(ansTimer);
+                }
                 cleanupHostWebRtcPeers();
                 setTimeout(cleanupHostWebRtcPeers, 12500);
             } catch (e) {
@@ -2669,10 +2816,15 @@
             }
             hostWebRtcOffersInFlight = true;
             cleanupHostWebRtcPeers();
+            const pollCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            const pollTimeoutId = pollCtrl ? setTimeout(() => { try { pollCtrl.abort(); } catch (e) {} }, 4500) : null;
             try {
                 const res = await fetch(obsUrl('/api/camera/webrtc/offers?cam=1'), {
-                    credentials: 'same-origin'
+                    credentials: 'same-origin',
+                    cache: 'no-store',
+                    signal: pollCtrl ? pollCtrl.signal : undefined
                 });
+                if (pollTimeoutId) clearTimeout(pollTimeoutId);
                 if (res && res.ok) {
                     const data = await res.json();
                     const offers = (data && Array.isArray(data.offers)) ? data.offers : [];
@@ -2684,6 +2836,7 @@
                 }
             } catch (e) {
             } finally {
+                if (pollTimeoutId) clearTimeout(pollTimeoutId);
                 hostWebRtcOffersInFlight = false;
                 scheduleHostWebRtcPoll(hostWebRtcConnectedCount > 0 ? 4500 : 2000);
             }
@@ -2884,7 +3037,7 @@
             if (!hostVoiceSync) {
                 hostVoiceSync = window.MobileVoiceDsp.createRemoteProfileSync({
                     url: obsUrl('/api/audio/voice-profile'),
-                    intervalMs: 2500,
+                    intervalMs: 8000,
                     initialProfile: hostVoiceProfile,
                     onProfile: (nextProf) => {
                         hostVoiceProfile = nextProf;
@@ -2995,7 +3148,7 @@
                 hostPendingPcmSamples = hostPendingPcmChunks[0].length;
             }
 
-            if (hostPendingPcmSamples >= HOST_AUDIO_PACKET_SAMPLES && hostAudioInFlightCount < MAX_HOST_AUDIO_IN_FLIGHT) {
+            if (hostPendingPcmSamples >= HOST_AUDIO_PACKET_SAMPLES && hostAudioInFlightCount < MAX_HOST_AUDIO_IN_FLIGHT && Date.now() >= hostAudioBackoffUntil) {
                 flushHostAudioPcmChunks();
             }
         }
@@ -3003,6 +3156,7 @@
         async function flushHostAudioPcmChunks() {
             if (isPageUnloading || !isLocalCameraActive || isHostMicMuted || !hasHostAudioTrack) return;
             if (hostAudioInFlightCount >= MAX_HOST_AUDIO_IN_FLIGHT || hostPendingPcmSamples < HOST_AUDIO_PACKET_SAMPLES) return;
+            if (Date.now() < hostAudioBackoffUntil) return;
 
             hostAudioInFlightCount++;
             const myPipelineGen = hostAudioPipelineGen;
@@ -3011,7 +3165,8 @@
             const reqMicSeq = micRequestSeq;
             const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
             if (ctrl) hostAudioAbortCtrls.add(ctrl);
-            const timeoutId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 1500) : null;
+            // 모바일 LTE/5G 환경에서 짧은 1500ms abort가 :5443 TLS 재핸드셰이크 폭증을 일으키지 않도록 5000ms 여유 부여
+            const timeoutId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 5000) : null;
 
             try {
                 const chunks = hostPendingPcmChunks;
@@ -3045,8 +3200,16 @@
                 if (isPageUnloading || !isLocalCameraActive || isHostMicMuted || myPipelineGen !== hostAudioPipelineGen || reqSeq !== cameraRequestSeq || reqMicSeq !== micRequestSeq) {
                     return;
                 }
-                void res;
+                if (res && res.ok) {
+                    hostAudioFailStreak = 0;
+                    hostAudioBackoffUntil = 0;
+                } else {
+                    hostAudioFailStreak = Math.min(hostAudioFailStreak + 1, 4);
+                    hostAudioBackoffUntil = Date.now() + Math.min(2000, 300 * Math.pow(2, hostAudioFailStreak - 1));
+                }
             } catch (e) {
+                hostAudioFailStreak = Math.min(hostAudioFailStreak + 1, 4);
+                hostAudioBackoffUntil = Date.now() + Math.min(2000, 300 * Math.pow(2, hostAudioFailStreak - 1));
             } finally {
                 if (timeoutId) clearTimeout(timeoutId);
                 if (ctrl) hostAudioAbortCtrls.delete(ctrl);
@@ -3061,6 +3224,7 @@
                     myPipelineGen === hostAudioPipelineGen &&
                     reqSeq === cameraRequestSeq &&
                     reqMicSeq === micRequestSeq &&
+                    Date.now() >= hostAudioBackoffUntil &&
                     hostPendingPcmSamples >= HOST_AUDIO_PACKET_SAMPLES &&
                     hostAudioInFlightCount < MAX_HOST_AUDIO_IN_FLIGHT
                 ) {
@@ -3434,9 +3598,14 @@
 
             try {
                 const audioConstraints = getHostAudioConstraints();
+                // 720×1280 세로 9:16 네이티브 크롭(crop-and-scale) 30FPS 최우선 (부드러운 25~30FPS 확보)
+                const portraitHdCrop = { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, resizeMode: 'crop-and-scale', frameRate: { ideal: 30, max: 30 } };
+                const portraitHd = { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } };
+                const portraitFhd = { facingMode: { ideal: currentFacingMode }, width: { ideal: 1080 }, height: { ideal: 1920 }, aspectRatio: { ideal: 9 / 16 }, resizeMode: 'crop-and-scale', frameRate: { ideal: 30, max: 30 } };
                 const videoOnlyCandidates = [
-                    { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 1080 }, height: { ideal: 1920 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: false },
-                    { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: false },
+                    { video: portraitHdCrop, audio: false },
+                    { video: portraitHd, audio: false },
+                    { video: portraitFhd, audio: false },
                     { video: { facingMode: { ideal: currentFacingMode }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: false },
                     { video: { facingMode: currentFacingMode }, audio: false },
                     { video: true, audio: false }
@@ -3444,8 +3613,9 @@
                 const constraintsList = isHostMicMuted
                     ? videoOnlyCandidates
                     : [
-                        { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 1080 }, height: { ideal: 1920 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: audioConstraints },
-                        { video: { facingMode: { ideal: currentFacingMode }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: audioConstraints },
+                        { video: portraitHdCrop, audio: audioConstraints },
+                        { video: portraitHd, audio: audioConstraints },
+                        { video: portraitFhd, audio: audioConstraints },
                         { video: { facingMode: { ideal: currentFacingMode }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } }, audio: audioConstraints },
                         { video: { facingMode: currentFacingMode }, audio: true },
                         { video: true, audio: true },
@@ -3499,7 +3669,11 @@
                     }
                     const vt = stream.getVideoTracks()[0];
                     if (vt && hostAntiBlurEnabled && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints === 'function') {
-                        window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(vt, true).catch(() => {});
+                        window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(vt, true, {
+                            portrait: true,
+                            aspectRatio: 9 / 16,
+                            resizeMode: 'crop-and-scale'
+                        }).catch(() => {});
                     }
                 }
                 if (hostProCamCtrl && typeof hostProCamCtrl.bindTrack === 'function') {
@@ -3508,6 +3682,8 @@
                 if (camVideoEl) {
                     camVideoEl.muted = true;
                     camVideoEl.srcObject = stream;
+                    camVideoEl.onloadedmetadata = () => { ensureHostWebRtcPortraitOrientation(); };
+                    camVideoEl.onresize = () => { ensureHostWebRtcPortraitOrientation(); };
                     try {
                         const playPromise = camVideoEl.play();
                         if (playPromise && typeof playPromise.catch === 'function') {
@@ -3516,6 +3692,7 @@
                     } catch (e) {}
                 }
                 isLocalCameraActive = true;
+                ensureHostWebRtcPortraitOrientation();
                 const audioTracks = stream.getAudioTracks();
                 hasHostAudioTrack = !isHostMicMuted && audioTracks.length > 0;
                 if (!isHostMicMuted && !hasHostAudioTrack && lastAudioCandidateErr) {
@@ -3753,11 +3930,13 @@
             isFetchingHostData = true;
             const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
             hostDataAbortCtrl = ctrl;
+            const hostDataTimeoutId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 4500) : null;
             try {
                 const res = await fetch(obsUrl('/api/host/data?v=site2'), {
                     cache: 'no-store',
                     signal: ctrl ? ctrl.signal : undefined
                 });
+                if (hostDataTimeoutId) clearTimeout(hostDataTimeoutId);
                 if (!res.ok || isPageUnloading) return;
                 const data = await res.json();
                 if (isPageUnloading) return;
@@ -3853,6 +4032,7 @@
             } catch (e) {
                 // 네트워크 일시 오류 및 abort 무시
             } finally {
+                if (hostDataTimeoutId) clearTimeout(hostDataTimeoutId);
                 hostDataAbortCtrl = null;
                 isFetchingHostData = false;
                 if (pendingHostRefresh && !isPageUnloading) {
@@ -4010,7 +4190,7 @@
             if (window.PrismWhiteBalance && typeof window.PrismWhiteBalance.createRemoteProfileSync === 'function') {
                 hostColorSync = window.PrismWhiteBalance.createRemoteProfileSync({
                     url: obsUrl('/api/camera/color-profile'),
-                    intervalMs: 2500,
+                    intervalMs: 8000,
                     initialProfile: hostColorProcessor.getProfile(),
                     onProfile: (nextProf) => {
                         hostColorProcessor.setProfile(nextProf);
@@ -4030,7 +4210,11 @@
                 if (localMediaStream && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints === 'function') {
                     const vt = localMediaStream.getVideoTracks()[0];
                     if (vt) {
-                        window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(vt, hostAntiBlurEnabled).catch(() => {});
+                        window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(vt, hostAntiBlurEnabled, {
+                            portrait: true,
+                            aspectRatio: 9 / 16,
+                            resizeMode: 'crop-and-scale'
+                        }).catch(() => {});
                     }
                 }
                 applyHostAntiBlurToAllSenders();
@@ -4042,12 +4226,21 @@
         async function switchHostCameraDevice(deviceId) {
             if (!deviceId || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') return;
             try {
-                const newStream = await navigator.mediaDevices.getUserMedia({
-                    video: { deviceId: { exact: deviceId }, width: { ideal: 1080 }, height: { ideal: 1920 }, frameRate: { ideal: 30 } },
-                    audio: false
-                });
+                let newStream = null;
+                try {
+                    newStream = await navigator.mediaDevices.getUserMedia({
+                        video: { deviceId: { exact: deviceId }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, resizeMode: 'crop-and-scale', frameRate: { ideal: 30, max: 30 } },
+                        audio: false
+                    });
+                } catch (cropErr) {
+                    newStream = await navigator.mediaDevices.getUserMedia({
+                        video: { deviceId: { exact: deviceId }, width: { ideal: 720 }, height: { ideal: 1280 }, aspectRatio: { ideal: 9 / 16 }, frameRate: { ideal: 30, max: 30 } },
+                        audio: false
+                    });
+                }
                 const newVt = newStream.getVideoTracks()[0];
                 if (!newVt) return;
+                stopHostWebRtcPortraitFallback();
                 if (localMediaStream) {
                     const oldVts = localMediaStream.getVideoTracks();
                     oldVts.forEach((t) => {
@@ -4060,18 +4253,18 @@
                 }
                 if (camVideoEl) {
                     camVideoEl.srcObject = localMediaStream;
+                    camVideoEl.onloadedmetadata = () => { ensureHostWebRtcPortraitOrientation(); };
+                    camVideoEl.onresize = () => { ensureHostWebRtcPortraitOrientation(); };
                     try { const p = camVideoEl.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
                 }
-                for (const pc of hostWebRtcPeers.values()) {
-                    if (!pc || typeof pc.getSenders !== 'function') continue;
-                    for (const sender of (pc.getSenders() || [])) {
-                        if (sender && sender.track && sender.track.kind === 'video') {
-                            sender.replaceTrack(newVt).catch(() => {});
-                        }
-                    }
-                }
+                const outboundStream = ensureHostWebRtcPortraitOrientation() || localMediaStream;
+                syncOutboundVideoTrackToPeers(outboundStream);
                 if (hostAntiBlurEnabled && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints === 'function') {
-                    window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(newVt, true).catch(() => {});
+                    window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(newVt, true, {
+                        portrait: true,
+                        aspectRatio: 9 / 16,
+                        resizeMode: 'crop-and-scale'
+                    }).catch(() => {});
                 }
                 if (hostProCamCtrl && typeof hostProCamCtrl.bindTrack === 'function') {
                     hostProCamCtrl.bindTrack(newVt, currentFacingMode);

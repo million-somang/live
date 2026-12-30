@@ -9354,14 +9354,39 @@ def api_camera_latest_frame():
     return resp
 
 
+_active_mjpeg_streams_lock = Lock()
+_active_mjpeg_streams = {}  # (tenant_slug, client_ip) -> list[{"id": str, "slot": Optional[int], "stop": threading.Event}]
+_MAX_CONCURRENT_MJPEG_PER_CLIENT = 2
+
+
 @app.route('/api/camera/stream')
 def api_camera_stream():
-    """OBS 스튜디오 멀티뷰(?cam=1, ?cam=2) 및 메인 송출용 실시간 MJPEG 비디오 피드 (Condition 이벤트 기반 즉시 푸시)"""
+    """OBS 스튜디오 멀티뷰(?cam=1, ?cam=2) 및 메인 송출용 실시간 MJPEG 비디오 피드 (Condition 이벤트 기반 즉시 푸시 + 동일 클라이언트 좀비 스트림 자동 교체)"""
     from flask import Response
     raw_cam = request.args.get('cam', '').strip()
     fixed_slot = int(raw_cam) if raw_cam in ('1', '2') else None
     tenant_slug = _current_runtime_slug()
     obs_db_path = database.get_obs_db_path() if tenant_slug else None
+    client_ip = str(request.remote_addr or "unknown")
+    stream_id = uuid.uuid4().hex
+    stop_event = threading.Event()
+    client_key = (tenant_slug or "", client_ip)
+
+    with _active_mjpeg_streams_lock:
+        bucket = _active_mjpeg_streams.setdefault(client_key, [])
+        # 같은 슬롯으로 재연결된 기존 MJPEG 스트림 즉시 종료 (카메라 전환/새로고침 시 HTTP/1.1 6소켓 누수 방지)
+        kept = []
+        for entry in bucket:
+            if entry["slot"] == fixed_slot:
+                entry["stop"].set()
+            else:
+                kept.append(entry)
+        # 동일 IP 동시 MJPEG 연결은 최대 2개로 제한하여 /live-studio의 HTTP/1.1 소켓 풀 고갈 방지
+        while len(kept) >= _MAX_CONCURRENT_MJPEG_PER_CLIENT:
+            evicted = kept.pop(0)
+            evicted["stop"].set()
+        kept.append({"id": stream_id, "slot": fixed_slot, "stop": stop_event})
+        _active_mjpeg_streams[client_key] = kept
 
     def generate():
         slug_tok = database.set_tenant_slug_context(tenant_slug) if tenant_slug else None
@@ -9370,7 +9395,7 @@ def api_camera_stream():
             last_sent_key = None
             last_waiting_sent = 0.0
             last_yield_ts = 0.0
-            while True:
+            while not stop_event.is_set():
                 switcher = get_camera_switcher_state()
                 target_slot = fixed_slot if fixed_slot in (1, 2) else switcher.get("active_main_cam", 1)
                 with latest_camera_cond:
@@ -9378,6 +9403,8 @@ def api_camera_stream():
                     cur_key = (target_slot, ch["timestamp"], ch["seq"], latest_camera_seq if fixed_slot is None else 0)
                     if cur_key == last_sent_key:
                         latest_camera_cond.wait(timeout=0.05)
+                        if stop_event.is_set():
+                            break
                         switcher = get_camera_switcher_state()
                         target_slot = fixed_slot if fixed_slot in (1, 2) else switcher.get("active_main_cam", 1)
                         ch = camera_channels[target_slot]
@@ -9394,6 +9421,8 @@ def api_camera_stream():
                         elif not tenant_slug and latest_camera_frame is not None:
                             frame = latest_camera_frame
                             ts = latest_camera_timestamp
+                if stop_event.is_set():
+                    break
                 now = time.time()
                 # 스마트폰이 한 번이라도 프레임을 보냈다면 마지막 프레임을 최대 60초간 유지하여 대기 화면으로 깜빡이지 않도록 보장
                 if frame and (ts == 0 or (now - ts) < 60.0):
@@ -9411,6 +9440,14 @@ def api_camera_stream():
                         last_waiting_sent = now
                     time.sleep(0.05)
         finally:
+            with _active_mjpeg_streams_lock:
+                bucket = _active_mjpeg_streams.get(client_key)
+                if bucket:
+                    remaining = [e for e in bucket if e["id"] != stream_id]
+                    if remaining:
+                        _active_mjpeg_streams[client_key] = remaining
+                    else:
+                        _active_mjpeg_streams.pop(client_key, None)
             if db_tok is not None:
                 database.reset_obs_db_path_context(db_tok)
             if slug_tok is not None:
