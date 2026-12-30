@@ -66,6 +66,11 @@
         }
 
         const h264Supported = Boolean(h264MimeType);
+        const webCodecsApiAvailable = (
+            typeof VideoEncoder === 'function'
+            && typeof VideoFrame === 'function'
+            && typeof VideoEncoder.isConfigSupported === 'function'
+        );
         let tier = 'fallback';
         let recommendedResolution = '720p';
         let recommendedBitrateKbps = 5000;
@@ -84,7 +89,15 @@
             recommendedBitrateKbps = 4500;
             recommendedSharpen = webglHardware;
             recommendedInputMode = 'h264_passthrough';
+        } else if (webCodecsApiAvailable) {
+            tier = cores >= 4 && webglHardware ? 'high' : 'standard';
+            recommendedResolution = tier === 'high' ? '1080p' : '720p';
+            recommendedBitrateKbps = tier === 'high' ? 6500 : 4500;
+            recommendedSharpen = webglHardware;
+            recommendedInputMode = 'h264_annexb_passthrough';
         }
+
+        const can1440p = Boolean(webglHardware && cores >= 4 && (h264Supported || webCodecsApiAvailable));
 
         return {
             cores: cores,
@@ -93,12 +106,64 @@
             gpuRenderer: gpuRenderer,
             h264Supported: h264Supported,
             h264MimeType: h264MimeType,
+            webCodecsApiAvailable: webCodecsApiAvailable,
+            can1440p: can1440p,
             tier: tier,
             recommendedResolution: recommendedResolution,
             recommendedBitrateKbps: recommendedBitrateKbps,
             recommendedSharpen: recommendedSharpen,
             recommendedInputMode: recommendedInputMode
         };
+    }
+
+    function selectWebCodecsH264Candidates(width, height) {
+        const maxDim = Math.max(Number(width) || 0, Number(height) || 0);
+        if (maxDim > 1920) {
+            return ['avc1.640033', 'avc1.4d4033', 'avc1.640032'];
+        }
+        return ['avc1.64002a', 'avc1.4d402a', 'avc1.42e02a'];
+    }
+
+    async function probeWebCodecsSupport(options) {
+        const opts = options && typeof options === 'object' ? options : {};
+        if (
+            typeof VideoEncoder !== 'function'
+            || typeof VideoFrame !== 'function'
+            || typeof VideoEncoder.isConfigSupported !== 'function'
+        ) {
+            return { supported: false, codec: '', hardwareAcceleration: '', config: null };
+        }
+        const width = Math.max(480, Math.min(2560, Number(opts.width || 1080)));
+        const height = Math.max(360, Math.min(2560, Number(opts.height || 1920)));
+        const framerate = Math.max(15, Math.min(60, Number(opts.fps || 30)));
+        const bitrate = Math.max(1000000, Number(opts.bitrate || (Math.max(width, height) >= 2200 ? 11000000 : (Math.max(width, height) >= 1600 ? 6500000 : 5000000))));
+        const codecs = selectWebCodecsH264Candidates(width, height);
+        const hwModes = ['prefer-hardware', 'no-preference'];
+
+        for (let h = 0; h < hwModes.length; h++) {
+            const hwMode = hwModes[h];
+            for (let i = 0; i < codecs.length; i++) {
+                const codec = codecs[i];
+                const cfg = {
+                    codec: codec,
+                    width: width,
+                    height: height,
+                    bitrate: bitrate,
+                    framerate: framerate,
+                    bitrateMode: 'constant',
+                    latencyMode: 'realtime',
+                    hardwareAcceleration: hwMode,
+                    avc: { format: 'annexb' }
+                };
+                try {
+                    const res = await VideoEncoder.isConfigSupported(cfg);
+                    if (res && res.supported) {
+                        return { supported: true, codec: codec, hardwareAcceleration: hwMode, config: res.config || cfg };
+                    }
+                } catch (e) {}
+            }
+        }
+        return { supported: false, codec: '', hardwareAcceleration: '', config: null };
     }
 
     function createSharpener(initialStrength) {
@@ -495,15 +560,312 @@
             start: start,
             stop: stop,
             recordCompositeFrame: recordCompositeFrame,
+            notifyFrameDrawn: recordCompositeFrame,
             isRunning: isRunning,
-            getStats: getStats
+            getStats: getStats,
+            getMode: () => 'mediarecorder_matroska'
+        };
+    }
+
+    function createWebCodecsH264Publisher(options) {
+        const opts = options && typeof options === 'object' ? options : {};
+        const canvas = opts.canvas;
+        const codec = String(opts.codec || 'avc1.64002a');
+        const hardwareAcceleration = String(opts.hardwareAcceleration || 'prefer-hardware');
+        const videoBitsPerSecond = Math.max(1000000, Number(opts.videoBitsPerSecond || 6500000));
+        const fps = Math.max(15, Math.min(60, Number(opts.fps || 30)));
+        const width = Math.max(480, Math.min(2560, Number(opts.width || (canvas && canvas.width) || 1080)));
+        const height = Math.max(360, Math.min(2560, Number(opts.height || (canvas && canvas.height) || 1920)));
+        const streamId = String(opts.streamId || ('wc_' + Date.now()));
+        const chunkEndpoint = String(opts.chunkEndpoint || '/api/rtmp/h264-chunk');
+        const getHeaders = typeof opts.getHeaders === 'function' ? opts.getHeaders : () => ({});
+        const onDegradeNeeded = typeof opts.onDegradeNeeded === 'function' ? opts.onDegradeNeeded : null;
+        const onFallbackNeeded = typeof opts.onFallbackNeeded === 'function' ? opts.onFallbackNeeded : null;
+        const onStats = typeof opts.onStats === 'function' ? opts.onStats : null;
+
+        const frameDurationUs = Math.round(1000000 / fps);
+        const minFrameIntervalMs = 1000 / fps;
+        const keyframeEveryFrames = fps * 2;
+
+        let encoder = null;
+        let running = false;
+        let stopped = false;
+        let frameIndex = 0;
+        let lastEncodedAtMs = 0;
+        let seq = 0;
+        let pendingBytes = [];
+        let pendingByteLen = 0;
+        let flushTimer = null;
+        let healthTimer = null;
+        let uploadInFlight = false;
+        let uploadQueue = [];
+        let chunksSent = 0;
+        let bytesSent = 0;
+        let lastChunkEmittedAt = 0;
+        let lagSustainedSec = 0;
+        let degradeTriggered = false;
+        let fallbackTriggered = false;
+        let drawFrameCountWindow = 0;
+        let lastDrawFpsCheckAt = 0;
+        let observedDrawFps = 0;
+        let activeAbortCtrl = null;
+
+        function triggerFallback(reason) {
+            if (fallbackTriggered) return;
+            fallbackTriggered = true;
+            stop();
+            if (onFallbackNeeded) {
+                try { onFallbackNeeded(reason); } catch (e) {}
+            }
+        }
+
+        function flushPendingChunks(force) {
+            if (stopped || pendingByteLen === 0) return;
+            if (!force && seq > 0 && pendingByteLen < 131072) return;
+            const blob = new Blob(pendingBytes, { type: 'application/octet-stream' });
+            pendingBytes = [];
+            pendingByteLen = 0;
+            uploadQueue.push({ seq: seq++, blob: blob });
+            if (uploadQueue.length > 48) {
+                triggerFallback('webcodecs_upload_queue_overflow');
+                return;
+            }
+            pumpUploadQueue();
+        }
+
+        async function pumpUploadQueue() {
+            if (uploadInFlight || stopped || uploadQueue.length === 0) return;
+            uploadInFlight = true;
+            while (uploadQueue.length > 0 && !stopped) {
+                const item = uploadQueue.shift();
+                const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                activeAbortCtrl = ctrl;
+                const tId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 4000) : null;
+                try {
+                    const hdrs = Object.assign({}, getHeaders() || {}, { 'Content-Type': 'application/octet-stream' });
+                    const url = `${chunkEndpoint}?stream_id=${encodeURIComponent(streamId)}&seq=${item.seq}&fmt=annexb`;
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: hdrs,
+                        body: item.blob,
+                        signal: ctrl ? ctrl.signal : undefined
+                    });
+                    if (tId) clearTimeout(tId);
+                    if (stopped) break;
+                    if (!res.ok) {
+                        if (res.status >= 400 && item.seq === 0) {
+                            triggerFallback('webcodecs_chunk_http_' + res.status);
+                            break;
+                        }
+                    } else {
+                        chunksSent += 1;
+                        bytesSent += (item.blob && item.blob.size) ? item.blob.size : 0;
+                        const ct = String(res.headers.get('content-type') || '').toLowerCase();
+                        if (ct.includes('application/json')) {
+                            const j = await res.json().catch(() => null);
+                            if (j && j.fallback_required) {
+                                triggerFallback(j.reason || 'server_requested_fallback');
+                                break;
+                            }
+                        }
+                    }
+                } catch (err) {
+                    if (tId) clearTimeout(tId);
+                    if (!stopped && err && err.name === 'AbortError') {
+                        triggerFallback('webcodecs_upload_timeout');
+                        break;
+                    }
+                } finally {
+                    if (activeAbortCtrl === ctrl) activeAbortCtrl = null;
+                }
+            }
+            uploadInFlight = false;
+        }
+
+        function start() {
+            if (running || stopped) return false;
+            if (!canvas || typeof VideoEncoder !== 'function' || typeof VideoFrame !== 'function') {
+                return false;
+            }
+            try {
+                encoder = new VideoEncoder({
+                    output: (chunk) => {
+                        if (stopped || !chunk || !chunk.byteLength) return;
+                        const buf = new Uint8Array(chunk.byteLength);
+                        chunk.copyTo(buf);
+                        pendingBytes.push(buf);
+                        pendingByteLen += buf.byteLength;
+                        lastChunkEmittedAt = Date.now();
+                        if (seq === 0 && chunk.type === 'key') {
+                            flushPendingChunks(true);
+                        } else if (pendingByteLen >= 131072) {
+                            flushPendingChunks(true);
+                        }
+                    },
+                    error: () => {
+                        if (!stopped) triggerFallback('webcodecs_encoder_error');
+                    }
+                });
+
+                encoder.configure({
+                    codec: codec,
+                    width: width,
+                    height: height,
+                    bitrate: videoBitsPerSecond,
+                    framerate: fps,
+                    bitrateMode: 'constant',
+                    latencyMode: 'realtime',
+                    hardwareAcceleration: hardwareAcceleration,
+                    avc: { format: 'annexb' }
+                });
+
+                lastChunkEmittedAt = Date.now();
+                lastDrawFpsCheckAt = Date.now();
+                drawFrameCountWindow = 0;
+                running = true;
+
+                flushTimer = setInterval(() => {
+                    if (!stopped && running) flushPendingChunks(true);
+                }, 180);
+
+                healthTimer = setInterval(() => {
+                    if (stopped || !running) return;
+                    const now = Date.now();
+                    const dtSec = Math.max(0.25, (now - lastDrawFpsCheckAt) / 1000);
+                    observedDrawFps = drawFrameCountWindow / dtSec;
+                    drawFrameCountWindow = 0;
+                    lastDrawFpsCheckAt = now;
+
+                    if ((now - lastChunkEmittedAt) > 4000) {
+                        triggerFallback('webcodecs_stall');
+                        return;
+                    }
+
+                    const encQ = (encoder && typeof encoder.encodeQueueSize === 'number') ? encoder.encodeQueueSize : 0;
+                    const isLagging = uploadQueue.length >= 6 || encQ >= 8 || (observedDrawFps > 0 && observedDrawFps < 20);
+                    if (isLagging) {
+                        lagSustainedSec += 1;
+                    } else {
+                        lagSustainedSec = Math.max(0, lagSustainedSec - 1);
+                    }
+
+                    if (onStats) {
+                        try { onStats(getStats()); } catch (e) {}
+                    }
+
+                    if (lagSustainedSec >= 5 && !degradeTriggered) {
+                        degradeTriggered = true;
+                        lagSustainedSec = 0;
+                        if (onDegradeNeeded) {
+                            try { onDegradeNeeded('sustained_lag'); } catch (e) {}
+                        }
+                    }
+                }, 1000);
+
+                return true;
+            } catch (e) {
+                stop();
+                return false;
+            }
+        }
+
+        function notifyFrameDrawn() {
+            if (!running || stopped || !encoder || encoder.state !== 'configured') return;
+            const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+            if (lastEncodedAtMs > 0 && (nowMs - lastEncodedAtMs) < (minFrameIntervalMs * 0.85)) {
+                return;
+            }
+            if (typeof encoder.encodeQueueSize === 'number' && encoder.encodeQueueSize > 10) {
+                return;
+            }
+            lastEncodedAtMs = nowMs;
+            drawFrameCountWindow += 1;
+
+            let frame = null;
+            try {
+                frame = new VideoFrame(canvas, {
+                    timestamp: frameIndex * frameDurationUs,
+                    duration: frameDurationUs
+                });
+                const isKey = (frameIndex % keyframeEveryFrames) === 0;
+                encoder.encode(frame, { keyFrame: isKey });
+                frameIndex += 1;
+            } catch (e) {
+                if (!stopped) triggerFallback('webcodecs_encode_exception');
+            } finally {
+                if (frame) {
+                    try { frame.close(); } catch (e) {}
+                }
+            }
+        }
+
+        function stop() {
+            stopped = true;
+            running = false;
+            if (flushTimer) {
+                clearInterval(flushTimer);
+                flushTimer = null;
+            }
+            if (healthTimer) {
+                clearInterval(healthTimer);
+                healthTimer = null;
+            }
+            if (activeAbortCtrl) {
+                try { activeAbortCtrl.abort(); } catch (e) {}
+                activeAbortCtrl = null;
+            }
+            if (encoder) {
+                try {
+                    if (encoder.state !== 'closed') encoder.close();
+                } catch (e) {}
+                encoder = null;
+            }
+            pendingBytes = [];
+            pendingByteLen = 0;
+            uploadQueue = [];
+        }
+
+        function isRunning() {
+            return running && !stopped;
+        }
+
+        function getStats() {
+            return {
+                mode: 'webcodecs_cbr',
+                streamId: streamId,
+                running: running && !stopped,
+                codec: codec,
+                width: width,
+                height: height,
+                videoBitsPerSecond: videoBitsPerSecond,
+                chunksSent: chunksSent,
+                bytesSent: bytesSent,
+                pendingQueue: uploadQueue.length,
+                encodeQueueSize: (encoder && typeof encoder.encodeQueueSize === 'number') ? encoder.encodeQueueSize : 0,
+                observedDrawFps: Number(observedDrawFps.toFixed(1)),
+                lagSustainedSec: lagSustainedSec
+            };
+        }
+
+        return {
+            start: start,
+            stop: stop,
+            recordCompositeFrame: notifyFrameDrawn,
+            notifyFrameDrawn: notifyFrameDrawn,
+            isRunning: isRunning,
+            getStats: getStats,
+            getMode: () => 'webcodecs_cbr'
         };
     }
 
     global.StudioAdaptiveEncoder = {
         H264_MIME_CANDIDATES: H264_MIME_CANDIDATES.slice(),
         detectHardwareProfile: detectHardwareProfile,
+        selectWebCodecsH264Candidates: selectWebCodecsH264Candidates,
+        probeWebCodecsSupport: probeWebCodecsSupport,
         createSharpener: createSharpener,
-        createBrowserH264Publisher: createBrowserH264Publisher
+        createBrowserH264Publisher: createBrowserH264Publisher,
+        createWebCodecsH264Publisher: createWebCodecsH264Publisher
     };
 })(typeof window !== 'undefined' ? window : globalThis);

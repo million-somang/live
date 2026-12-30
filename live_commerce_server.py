@@ -11043,7 +11043,11 @@ STUDIO_BEAUTY_SLIDER_KEYS = (
     "eyeEnlarge",
     "noseSlim",
     "bodySlim",
+    "denoise",
+    "lutIntensity",
 )
+
+STUDIO_LUT_PRESETS = ("none", "dept_beauty", "daylight_fashion", "warm_food")
 
 STUDIO_BEAUTY_PRESETS = {
     "off": {
@@ -11060,6 +11064,7 @@ STUDIO_BEAUTY_PRESETS = {
         "eyeEnlarge": 0,
         "noseSlim": 0,
         "bodySlim": 0,
+        "denoise": 0,
     },
     "beauty": {
         "label": "✨ 뷰티·화장품",
@@ -11075,6 +11080,7 @@ STUDIO_BEAUTY_PRESETS = {
         "eyeEnlarge": 12,
         "noseSlim": 10,
         "bodySlim": 10,
+        "denoise": 25,
     },
     "fashion": {
         "label": "👗 패션·의류",
@@ -11090,6 +11096,7 @@ STUDIO_BEAUTY_PRESETS = {
         "eyeEnlarge": 10,
         "noseSlim": 8,
         "bodySlim": 25,
+        "denoise": 25,
     },
     "prism": {
         "label": "🌟 프리즘 글로우",
@@ -11105,12 +11112,15 @@ STUDIO_BEAUTY_PRESETS = {
         "eyeEnlarge": 20,
         "noseSlim": 15,
         "bodySlim": 25,
+        "denoise": 25,
     },
 }
 
 DEFAULT_STUDIO_BEAUTY_FILTER = {
     "preset": "beauty",
     **STUDIO_BEAUTY_PRESETS["beauty"],
+    "lutPreset": "none",
+    "lutIntensity": 75,
     "rev": 1,
 }
 
@@ -11133,14 +11143,21 @@ def _normalize_studio_beauty_filter(raw):
     if preset == "off":
         enabled = False
     auto_wb = bool(src.get("autoWb", src.get("auto_wb", base_preset["autoWb"])))
+    raw_lut = str(src.get("lutPreset", src.get("lut_preset", "none")) or "none").strip().lower()
+    lut_preset = raw_lut if raw_lut in STUDIO_LUT_PRESETS else "none"
     rev = _clamp_beauty_int(src.get("rev", 1), fallback=1, lo=1, hi=9999999)
     out = {
         "preset": preset,
         "enabled": enabled,
         "autoWb": auto_wb,
+        "lutPreset": lut_preset,
         "rev": rev,
     }
     for k in STUDIO_BEAUTY_SLIDER_KEYS:
+        if k == "lutIntensity":
+            raw_li = src.get("lutIntensity", src.get("lut_intensity", 75))
+            out["lutIntensity"] = _clamp_beauty_int(raw_li, fallback=75, lo=0, hi=100)
+            continue
         fb = int(base_preset.get(k, 0))
         out[k] = _clamp_beauty_int(src.get(k, fb), fallback=fb, lo=0, hi=100)
     return out
@@ -11157,17 +11174,27 @@ def save_studio_beauty_filter(updates):
     if isinstance(updates, dict):
         in_preset = str(updates.get("preset") or "").strip().lower() if "preset" in updates else ""
         if in_preset in STUDIO_BEAUTY_PRESETS:
+            saved_lut_preset = cur.get("lutPreset", "none")
+            saved_lut_intensity = cur.get("lutIntensity", 75)
             merged.update(STUDIO_BEAUTY_PRESETS[in_preset])
             merged["preset"] = in_preset
+            merged["lutPreset"] = saved_lut_preset
+            merged["lutIntensity"] = saved_lut_intensity
             if "enabled" in updates:
                 merged["enabled"] = bool(updates["enabled"])
         elif in_preset == "custom":
             merged["preset"] = "custom"
         for k in STUDIO_BEAUTY_SLIDER_KEYS:
+            if k == "lutIntensity":
+                continue
             if k in updates:
                 merged[k] = updates[k]
                 if not in_preset:
                     merged["preset"] = "custom"
+        if "lutPreset" in updates or "lut_preset" in updates:
+            merged["lutPreset"] = updates.get("lutPreset", updates.get("lut_preset", "none"))
+        if "lutIntensity" in updates or "lut_intensity" in updates:
+            merged["lutIntensity"] = updates.get("lutIntensity", updates.get("lut_intensity", 75))
         if "enabled" in updates:
             merged["enabled"] = bool(updates["enabled"])
         if "autoWb" in updates:
@@ -11180,6 +11207,20 @@ def save_studio_beauty_filter(updates):
     norm["rev"] = int(cur.get("rev", 1)) + 1
     database.set_overlay_state("studio_beauty_filter", norm)
     return norm
+
+
+RTMP_PASSTHROUGH_MODES = ("h264_passthrough", "h264_annexb_passthrough")
+
+
+def _normalize_rtmp_input_mode(val) -> str:
+    m = str(val or "").strip().lower()
+    if m in RTMP_PASSTHROUGH_MODES:
+        return m
+    return "server_mjpeg"
+
+
+def _is_h264_passthrough_mode(val) -> bool:
+    return str(val or "").strip().lower() in RTMP_PASSTHROUGH_MODES
 
 
 def _normalize_anti_blur_cam_id(cam_val) -> int:
@@ -12541,9 +12582,41 @@ class YouTubeDirectStreamer:
     def _build_ffmpeg_cmd(self, ffmpeg_exe, audio_port, rtmp_output_args, v_bitrate, v_bufsize, a_bitrate, gop_size, video_codec_args=None):
         """
         송출 모드별 FFmpeg 커맨드라인을 생성합니다:
+        - h264_annexb_passthrough: WebCodecs Annex-B H.264(-f h264 pipe:0) 무재인코딩(-c:v copy) + 48kHz PCM 오디오 AAC 믹싱
         - h264_passthrough: 브라우저 로컬 H.264(-f matroska pipe:0) 무재인코딩(-c:v copy) + 48kHz PCM 오디오 AAC 믹싱
         - server_mjpeg: 2초 키프레임(GOP 60) + 2배 VBV 버퍼 + lanczos 스케일러 + 선택적 약한 unsharp(0.35)
         """
+        if self.input_mode == "h264_annexb_passthrough":
+            return [
+                ffmpeg_exe,
+                "-y",
+                "-stats",
+                "-fflags", "+genpts",
+                "-r", str(self.fps),
+                "-f", "h264",
+                "-i", "pipe:0",
+                "-fflags", "+nobuffer",
+                "-probesize", "32",
+                "-analyzeduration", "0",
+                "-thread_queue_size", "64",
+                "-f", "s16le",
+                "-ar", "48000",
+                "-ac", "1",
+                "-i", f"tcp://127.0.0.1:{audio_port}",
+                "-map", "0:v:0",
+                "-map", "1:a:0",
+                "-c:v", "copy",
+                "-af", _build_ffmpeg_audio_filter(get_mobile_voice_profile()),
+                "-c:a", "aac",
+                "-b:a", "160k",
+                "-ar", "48000",
+                "-flvflags", "no_duration_filesize",
+                "-flush_packets", "1",
+                "-avoid_negative_ts", "make_zero",
+                "-max_muxing_queue_size", "1024",
+                *rtmp_output_args
+            ]
+
         if self.input_mode == "h264_passthrough":
             return [
                 ffmpeg_exe,
@@ -12622,7 +12695,7 @@ class YouTubeDirectStreamer:
         if not chunk_bytes:
             return False, "empty_chunk"
         with self.lock:
-            if not self.active or self.input_mode != "h264_passthrough":
+            if not self.active or not _is_h264_passthrough_mode(self.input_mode):
                 return False, "not_passthrough"
             if self.h264_stream_id and stream_id and self.h264_stream_id != stream_id:
                 return False, "stream_id_mismatch"
@@ -12678,26 +12751,29 @@ class YouTubeDirectStreamer:
         if not s_key:
             return {"ok": False, "message": "유튜브 스트림 키(Stream Key)를 입력해 주세요."}
 
-        eff_w = max(480, min(1920, int(width or 720)))
-        eff_h = max(360, min(1920, int(height or 1280)))
+        eff_w = max(480, min(2560, int(width or 720)))
+        eff_h = max(360, min(2560, int(height or 1280)))
+        is_1440p = max(eff_w, eff_h) >= 2200
         is_1080p = max(eff_w, eff_h) >= 1600
-        eff_input_mode = "h264_passthrough" if str(input_mode or "").strip().lower() == "h264_passthrough" else "server_mjpeg"
-        eff_stream_id = str(h264_stream_id or "").strip() if eff_input_mode == "h264_passthrough" else ""
+        eff_input_mode = _normalize_rtmp_input_mode(input_mode)
+        eff_stream_id = str(h264_stream_id or "").strip() if _is_h264_passthrough_mode(eff_input_mode) else ""
         eff_sharpen = bool(sharpen)
 
+        default_v_fallback = 11000 if is_1440p else (6500 if is_1080p else 5000)
         if persist_yt:
-            saved_v_kbps = database.get_overlay_state("youtube_video_bitrate_kbps", 6500 if is_1080p else 5000)
-            if video_bitrate_kbps is None and is_1080p and int(saved_v_kbps or 0) < 6000:
+            saved_v_kbps = database.get_overlay_state("youtube_video_bitrate_kbps", default_v_fallback)
+            if video_bitrate_kbps is None and is_1440p and int(saved_v_kbps or 0) < 10000:
+                saved_v_kbps = 11000
+            elif video_bitrate_kbps is None and is_1080p and int(saved_v_kbps or 0) < 6000:
                 saved_v_kbps = 6500
             saved_a_kbps = database.get_overlay_state("youtube_audio_bitrate_kbps", 128)
             saved_kf_sec = database.get_overlay_state("youtube_keyframe_sec", 2)
         else:
-            saved_v_kbps = 6500 if (is_1080p and video_bitrate_kbps is None) else (self.video_bitrate_kbps or 5000)
+            saved_v_kbps = default_v_fallback if (is_1080p and video_bitrate_kbps is None) else (self.video_bitrate_kbps or 5000)
             saved_a_kbps = self.audio_bitrate_kbps or 128
             saved_kf_sec = self.keyframe_interval_sec or 2
         saved_gain_pct = database.get_overlay_state("youtube_audio_gain_pct", 240)
         lo_v, hi_v = getattr(self, "_v_kbps_bounds", (1000, 18000))
-        default_v_fallback = 6500 if is_1080p else 5000
         v_kbps = max(lo_v, min(hi_v, int(video_bitrate_kbps if video_bitrate_kbps is not None else (saved_v_kbps or default_v_fallback))))
         a_kbps = max(64, min(320, int(audio_bitrate_kbps if audio_bitrate_kbps is not None else (saved_a_kbps or 128))))
         kf_sec = max(1, min(4, int(keyframe_interval_sec if keyframe_interval_sec is not None else (saved_kf_sec or 2))))
@@ -12737,7 +12813,7 @@ class YouTubeDirectStreamer:
             self._h264_chunks_received = 0
             self._h264_bytes_received = 0
             self._h264_last_chunk_ts = 0.0
-            self._h264_queue = queue.Queue(maxsize=64) if eff_input_mode == "h264_passthrough" else None
+            self._h264_queue = queue.Queue(maxsize=64) if _is_h264_passthrough_mode(eff_input_mode) else None
             self._last_start_params = {
                 "rtmp_url": rtmp_base,
                 "stream_key": s_key,
@@ -12947,7 +13023,7 @@ class YouTubeDirectStreamer:
                 self.status_text = f"FFmpeg 실행 실패: {e}"
             return {"ok": False, "message": f"FFmpeg 송출 프로세스 시작 실패: {e}"}
 
-        if self.input_mode == "h264_passthrough":
+        if _is_h264_passthrough_mode(self.input_mode):
             self._compositor_thread = None
             self._feeder_thread = None
             self._h264_feeder_thread = threading.Thread(target=self._h264_passthrough_feeder_loop, args=(proc,), daemon=True)
@@ -15078,7 +15154,7 @@ class YouTubeDirectStreamer:
                 "encoder_name": enc_label,
                 "input_mode": self.input_mode,
                 "h264_stream_id": self.h264_stream_id,
-                "passthrough_active": bool(self.active and self.input_mode == "h264_passthrough"),
+                "passthrough_active": bool(self.active and _is_h264_passthrough_mode(self.input_mode)),
                 "sharpen": bool(self.sharpen),
                 "h264_chunks_received": int(self._h264_chunks_received),
                 "audio_sample_rate_hz": 48000,
@@ -15754,7 +15830,7 @@ class _SecondaryPlatformDirectStreamer(YouTubeDirectStreamer):
                 "encoder_name": enc_label,
                 "input_mode": self.input_mode,
                 "h264_stream_id": self.h264_stream_id,
-                "passthrough_active": bool(self.active and self.input_mode == "h264_passthrough"),
+                "passthrough_active": bool(self.active and _is_h264_passthrough_mode(self.input_mode)),
                 "sharpen": bool(self.sharpen),
                 "h264_chunks_received": int(self._h264_chunks_received),
                 "elapsed_seconds": elapsed,
@@ -16376,8 +16452,8 @@ def api_tiktok_rtmp_start():
     keyframe_interval_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", 2, 1, 10)
     if not (ok_w and ok_h and ok_fps and ok_vb and ok_ab and ok_kf):
         return jsonify({"status": "error", "message": "송출 해상도/프레임/비트레이트 파라미터가 올바르지 않습니다."}), 400
-    input_mode = "h264_passthrough" if str(data.get("input_mode") or "").strip().lower() == "h264_passthrough" else "server_mjpeg"
-    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if input_mode == "h264_passthrough" else ""
+    input_mode = _normalize_rtmp_input_mode(data.get("input_mode"))
+    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if _is_h264_passthrough_mode(input_mode) else ""
     sharpen = bool(data.get("sharpen", True))
 
     res = tiktok_direct_streamer.start(
@@ -16550,8 +16626,8 @@ def api_instagram_rtmp_start():
     keyframe_interval_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", 2, 1, 10)
     if not (ok_w and ok_h and ok_fps and ok_vb and ok_ab and ok_kf):
         return jsonify({"status": "error", "message": "송출 해상도/프레임/비트레이트 파라미터가 올바르지 않습니다."}), 400
-    input_mode = "h264_passthrough" if str(data.get("input_mode") or "").strip().lower() == "h264_passthrough" else "server_mjpeg"
-    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if input_mode == "h264_passthrough" else ""
+    input_mode = _normalize_rtmp_input_mode(data.get("input_mode"))
+    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if _is_h264_passthrough_mode(input_mode) else ""
     sharpen = bool(data.get("sharpen", True))
 
     res = instagram_direct_streamer.start(
@@ -16654,8 +16730,8 @@ def api_simulcast_rtmp_start():
     started_platforms = []
     errors = []
     skip_chat_poller = bool(data.get("skip_chat_poller", False))
-    input_mode = "h264_passthrough" if str(data.get("input_mode") or "").strip().lower() == "h264_passthrough" else "server_mjpeg"
-    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if input_mode == "h264_passthrough" else ""
+    input_mode = _normalize_rtmp_input_mode(data.get("input_mode"))
+    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if _is_h264_passthrough_mode(input_mode) else ""
     sharpen = bool(data.get("sharpen", True))
 
     if yt_key:
@@ -19327,13 +19403,13 @@ def api_youtube_rtmp_start():
     width, ok_w = _parse_optional_rtmp_int(data, "width", 720, 160, 3840)
     height, ok_h = _parse_optional_rtmp_int(data, "height", 1280, 160, 3840)
     fps, ok_fps = _parse_optional_rtmp_int(data, "fps", 30, 1, 120)
-    video_bitrate_kbps, ok_vb = _parse_optional_rtmp_int(data, "video_bitrate_kbps", 6500 if max(width or 0, height or 0) >= 1600 else 5000, 100, 50000)
+    video_bitrate_kbps, ok_vb = _parse_optional_rtmp_int(data, "video_bitrate_kbps", 11000 if max(width or 0, height or 0) >= 2200 else (6500 if max(width or 0, height or 0) >= 1600 else 5000), 100, 50000)
     audio_bitrate_kbps, ok_ab = _parse_optional_rtmp_int(data, "audio_bitrate_kbps", 128, 32, 512)
     keyframe_interval_sec, ok_kf = _parse_optional_rtmp_int(data, "keyframe_interval_sec", 2, 1, 10)
     if not (ok_w and ok_h and ok_fps and ok_vb and ok_ab and ok_kf):
         return jsonify({"status": "error", "message": "송출 해상도/프레임/비트레이트 파라미터가 올바르지 않습니다."}), 400
-    input_mode = "h264_passthrough" if str(data.get("input_mode") or "").strip().lower() == "h264_passthrough" else "server_mjpeg"
-    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if input_mode == "h264_passthrough" else ""
+    input_mode = _normalize_rtmp_input_mode(data.get("input_mode"))
+    h264_stream_id = str(data.get("h264_stream_id") or "").strip() if _is_h264_passthrough_mode(input_mode) else ""
     sharpen = bool(data.get("sharpen", True))
 
     res = youtube_direct_streamer.start(
@@ -19430,7 +19506,7 @@ def api_rtmp_h264_chunk():
         ("instagram", instagram_direct_streamer),
     ):
         try:
-            if streamer.active and getattr(streamer, "input_mode", "server_mjpeg") == "h264_passthrough":
+            if streamer.active and _is_h264_passthrough_mode(getattr(streamer, "input_mode", "server_mjpeg")):
                 ok_push, reason = streamer.push_h264_chunk(chunk_bytes, stream_id=stream_id, seq=seq)
                 if ok_push:
                     targets.append(plat_name)
@@ -19474,7 +19550,7 @@ def api_rtmp_fallback_to_server():
         ("instagram", instagram_direct_streamer),
     ):
         try:
-            if not streamer.active or getattr(streamer, "input_mode", "server_mjpeg") != "h264_passthrough":
+            if not streamer.active or not _is_h264_passthrough_mode(getattr(streamer, "input_mode", "server_mjpeg")):
                 continue
             saved_p = dict(getattr(streamer, "_last_start_params", {}) or {})
             w = int(override_w) if override_w else int(saved_p.get("width") or streamer.width or 720)

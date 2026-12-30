@@ -189,8 +189,8 @@ pipe.dispose();
 def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
     html = _read("templates/unified_studio.html")
     required_tokens = (
-        "studio_beauty_filter.js?v=20261230a",
-        "unified_studio_obs.js?v=20261230c",
+        "studio_beauty_filter.js?v=20261230d",
+        "unified_studio_obs.js?v=20261230d",
         'id="monitorBeautyPreviewCanvas"',
         'id="prismWhiteBalanceCard"',
         'id="wbEnabledToggle"',

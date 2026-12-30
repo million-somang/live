@@ -291,6 +291,7 @@
     <script src="/static/js/prism_white_balance.js?v=2"></script>
     <script src="/static/js/webrtc_motion_helper.js?v=2"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
+    <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
 
@@ -358,6 +359,11 @@
         <!-- 잔상 제거 (고속 셔터 & WebRTC 인코딩 억제) ON / OFF -->
         <button type="button" class="btn-ctrl" id="btnMobileAntiBlurToggle" onclick="toggleMobileAntiBlur()">
             ⚡ <span id="mobileAntiBlurText">잔상 제거 OFF</span>
+        </button>
+
+        <!-- 프로 카메라 제어 (AE/AF Lock · 밝기 · 접사 · 렌즈) -->
+        <button type="button" class="btn-ctrl" id="btnMobileCamProToggle" data-no-panel-toggle="true" aria-pressed="false" title="노출·초점 잠금 및 렌즈 프로 제어">
+            🎛️ 프로
         </button>
 
         <!-- 송출 시작 / 일시정지 -->
@@ -1669,6 +1675,9 @@
                 // 이미 연결된 WebRTC P2P 피어들의 비디오/오디오 트랙 즉시 교체 (무중단 카메라 전환)
                 const newVideoTrack = currentStream.getVideoTracks()[0];
                 const newAudioTrack = currentStream.getAudioTracks()[0];
+                if (mobileCamProCtrl && typeof mobileCamProCtrl.bindTrack === 'function') {
+                    mobileCamProCtrl.bindTrack(newVideoTrack || null, currentFacing);
+                }
                 for (const [, pc] of activePeers.entries()) {
                     const senders = pc.getSenders ? pc.getSenders() : [];
                     for (const sender of senders) {
@@ -2147,6 +2156,57 @@
                 })
                 .catch(() => {});
         }, 3000);
+
+        let mobileCamProCtrl = null;
+        async function switchMobileCamDevice(deviceId) {
+            if (!deviceId || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') return;
+            try {
+                const newStream = await navigator.mediaDevices.getUserMedia({
+                    video: { deviceId: { exact: deviceId }, width: { ideal: 1080 }, height: { ideal: 1920 }, frameRate: { ideal: 30 } },
+                    audio: false
+                });
+                const newVt = newStream.getVideoTracks()[0];
+                if (!newVt) return;
+                if (currentStream) {
+                    currentStream.getVideoTracks().forEach((t) => {
+                        try { currentStream.removeTrack(t); } catch (e) {}
+                        try { t.stop(); } catch (e) {}
+                    });
+                    currentStream.addTrack(newVt);
+                } else {
+                    currentStream = newStream;
+                }
+                const video = document.getElementById('cameraVideo');
+                if (video) {
+                    video.srcObject = currentStream;
+                    try { const p = video.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+                }
+                for (const [, pc] of activePeers.entries()) {
+                    const senders = pc.getSenders ? pc.getSenders() : [];
+                    for (const sender of senders) {
+                        if (sender.track && sender.track.kind === 'video') {
+                            sender.replaceTrack(newVt).catch(() => {});
+                        }
+                    }
+                }
+                if (antiBlurEnabled && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints === 'function') {
+                    window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(newVt, true).catch(() => {});
+                }
+                if (mobileCamProCtrl && typeof mobileCamProCtrl.bindTrack === 'function') {
+                    mobileCamProCtrl.bindTrack(newVt, currentFacing);
+                }
+            } catch (e) {}
+        }
+        if (window.MobileCamProControls && typeof window.MobileCamProControls.createController === 'function') {
+            mobileCamProCtrl = window.MobileCamProControls.createController({
+                containerEl: document.body,
+                toggleBtnEl: document.getElementById('btnMobileCamProToggle'),
+                getTrack: () => (currentStream && currentStream.getVideoTracks()[0]) || null,
+                getFacingMode: () => currentFacing,
+                onSelectDeviceId: (devId) => switchMobileCamDevice(devId),
+                storageKey: 'livebridge_mobile_cam_pro'
+            });
+        }
 
         requestWakeLock();
     </script>

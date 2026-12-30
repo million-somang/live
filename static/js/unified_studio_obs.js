@@ -3349,19 +3349,55 @@
         } catch (e) {}
     }
 
-    // SaaS 적응형 인코딩 · WebGL 샤프닝 · 브라우저 H.264 패스스루 상태
+    // SaaS 적응형 인코딩 · WebCodecs CBR · WebGL 샤프닝 · 브라우저 H.264 패스스루 상태
     let studioHwProfile = null;
-    let studioQualityProfile = 'auto'; // 'auto' | '1080p' | '720p'
+    let studioWebCodecsProbe = { supported: false, codec: '', hardwareAcceleration: '' };
+    let studioQualityProfile = 'auto'; // 'auto' | '1440p' | '1080p' | '720p'
     let studioSharpenEnabled = true;
     let studioSharpener = null;
     let browserH264Publisher = null;
     let activeH264StreamId = '';
+    let activeH264Mode = '';
     let studioEncoderFallbackActive = false;
 
+    function isPassthroughModeName(mode) {
+        return mode === 'h264_passthrough' || mode === 'h264_annexb_passthrough';
+    }
+
     function getEffectiveStudioQualityMode() {
-        if (studioQualityProfile === '1080p' || studioQualityProfile === '720p') return studioQualityProfile;
+        if (studioQualityProfile === '1440p' || studioQualityProfile === '1080p' || studioQualityProfile === '720p') {
+            return studioQualityProfile;
+        }
         if (studioHwProfile && studioHwProfile.recommendedResolution) return studioHwProfile.recommendedResolution;
         return '720p';
+    }
+
+    function getDefaultBitrateForMode(effMode) {
+        if (effMode === '1440p') return 11000;
+        if (effMode === '1080p') return 6500;
+        return 5000;
+    }
+
+    async function refreshWebCodecsProbe() {
+        if (!global.StudioAdaptiveEncoder || typeof global.StudioAdaptiveEncoder.probeWebCodecsSupport !== 'function') {
+            studioWebCodecsProbe = { supported: false, codec: '', hardwareAcceleration: '' };
+            return studioWebCodecsProbe;
+        }
+        const dim = getRtmpOutputDimensions();
+        const effMode = getEffectiveStudioQualityMode();
+        const bitrate = getDefaultBitrateForMode(effMode) * 1000;
+        try {
+            studioWebCodecsProbe = await global.StudioAdaptiveEncoder.probeWebCodecsSupport({
+                width: dim.w,
+                height: dim.h,
+                fps: 30,
+                bitrate: bitrate
+            });
+        } catch (e) {
+            studioWebCodecsProbe = { supported: false, codec: '', hardwareAcceleration: '' };
+        }
+        updateStudioEncoderBadge();
+        return studioWebCodecsProbe;
     }
 
     function updateStudioEncoderBadge(overrideText) {
@@ -3372,28 +3408,29 @@
             return;
         }
         const effRes = getEffectiveStudioQualityMode();
-        const isPassthrough = Boolean(
-            (browserH264Publisher && browserH264Publisher.isRunning())
-            || (!studioEncoderFallbackActive && studioHwProfile && studioHwProfile.h264Supported)
-        );
-        if (studioEncoderFallbackActive || !(studioHwProfile && studioHwProfile.h264Supported)) {
-            badge.innerText = `☁️ 서버 인코딩 · ${effRes}`;
-        } else if (isPassthrough) {
-            badge.innerText = `⚡ 로컬 PC H.264 패스스루 · ${effRes}`;
+        const runningMode = (browserH264Publisher && browserH264Publisher.isRunning() && typeof browserH264Publisher.getMode === 'function')
+            ? browserH264Publisher.getMode()
+            : '';
+        if (studioEncoderFallbackActive) {
+            badge.innerText = `☁️ 서버 고화질 인코딩 · ${effRes}`;
+        } else if (runningMode === 'webcodecs_cbr' || (studioWebCodecsProbe && studioWebCodecsProbe.supported)) {
+            badge.innerText = `🚀 WebCodecs CBR · ${effRes}`;
+        } else if (studioHwProfile && studioHwProfile.h264Supported) {
+            badge.innerText = `⚡ 브라우저 H.264 직송 · ${effRes}`;
         } else {
-            badge.innerText = `⚡ 자동 (${effRes})`;
+            badge.innerText = `☁️ 서버 고화질 인코딩 · ${effRes}`;
         }
     }
 
     function initStudioAdaptiveEncoder() {
         if (!global.StudioAdaptiveEncoder || typeof global.StudioAdaptiveEncoder.detectHardwareProfile !== 'function') {
-            updateStudioEncoderBadge('☁️ 서버 인코딩 · 720p');
+            updateStudioEncoderBadge('☁️ 서버 고화질 인코딩 · 720p');
             return;
         }
         studioHwProfile = global.StudioAdaptiveEncoder.detectHardwareProfile();
         try {
             const savedProfile = localStorage.getItem(tKey('studio_quality_profile'));
-            if (savedProfile === 'auto' || savedProfile === '1080p' || savedProfile === '720p') {
+            if (savedProfile === 'auto' || savedProfile === '1440p' || savedProfile === '1080p' || savedProfile === '720p') {
                 studioQualityProfile = savedProfile;
             }
             const savedSharpen = localStorage.getItem(tKey('studio_sharpen_enabled'));
@@ -3416,26 +3453,31 @@
         const vBitInp = document.getElementById('ytVideoBitrateInput');
         if (vBitInp && (!vBitInp.dataset.userEdited)) {
             const effMode = getEffectiveStudioQualityMode();
-            vBitInp.value = effMode === '1080p' ? '6500' : '5000';
+            vBitInp.value = String(getDefaultBitrateForMode(effMode));
         }
         if (studioHwProfile.webglHardware && typeof global.StudioAdaptiveEncoder.createSharpener === 'function') {
             studioSharpener = global.StudioAdaptiveEncoder.createSharpener(0.35);
         }
         updateStudioEncoderBadge();
+        refreshWebCodecsProbe().catch(() => {});
     }
 
     function onStudioQualityProfileChange() {
         const qSel = document.getElementById('studioQualityProfileSelect');
         const next = qSel ? String(qSel.value || 'auto') : 'auto';
-        studioQualityProfile = (next === '1080p' || next === '720p') ? next : 'auto';
+        studioQualityProfile = (next === '1440p' || next === '1080p' || next === '720p') ? next : 'auto';
         try { localStorage.setItem(tKey('studio_quality_profile'), studioQualityProfile); } catch (e) {}
         const effMode = getEffectiveStudioQualityMode();
         const vBitInp = document.getElementById('ytVideoBitrateInput');
         if (vBitInp) {
-            vBitInp.value = effMode === '1080p' ? '6500' : '5000';
+            vBitInp.value = String(getDefaultBitrateForMode(effMode));
         }
         updateStudioEncoderBadge();
-        toast(`송출 화질 모드가 [${effMode === '1080p' ? 'Full HD 1080p' : '표준 고선명 720p'}]로 설정되었습니다.`);
+        refreshWebCodecsProbe().catch(() => {});
+        const label = effMode === '1440p'
+            ? '1440p 초고화질 (유튜브 VP9 유도 · 11Mbps)'
+            : (effMode === '1080p' ? 'Full HD 1080p' : '표준 고선명 720p');
+        toast(`송출 화질 모드가 [${label}]로 설정되었습니다.`);
     }
 
     function onStudioSharpenToggle(enabled) {
@@ -3455,8 +3497,9 @@
 
     function canUseBrowserH264Passthrough() {
         if (studioEncoderFallbackActive) return false;
-        if (!studioHwProfile || !studioHwProfile.h264Supported || !studioHwProfile.h264MimeType) return false;
-        if (!global.StudioAdaptiveEncoder || typeof global.StudioAdaptiveEncoder.createBrowserH264Publisher !== 'function') return false;
+        const hasWc = Boolean(studioWebCodecsProbe && studioWebCodecsProbe.supported && global.StudioAdaptiveEncoder && typeof global.StudioAdaptiveEncoder.createWebCodecsH264Publisher === 'function');
+        const hasMr = Boolean(studioHwProfile && studioHwProfile.h264Supported && studioHwProfile.h264MimeType && global.StudioAdaptiveEncoder && typeof global.StudioAdaptiveEncoder.createBrowserH264Publisher === 'function');
+        if (!hasWc && !hasMr) return false;
         return hasActiveLocalOrWebRtcVideo();
     }
 
@@ -3466,6 +3509,7 @@
             browserH264Publisher = null;
         }
         activeH264StreamId = '';
+        activeH264Mode = '';
         updateStudioEncoderBadge();
     }
 
@@ -3486,7 +3530,20 @@
     }
 
     async function downgradePassthroughTo720p(reason) {
-        if (getEffectiveStudioQualityMode() === '720p') {
+        const curMode = getEffectiveStudioQualityMode();
+        if (curMode === '1440p') {
+            studioQualityProfile = '1080p';
+            try { localStorage.setItem(tKey('studio_quality_profile'), '1080p'); } catch (e) {}
+            const qSel = document.getElementById('studioQualityProfileSelect');
+            if (qSel) qSel.value = '1080p';
+            const vBitInp = document.getElementById('ytVideoBitrateInput');
+            if (vBitInp) vBitInp.value = '6500';
+            stopBrowserH264Publisher();
+            toast('⚠️ PC 부하가 감지되어 1440p → 1080p 모드로 자동 하향했습니다.');
+            await fallbackActiveStreamsToServer('downgrade_1080p_' + String(reason || ''));
+            return;
+        }
+        if (curMode === '720p') {
             await fallbackActiveStreamsToServer('sustained_lag_720p_' + String(reason || ''));
             return;
         }
@@ -3501,38 +3558,72 @@
         await fallbackActiveStreamsToServer('downgrade_720p_' + String(reason || ''));
     }
 
-    function ensureBrowserH264PublisherStarted(streamId, bitrateKbps) {
-        if (!streamId || !studioHwProfile || !studioHwProfile.h264Supported || !ytCompositeCanvas) return false;
+    function ensureBrowserH264PublisherStarted(streamId, bitrateKbps, requestedMode) {
+        if (!streamId || !ytCompositeCanvas || !global.StudioAdaptiveEncoder) return false;
+        const mode = requestedMode || activeH264Mode || 'h264_passthrough';
         if (browserH264Publisher && browserH264Publisher.isRunning() && activeH264StreamId === streamId) {
             return true;
         }
         stopBrowserH264Publisher();
         activeH264StreamId = streamId;
-        const pub = global.StudioAdaptiveEncoder.createBrowserH264Publisher({
-            canvas: ytCompositeCanvas,
-            mimeType: studioHwProfile.h264MimeType,
-            videoBitsPerSecond: Math.max(1500000, Number(bitrateKbps || 5000) * 1000),
-            fps: 30,
-            streamId: streamId,
-            chunkEndpoint: obsUrl('/api/rtmp/h264-chunk'),
-            getHeaders: () => {
-                const h = {};
-                const tok = (global.StudioCommon && typeof global.StudioCommon.getCsrfToken === 'function')
-                    ? global.StudioCommon.getCsrfToken()
-                    : (global.__CSRF_TOKEN__ || '');
-                if (tok) h['X-CSRF-Token'] = tok;
-                return h;
-            },
-            onDegradeNeeded: (reason) => { downgradePassthroughTo720p(reason); },
-            onFallbackNeeded: (reason) => { fallbackActiveStreamsToServer(reason); }
-        });
-        if (pub && pub.start()) {
-            browserH264Publisher = pub;
-            updateStudioEncoderBadge();
-            return true;
+        activeH264Mode = mode;
+
+        const getCsrfHeaders = () => {
+            const h = {};
+            const tok = (global.StudioCommon && typeof global.StudioCommon.getCsrfToken === 'function')
+                ? global.StudioCommon.getCsrfToken()
+                : (global.__CSRF_TOKEN__ || '');
+            if (tok) h['X-CSRF-Token'] = tok;
+            return h;
+        };
+
+        // Tier 1: WebCodecs VideoEncoder Precision H.264 CBR (Annex-B)
+        if (mode === 'h264_annexb_passthrough' && studioWebCodecsProbe && studioWebCodecsProbe.supported && typeof global.StudioAdaptiveEncoder.createWebCodecsH264Publisher === 'function') {
+            const dim = getRtmpOutputDimensions();
+            const wcPub = global.StudioAdaptiveEncoder.createWebCodecsH264Publisher({
+                canvas: ytCompositeCanvas,
+                codec: studioWebCodecsProbe.codec || 'avc1.64002a',
+                hardwareAcceleration: studioWebCodecsProbe.hardwareAcceleration || 'prefer-hardware',
+                width: dim.w,
+                height: dim.h,
+                videoBitsPerSecond: Math.max(1500000, Number(bitrateKbps || 6500) * 1000),
+                fps: 30,
+                streamId: streamId,
+                chunkEndpoint: obsUrl('/api/rtmp/h264-chunk'),
+                getHeaders: getCsrfHeaders,
+                onDegradeNeeded: (reason) => { downgradePassthroughTo720p(reason); },
+                onFallbackNeeded: (reason) => { fallbackActiveStreamsToServer(reason); }
+            });
+            if (wcPub && wcPub.start()) {
+                browserH264Publisher = wcPub;
+                updateStudioEncoderBadge();
+                return true;
+            }
         }
+
+        // Tier 2: MediaRecorder Matroska H.264 passthrough
+        if (studioHwProfile && studioHwProfile.h264Supported && typeof global.StudioAdaptiveEncoder.createBrowserH264Publisher === 'function') {
+            const pub = global.StudioAdaptiveEncoder.createBrowserH264Publisher({
+                canvas: ytCompositeCanvas,
+                mimeType: studioHwProfile.h264MimeType,
+                videoBitsPerSecond: Math.max(1500000, Number(bitrateKbps || 5000) * 1000),
+                fps: 30,
+                streamId: streamId,
+                chunkEndpoint: obsUrl('/api/rtmp/h264-chunk'),
+                getHeaders: getCsrfHeaders,
+                onDegradeNeeded: (reason) => { downgradePassthroughTo720p(reason); },
+                onFallbackNeeded: (reason) => { fallbackActiveStreamsToServer(reason); }
+            });
+            if (pub && pub.start()) {
+                browserH264Publisher = pub;
+                updateStudioEncoderBadge();
+                return true;
+            }
+        }
+
         browserH264Publisher = null;
         activeH264StreamId = '';
+        activeH264Mode = '';
         return false;
     }
 
@@ -3540,15 +3631,19 @@
         studioEncoderFallbackActive = false;
         const usePt = canUseBrowserH264Passthrough();
         if (usePt) {
+            const preferWc = Boolean(studioWebCodecsProbe && studioWebCodecsProbe.supported && global.StudioAdaptiveEncoder && typeof global.StudioAdaptiveEncoder.createWebCodecsH264Publisher === 'function');
+            const mode = preferWc ? 'h264_annexb_passthrough' : 'h264_passthrough';
+            activeH264Mode = mode;
             if (!activeH264StreamId) {
-                activeH264StreamId = 'h264_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+                activeH264StreamId = (preferWc ? 'wc_' : 'h264_') + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
             }
             return {
-                input_mode: 'h264_passthrough',
+                input_mode: mode,
                 h264_stream_id: activeH264StreamId,
                 sharpen: studioSharpenEnabled
             };
         }
+        activeH264Mode = '';
         return {
             input_mode: 'server_mjpeg',
             h264_stream_id: '',
@@ -3559,6 +3654,12 @@
     function getRtmpOutputDimensions() {
         const isVertical = (currentResW || 720) < (currentResH || 1280);
         const effMode = getEffectiveStudioQualityMode();
+        if (effMode === '1440p') {
+            return {
+                w: isVertical ? 1440 : 2560,
+                h: isVertical ? 2560 : 1440
+            };
+        }
         const presetVal = document.getElementById('resolutionPresetSelect')?.value || '';
         const useFhd = (effMode === '1080p') || (studioQualityProfile === 'auto' && (presetVal === '1080x1920' || presetVal === '1920x1080'));
         return {
@@ -3583,7 +3684,7 @@
             await captureAndSendCompositeFrame();
             const dim = getRtmpOutputDimensions();
             const ptParams = preparePassthroughLaunchParams();
-            const ytBitrate = parseInt(document.getElementById('ytVideoBitrateInput')?.value || (dim.h >= 1600 || dim.w >= 1600 ? '6500' : '5000'), 10) || 5000;
+            const ytBitrate = parseInt(document.getElementById('ytVideoBitrateInput')?.value || (Math.max(dim.w, dim.h) >= 2200 ? '11000' : (Math.max(dim.w, dim.h) >= 1600 ? '6500' : '5000')), 10) || 5000;
             const { ok, data } = await safeFetchJson('/api/youtube/rtmp/start', {
                 method: 'POST',
                 headers: getOverlaySyncHeaders({ 'Content-Type': 'application/json' }),
@@ -3605,8 +3706,8 @@
             });
             if (ok && data.status === 'ok') {
                 isYouTubeRtmpActive = true;
-                if (ptParams.input_mode === 'h264_passthrough' && data.rtmp && data.rtmp.passthrough_active) {
-                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, ytBitrate);
+                if (isPassthroughModeName(ptParams.input_mode) && data.rtmp && data.rtmp.passthrough_active) {
+                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, ytBitrate, ptParams.input_mode);
                     if (!startedPub) await fallbackActiveStreamsToServer('publisher_start_failed');
                 }
                 runYouTubeCompositeCanvasLoop(true);
@@ -3733,8 +3834,8 @@
             });
             if (ok && data.status === 'ok') {
                 isTikTokRtmpActive = true;
-                if (ptParams.input_mode === 'h264_passthrough' && data.rtmp && data.rtmp.passthrough_active) {
-                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, ttBitrate);
+                if (isPassthroughModeName(ptParams.input_mode) && data.rtmp && data.rtmp.passthrough_active) {
+                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, ttBitrate, ptParams.input_mode);
                     if (!startedPub) await fallbackActiveStreamsToServer('publisher_start_failed');
                 }
                 runYouTubeCompositeCanvasLoop(true);
@@ -3860,8 +3961,8 @@
             });
             if (ok && data.status === 'ok') {
                 isInstagramRtmpActive = true;
-                if (ptParams.input_mode === 'h264_passthrough' && data.rtmp && data.rtmp.passthrough_active) {
-                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, igBitrate);
+                if (isPassthroughModeName(ptParams.input_mode) && data.rtmp && data.rtmp.passthrough_active) {
+                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, igBitrate, ptParams.input_mode);
                     if (!startedPub) await fallbackActiveStreamsToServer('publisher_start_failed');
                 }
                 runYouTubeCompositeCanvasLoop(true);
@@ -3954,9 +4055,9 @@
                     || (data.tiktok_rtmp && data.tiktok_rtmp.passthrough_active)
                     || (data.instagram_rtmp && data.instagram_rtmp.passthrough_active)
                 );
-                if (ptParams.input_mode === 'h264_passthrough' && anyPt) {
+                if (isPassthroughModeName(ptParams.input_mode) && anyPt) {
                     const maxBps = Math.max(ytStreamKey ? ytSimBitrate : 0, ttStreamKey ? ttSimBitrate : 0, igStreamKey ? igSimBitrate : 0) || 5000;
-                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, maxBps);
+                    const startedPub = ensureBrowserH264PublisherStarted(ptParams.h264_stream_id, maxBps, ptParams.input_mode);
                     if (!startedPub) await fallbackActiveStreamsToServer('publisher_start_failed');
                 }
                 runYouTubeCompositeCanvasLoop(true);
@@ -4157,6 +4258,10 @@
                 ytOverlayOnlyCanvas.height = targetH;
             }
             const mainCtx = ytCompositeCanvas.getContext('2d');
+            if (mainCtx) {
+                mainCtx.imageSmoothingEnabled = true;
+                mainCtx.imageSmoothingQuality = 'high';
+            }
             const ctx = ytOverlayOnlyCanvas.getContext('2d');
             ctx.clearRect(0, 0, targetW, targetH);
 
@@ -4233,10 +4338,12 @@
                 mainCtx.fillStyle = '#38bdf8';
                 mainCtx.fillRect(halfW - 2, 0, 4, targetH);
             } else {
+                const beautyActive = (global.StudioBeautyFilter && typeof global.StudioBeautyFilter.isEffectActive === 'function')
+                    ? global.StudioBeautyFilter.isEffectActive(studioBeautyProfile)
+                    : Boolean(studioBeautyProfile && studioBeautyProfile.enabled);
                 const canUseBeauty = Boolean(
                     mainSrc
-                    && studioBeautyProfile
-                    && studioBeautyProfile.enabled
+                    && beautyActive
                     && !studioBeautyPreviewOriginalHold
                     && studioBeautyPipeline
                     && studioBeautyPipeline.isAvailable()
@@ -4248,6 +4355,7 @@
                     });
                     if (filtered) {
                         mainCtx.drawImage(filtered, 0, 0, targetW, targetH);
+                        lastCompositeBeautyRenderTs = Date.now();
                         beautyAppliedToMain = true;
                     }
                 }
@@ -7327,12 +7435,14 @@
         : {
             preset: 'beauty', enabled: true, autoWb: true, rev: 1,
             productGlow: 35, colorPop: 22, skinSmooth: 45, skinBright: 25, rosyTint: 20,
-            jawSlim: 30, faceSlim: 20, eyeEnlarge: 12, noseSlim: 10, bodySlim: 10
+            jawSlim: 30, faceSlim: 20, eyeEnlarge: 12, noseSlim: 10, bodySlim: 10,
+            denoise: 25, lutPreset: 'none', lutIntensity: 75
         };
     let studioBeautyPipeline = null;
     let studioBeautyPreviewOriginalHold = false;
     let studioBeautySaveTimer = null;
     let studioBeautyRafId = null;
+    let lastCompositeBeautyRenderTs = 0;
 
     function syncStudioBeautyUI() {
         const p = studioBeautyProfile || {};
@@ -7348,7 +7458,7 @@
 
         const keys = (global.StudioBeautyFilter && global.StudioBeautyFilter.BEAUTY_SLIDER_KEYS) || [
             'productGlow', 'colorPop', 'skinSmooth', 'skinBright', 'rosyTint',
-            'jawSlim', 'faceSlim', 'eyeEnlarge', 'noseSlim', 'bodySlim'
+            'jawSlim', 'faceSlim', 'eyeEnlarge', 'noseSlim', 'bodySlim', 'denoise', 'lutIntensity'
         ];
         keys.forEach((k) => {
             const slider = document.getElementById('beautySlider_' + k);
@@ -7357,6 +7467,23 @@
             if (slider && Number(slider.value) !== v) slider.value = String(v);
             if (valEl) valEl.innerText = String(v);
         });
+
+        // Independent 3D LUT Tone Card sync
+        const lutKey = String(p.lutPreset || 'none').toLowerCase();
+        const lutInt = Math.max(0, Math.min(100, Math.round(Number(p.lutIntensity !== undefined ? p.lutIntensity : 75))));
+        document.querySelectorAll('[data-lut-preset]').forEach((btn) => {
+            btn.classList.toggle('is-active', btn.getAttribute('data-lut-preset') === lutKey);
+        });
+        const lutSlider = document.getElementById('studioLutIntensitySlider');
+        const lutValEl = document.getElementById('studioLutIntensityVal');
+        if (lutSlider && Number(lutSlider.value) !== lutInt) lutSlider.value = String(lutInt);
+        if (lutValEl) lutValEl.innerText = `${lutInt}%`;
+        const lutBadge = document.getElementById('studioLutActiveBadge');
+        if (lutBadge) {
+            const lutMap = (global.StudioBeautyFilter && global.StudioBeautyFilter.LUT_PRESETS) || {};
+            const info = lutMap[lutKey] || { label: '원본 톤' };
+            lutBadge.innerText = lutKey === 'none' ? '원본 톤' : `${info.label} · ${lutInt}%`;
+        }
 
         const badge = document.getElementById('beautyFilterStatusBadge');
         if (badge) {
@@ -7371,6 +7498,22 @@
                 badge.innerText = baseLabel + statusSuffix;
             }
         }
+    }
+
+    function selectStudioLutPreset(lutKey) {
+        const key = String(lutKey || 'none').toLowerCase();
+        studioBeautyProfile = Object.assign({}, studioBeautyProfile, { lutPreset: key });
+        try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+        syncStudioBeautyUI();
+        scheduleSaveStudioBeautyFilter();
+    }
+
+    function onStudioLutIntensityInput(val) {
+        const clamped = Math.max(0, Math.min(100, Math.round(Number(val) || 0)));
+        studioBeautyProfile = Object.assign({}, studioBeautyProfile, { lutIntensity: clamped });
+        try { localStorage.setItem(tKey('studio_beauty_filter'), JSON.stringify(studioBeautyProfile)); } catch (e) {}
+        syncStudioBeautyUI();
+        scheduleSaveStudioBeautyFilter();
     }
 
     function scheduleSaveStudioBeautyFilter() {
@@ -7458,11 +7601,13 @@
         if (!previewCanvas) return;
         const layoutMode = (camSwitcherState && camSwitcherState.layout_mode) || 'single';
         const srcEl = getBeautyPreviewSourceEl();
+        const effectActive = (global.StudioBeautyFilter && typeof global.StudioBeautyFilter.isEffectActive === 'function')
+            ? global.StudioBeautyFilter.isEffectActive(studioBeautyProfile)
+            : Boolean(studioBeautyProfile && studioBeautyProfile.enabled);
         const active = Boolean(
             srcEl
             && layoutMode === 'single'
-            && studioBeautyProfile
-            && studioBeautyProfile.enabled
+            && effectActive
             && !studioBeautyPreviewOriginalHold
             && studioBeautyPipeline
             && studioBeautyPipeline.isAvailable()
@@ -7474,10 +7619,21 @@
         const isVert = (currentResW || 720) < (currentResH || 1280);
         const pw = isVert ? 540 : 960;
         const ph = isVert ? 960 : 540;
-        const filtered = studioBeautyPipeline.processSource(srcEl, pw, ph, studioBeautyProfile, {
-            mirror: isMirrored,
-            sharpenStrength: studioSharpenEnabled ? 0.35 : 0
-        });
+        const nowTs = Date.now();
+        // Single-pass shared render: reuse composite GPU pass output when fresh (<60ms) to cut GPU load ~50%
+        let filtered = null;
+        if (
+            (nowTs - lastCompositeBeautyRenderTs) < 60
+            && typeof studioBeautyPipeline.getLastOutputCanvas === 'function'
+        ) {
+            filtered = studioBeautyPipeline.getLastOutputCanvas();
+        }
+        if (!filtered) {
+            filtered = studioBeautyPipeline.processSource(srcEl, pw, ph, studioBeautyProfile, {
+                mirror: isMirrored,
+                sharpenStrength: studioSharpenEnabled ? 0.35 : 0
+            });
+        }
         if (!filtered) {
             if (previewCanvas.style.display !== 'none') previewCanvas.style.display = 'none';
             return;
@@ -7488,12 +7644,13 @@
         }
         const pCtx = previewCanvas.getContext('2d', { alpha: false });
         if (pCtx) {
+            pCtx.imageSmoothingEnabled = true;
+            pCtx.imageSmoothingQuality = 'high';
             pCtx.drawImage(filtered, 0, 0, pw, ph);
             if (previewCanvas.style.display !== 'block') previewCanvas.style.display = 'block';
         }
-        const now = Date.now();
-        if (now - lastBeautyBadgeSyncTs > 1500) {
-            lastBeautyBadgeSyncTs = now;
+        if (nowTs - lastBeautyBadgeSyncTs > 1500) {
+            lastBeautyBadgeSyncTs = nowTs;
             syncStudioBeautyUI();
         }
     }
@@ -7549,6 +7706,8 @@
     global.onStudioBeautySliderInput = onStudioBeautySliderInput;
     global.onStudioBeautyAutoWbChange = onStudioBeautyAutoWbChange;
     global.resetStudioBeautyPreset = resetStudioBeautyPreset;
+    global.selectStudioLutPreset = selectStudioLutPreset;
+    global.onStudioLutIntensityInput = onStudioLutIntensityInput;
 
     global.onStudioQualityProfileChange = onStudioQualityProfileChange;
     global.onStudioSharpenToggle = onStudioSharpenToggle;

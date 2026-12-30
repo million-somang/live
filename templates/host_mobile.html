@@ -1038,6 +1038,7 @@
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
     <script src="/static/js/webrtc_motion_helper.js?v=2"></script>
+    <script src="{{ obs_base_url or '' }}/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
     <div id="mobileHostShell">
@@ -1067,6 +1068,7 @@
                     <button type="button" id="btnMobileHostCamFlip" class="mh-cam-pill">🔄 전환</button>
                     <button type="button" id="btnMobileHostWbToggle" class="mh-cam-pill" data-no-panel-toggle="true" aria-pressed="true" title="프리즘 자동 화이트 보정 켜기/끄기">✨ 화사 ON</button>
                     <button type="button" id="btnMobileHostAntiBlur" class="mh-cam-pill active" data-no-panel-toggle="true" aria-pressed="true" title="고속 셔터·H.264 잔상 방지 모드 켜기/끄기">⚡ 잔상방지 ON</button>
+                    <button type="button" id="btnMobileHostProCam" class="mh-cam-pill" data-no-panel-toggle="true" aria-pressed="false" title="노출·초점 잠금 및 렌즈 프로 제어">🎛️ 프로</button>
                     <button type="button" id="btnMobileHostCamToggle" class="mh-cam-pill">📷 카메라 켜기</button>
                 </div>
                 <div id="mobileHostCamHint" role="status" aria-live="polite">
@@ -3439,6 +3441,9 @@
                         window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(vt, true).catch(() => {});
                     }
                 }
+                if (hostProCamCtrl && typeof hostProCamCtrl.bindTrack === 'function') {
+                    hostProCamCtrl.bindTrack(stream.getVideoTracks()[0] || null, currentFacingMode);
+                }
                 if (camVideoEl) {
                     camVideoEl.muted = true;
                     camVideoEl.srcObject = stream;
@@ -3970,6 +3975,57 @@
                 applyHostAntiBlurToAllSenders();
             });
             updateHostAntiBlurButtonUI();
+        }
+
+        let hostProCamCtrl = null;
+        async function switchHostCameraDevice(deviceId) {
+            if (!deviceId || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') return;
+            try {
+                const newStream = await navigator.mediaDevices.getUserMedia({
+                    video: { deviceId: { exact: deviceId }, width: { ideal: 1080 }, height: { ideal: 1920 }, frameRate: { ideal: 30 } },
+                    audio: false
+                });
+                const newVt = newStream.getVideoTracks()[0];
+                if (!newVt) return;
+                if (localMediaStream) {
+                    const oldVts = localMediaStream.getVideoTracks();
+                    oldVts.forEach((t) => {
+                        try { localMediaStream.removeTrack(t); } catch (e) {}
+                        try { t.stop(); } catch (e) {}
+                    });
+                    localMediaStream.addTrack(newVt);
+                } else {
+                    localMediaStream = newStream;
+                }
+                if (camVideoEl) {
+                    camVideoEl.srcObject = localMediaStream;
+                    try { const p = camVideoEl.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+                }
+                for (const pc of hostWebRtcPeers.values()) {
+                    if (!pc || typeof pc.getSenders !== 'function') continue;
+                    for (const sender of (pc.getSenders() || [])) {
+                        if (sender && sender.track && sender.track.kind === 'video') {
+                            sender.replaceTrack(newVt).catch(() => {});
+                        }
+                    }
+                }
+                if (hostAntiBlurEnabled && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints === 'function') {
+                    window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(newVt, true).catch(() => {});
+                }
+                if (hostProCamCtrl && typeof hostProCamCtrl.bindTrack === 'function') {
+                    hostProCamCtrl.bindTrack(newVt, currentFacingMode);
+                }
+            } catch (e) {}
+        }
+        if (window.MobileCamProControls && typeof window.MobileCamProControls.createController === 'function') {
+            hostProCamCtrl = window.MobileCamProControls.createController({
+                containerEl: videoSectionEl || document.body,
+                toggleBtnEl: document.getElementById('btnMobileHostProCam'),
+                getTrack: () => (localMediaStream && localMediaStream.getVideoTracks()[0]) || null,
+                getFacingMode: () => currentFacingMode,
+                onSelectDeviceId: (devId) => switchHostCameraDevice(devId),
+                storageKey: 'livebridge_host_mobile_pro_cam'
+            });
         }
 
         // 초기 구동

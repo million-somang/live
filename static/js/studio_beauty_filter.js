@@ -18,8 +18,19 @@
         'faceSlim',
         'eyeEnlarge',
         'noseSlim',
-        'bodySlim'
+        'bodySlim',
+        'denoise',
+        'lutIntensity'
     ];
+
+    const LUT_PRESETS = {
+        none: { label: '원본 톤', mode: 0 },
+        dept_beauty: { label: '🏬 백화점 뷰티', mode: 1 },
+        daylight_fashion: { label: '☀️ 자연광 패션', mode: 2 },
+        warm_food: { label: '🍊 웜 푸드/리빙', mode: 3 }
+    };
+
+    const isLowEndPc = (typeof navigator !== 'undefined' && (Number(navigator.hardwareConcurrency) || 4) < 4);
 
     const BEAUTY_PRESETS = {
         off: {
@@ -35,7 +46,8 @@
             faceSlim: 0,
             eyeEnlarge: 0,
             noseSlim: 0,
-            bodySlim: 0
+            bodySlim: 0,
+            denoise: 0
         },
         beauty: {
             label: '✨ 뷰티·화장품',
@@ -50,7 +62,8 @@
             faceSlim: 20,
             eyeEnlarge: 12,
             noseSlim: 10,
-            bodySlim: 10
+            bodySlim: 10,
+            denoise: 25
         },
         fashion: {
             label: '👗 패션·의류',
@@ -65,7 +78,8 @@
             faceSlim: 20,
             eyeEnlarge: 10,
             noseSlim: 8,
-            bodySlim: 25
+            bodySlim: 25,
+            denoise: 25
         },
         prism: {
             label: '🌟 프리즘 글로우',
@@ -80,12 +94,13 @@
             faceSlim: 35,
             eyeEnlarge: 20,
             noseSlim: 15,
-            bodySlim: 25
+            bodySlim: 25,
+            denoise: 25
         }
     };
 
     const DEFAULT_BEAUTY_PROFILE = Object.assign(
-        { preset: 'beauty', rev: 1 },
+        { preset: 'beauty', rev: 1, lutPreset: 'none', lutIntensity: 75 },
         BEAUTY_PRESETS.beauty
     );
 
@@ -108,10 +123,17 @@
         const preset = (BEAUTY_PRESETS[rawPreset] || rawPreset === 'custom') ? rawPreset : 'beauty';
         const presetVals = BEAUTY_PRESETS[preset] || b;
 
+        const rawLut = String(
+            src.lutPreset !== undefined ? src.lutPreset
+                : (src.lut_preset !== undefined ? src.lut_preset : (b.lutPreset || 'none'))
+        ).trim().toLowerCase();
+        const lutPreset = LUT_PRESETS[rawLut] ? rawLut : 'none';
+
         const out = {
             preset: preset,
             enabled: src.enabled !== undefined ? Boolean(src.enabled) : (preset === 'off' ? false : Boolean(presetVals.enabled !== undefined ? presetVals.enabled : true)),
             autoWb: src.autoWb !== undefined ? Boolean(src.autoWb) : Boolean(src.auto_wb !== undefined ? src.auto_wb : (presetVals.autoWb !== undefined ? presetVals.autoWb : true)),
+            lutPreset: lutPreset,
             rev: clampInt(src.rev !== undefined ? src.rev : (b.rev || 1), 1, 9999999, 1)
         };
         if (preset === 'off') {
@@ -119,10 +141,24 @@
         }
         for (let i = 0; i < BEAUTY_SLIDER_KEYS.length; i++) {
             const k = BEAUTY_SLIDER_KEYS[i];
+            if (k === 'lutIntensity') {
+                const rawVal = src.lutIntensity !== undefined ? src.lutIntensity : src.lut_intensity;
+                const fb = b.lutIntensity !== undefined ? b.lutIntensity : 75;
+                out.lutIntensity = clampInt(rawVal !== undefined ? rawVal : fb, 0, 100, fb);
+                continue;
+            }
             const fb = presetVals[k] !== undefined ? presetVals[k] : (DEFAULT_BEAUTY_PROFILE[k] || 0);
             out[k] = clampInt(src[k] !== undefined ? src[k] : fb, 0, 100, fb);
         }
         return out;
+    }
+
+    function isEffectActive(profile) {
+        if (!profile) return false;
+        if (profile.enabled) return true;
+        if (profile.lutPreset && profile.lutPreset !== 'none' && Number(profile.lutIntensity || 0) > 0) return true;
+        if (Number(profile.denoise || 0) > 0 && !isLowEndPc) return true;
+        return false;
     }
 
     function hasFaceWarp(profile) {
@@ -474,16 +510,24 @@
         let gl = null;
         let stageCanvas = null;
         let stageCtx = null;
+        let progDenoise = null;
         let progWarp = null;
         let progGrade = null;
         let texSrc = null;
         let texMid = null;
         let texMask = null;
+        let texDenoise = [null, null];
+        let fboDenoise = [null, null];
+        let prevDenoiseIdx = 0;
+        let prevFrameValid = false;
+        let prevSrcEl = null;
+        let prevMirror = false;
         let fboMid = null;
         let posBuf = null;
         let contextLost = false;
         let initialized = false;
         let lastUploadedMaskVer = -1;
+        let lastRenderMeta = null;
         const aiTracker = createAiTracker();
         const wbEstimator = createAutoWbEstimator();
 
@@ -535,6 +579,10 @@
 
                 stageCanvas = document.createElement('canvas');
                 stageCtx = stageCanvas.getContext('2d', { alpha: false });
+                if (stageCtx) {
+                    stageCtx.imageSmoothingEnabled = true;
+                    stageCtx.imageSmoothingQuality = 'high';
+                }
 
                 const vsSrc = [
                     'attribute vec2 aPos;',
@@ -542,6 +590,28 @@
                     'void main() {',
                     '  vUv = aPos * 0.5 + 0.5;',
                     '  gl_Position = vec4(aPos, 0.0, 1.0);',
+                    '}'
+                ].join('\n');
+
+                // Pass 0: Motion-Aware Temporal Denoise (0% blend on moving pixels = zero afterimage)
+                const fsDenoise = [
+                    'precision mediump float;',
+                    'varying vec2 vUv;',
+                    'uniform sampler2D uCurr;',
+                    'uniform sampler2D uPrev;',
+                    'uniform float uHasPrev;',
+                    'uniform float uDenoise;',
+                    'void main() {',
+                    '  vec3 curr = texture2D(uCurr, vUv).rgb;',
+                    '  if (uHasPrev < 0.5 || uDenoise <= 0.001) {',
+                    '    gl_FragColor = vec4(curr, 1.0);',
+                    '    return;',
+                    '  }',
+                    '  vec3 prev = texture2D(uPrev, vUv).rgb;',
+                    '  float motion = length(curr - prev);',
+                    '  float motionMask = 1.0 - smoothstep(0.032, 0.105, motion);',
+                    '  float alpha = clamp(uDenoise * 0.28 * motionMask, 0.0, 0.28);',
+                    '  gl_FragColor = vec4(mix(curr, prev, alpha), 1.0);',
                     '}'
                 ].join('\n');
 
@@ -631,18 +701,21 @@
                     '}'
                 ].join('\n');
 
-                // Pass 2: Skin-Masked Bilateral Smoothing + Brightening + Rosy Tint + Product Glow + Auto WB + Color Pop + Unsharp
+                // Pass 2: Skin-Masked Bilateral Smoothing + Brightening + Rosy Tint + Product Glow + Auto WB + Color Pop + 3D LUT Tone + Unsharp
                 const fsGrade = [
                     'precision mediump float;',
                     'varying vec2 vUv;',
                     'uniform sampler2D uTex;',
                     'uniform vec2 uTexel;',
                     'uniform vec3 uWbGain;',
+                    'uniform float uBeautyActive;',
                     'uniform float uProductGlow;',
                     'uniform float uColorPop;',
                     'uniform float uSkinSmooth;',
                     'uniform float uSkinBright;',
                     'uniform float uRosyTint;',
+                    'uniform float uLutMode;',
+                    'uniform float uLutIntensity;',
                     'uniform float uSharpen;',
                     'float skinWeight(vec3 c) {',
                     '  float cb = 0.5 - 0.168736 * c.r - 0.331264 * c.g + 0.5 * c.b;',
@@ -653,50 +726,83 @@
                     '  float wLuma = smoothstep(0.10, 0.24, luma);',
                     '  return clamp(wCb * wCr * wLuma, 0.0, 1.0);',
                     '}',
+                    'vec3 applyLutPreset(vec3 c, float mode) {',
+                    '  vec3 outCol = c;',
+                    '  float luma = dot(c, vec3(0.299, 0.587, 0.114));',
+                    '  if (mode > 0.5 && mode < 1.5) {',
+                    '    // 1: dept_beauty - cool-white highlight rolloff, subtle rosy midtone lift, crisp contrast',
+                    '    outCol = pow(max(outCol, vec3(0.0001)), vec3(0.95));',
+                    '    outCol += vec3(0.025, 0.008, 0.022) * sin(luma * 3.14159);',
+                    '    outCol = mix(outCol, outCol * vec3(0.99, 1.00, 1.03), smoothstep(0.55, 0.98, luma) * 0.45);',
+                    '    outCol = clamp((outCol - 0.5) * 1.06 + 0.5, 0.0, 1.0);',
+                    '  } else if (mode > 1.5 && mode < 2.5) {',
+                    '    // 2: daylight_fashion - neutral daylight WB, shadow lift preserving black/navy fabric detail',
+                    '    float shLift = (1.0 - smoothstep(0.0, 0.38, luma)) * 0.06;',
+                    '    outCol = outCol + shLift * (1.0 - outCol);',
+                    '    outCol = outCol * vec3(0.99, 1.005, 1.015);',
+                    '    float nl = dot(outCol, vec3(0.299, 0.587, 0.114));',
+                    '    outCol = mix(vec3(nl), outCol, 1.06);',
+                    '    outCol = clamp((outCol - 0.5) * 1.03 + 0.5, 0.0, 1.0);',
+                    '  } else if (mode > 2.5) {',
+                    '    // 3: warm_food - golden-amber midtone warmth, selective red/orange vibrancy',
+                    '    float mid = sin(luma * 3.14159);',
+                    '    outCol += vec3(0.048, 0.020, -0.026) * mid;',
+                    '    float warmKey = clamp(c.r - c.b, 0.0, 1.0);',
+                    '    float wl = dot(outCol, vec3(0.299, 0.587, 0.114));',
+                    '    outCol = mix(vec3(wl), outCol, 1.10 + warmKey * 0.22);',
+                    '    outCol = clamp((outCol - 0.5) * 1.05 + 0.5, 0.0, 1.0);',
+                    '  }',
+                    '  return clamp(outCol, 0.0, 1.0);',
+                    '}',
                     'void main() {',
                     '  vec3 base = texture2D(uTex, vUv).rgb;',
                     '  float sw = skinWeight(base);',
                     '  vec3 col = base;',
-                    '  if (uSkinSmooth > 0.001 && sw > 0.02) {',
-                    '    float stepR = mix(1.0, 2.4, uSkinSmooth);',
-                    '    vec3 acc = base * 2.0;',
-                    '    float wsum = 2.0;',
-                    '    vec2 offs[8];',
-                    '    offs[0] = vec2(-1.0,  0.0); offs[1] = vec2(1.0,  0.0);',
-                    '    offs[2] = vec2( 0.0, -1.0); offs[3] = vec2(0.0,  1.0);',
-                    '    offs[4] = vec2(-0.7, -0.7); offs[5] = vec2(0.7, -0.7);',
-                    '    offs[6] = vec2(-0.7,  0.7); offs[7] = vec2(0.7,  0.7);',
-                    '    for (int i = 0; i < 8; i++) {',
-                    '      vec3 s = texture2D(uTex, vUv + offs[i] * uTexel * stepR).rgb;',
-                    '      float diff = length(s - base);',
-                    '      float edgeW = exp(-(diff * diff) / 0.018);',
-                    '      acc += s * edgeW;',
-                    '      wsum += edgeW;',
+                    '  if (uBeautyActive > 0.5) {',
+                    '    if (uSkinSmooth > 0.001 && sw > 0.02) {',
+                    '      float stepR = mix(1.0, 2.4, uSkinSmooth);',
+                    '      vec3 acc = base * 2.0;',
+                    '      float wsum = 2.0;',
+                    '      vec2 offs[8];',
+                    '      offs[0] = vec2(-1.0,  0.0); offs[1] = vec2(1.0,  0.0);',
+                    '      offs[2] = vec2( 0.0, -1.0); offs[3] = vec2(0.0,  1.0);',
+                    '      offs[4] = vec2(-0.7, -0.7); offs[5] = vec2(0.7, -0.7);',
+                    '      offs[6] = vec2(-0.7,  0.7); offs[7] = vec2(0.7,  0.7);',
+                    '      for (int i = 0; i < 8; i++) {',
+                    '        vec3 s = texture2D(uTex, vUv + offs[i] * uTexel * stepR).rgb;',
+                    '        float diff = length(s - base);',
+                    '        float edgeW = exp(-(diff * diff) / 0.018);',
+                    '        acc += s * edgeW;',
+                    '        wsum += edgeW;',
+                    '      }',
+                    '      vec3 smoothed = acc / wsum;',
+                    '      col = mix(base, smoothed, sw * uSkinSmooth * 0.85);',
                     '    }',
-                    '    vec3 smoothed = acc / wsum;',
-                    '    col = mix(base, smoothed, sw * uSkinSmooth * 0.85);',
+                    '    if (uSkinBright > 0.001 && sw > 0.02) {',
+                    '      float bLift = uSkinBright * 0.14 * sw;',
+                    '      col = mix(col, pow(max(col, vec3(0.0001)), vec3(1.0 - bLift * 1.4)) + bLift * 0.35, sw);',
+                    '    }',
+                    '    if (uRosyTint > 0.001 && sw > 0.02) {',
+                    '      col.r += uRosyTint * 0.045 * sw;',
+                    '      col.b += uRosyTint * 0.012 * sw;',
+                    '    }',
+                    '    col *= uWbGain;',
+                    '    if (uProductGlow > 0.001) {',
+                    '      float g = uProductGlow * 0.22;',
+                    '      vec3 lifted = col + g * col * (1.0 - col) * 1.6;',
+                    '      col = mix(col, lifted, 0.9);',
+                    '    }',
+                    '    if (uColorPop > 0.001) {',
+                    '      float mx = max(col.r, max(col.g, col.b));',
+                    '      float mn = min(col.r, min(col.g, col.b));',
+                    '      float sat = mx - mn;',
+                    '      float amt = uColorPop * 0.38 * (1.0 - sat * 0.7);',
+                    '      float l = dot(col, vec3(0.299, 0.587, 0.114));',
+                    '      col = mix(vec3(l), col, 1.0 + amt);',
+                    '    }',
                     '  }',
-                    '  if (uSkinBright > 0.001 && sw > 0.02) {',
-                    '    float bLift = uSkinBright * 0.14 * sw;',
-                    '    col = mix(col, pow(max(col, vec3(0.0001)), vec3(1.0 - bLift * 1.4)) + bLift * 0.35, sw);',
-                    '  }',
-                    '  if (uRosyTint > 0.001 && sw > 0.02) {',
-                    '    col.r += uRosyTint * 0.045 * sw;',
-                    '    col.b += uRosyTint * 0.012 * sw;',
-                    '  }',
-                    '  col *= uWbGain;',
-                    '  if (uProductGlow > 0.001) {',
-                    '    float g = uProductGlow * 0.22;',
-                    '    vec3 lifted = col + g * col * (1.0 - col) * 1.6;',
-                    '    col = mix(col, lifted, 0.9);',
-                    '  }',
-                    '  if (uColorPop > 0.001) {',
-                    '    float mx = max(col.r, max(col.g, col.b));',
-                    '    float mn = min(col.r, min(col.g, col.b));',
-                    '    float sat = mx - mn;',
-                    '    float amt = uColorPop * 0.38 * (1.0 - sat * 0.7);',
-                    '    float l = dot(col, vec3(0.299, 0.587, 0.114));',
-                    '    col = mix(vec3(l), col, 1.0 + amt);',
+                    '  if (uLutMode > 0.5 && uLutIntensity > 0.001) {',
+                    '    col = mix(col, applyLutPreset(clamp(col, 0.0, 1.0), uLutMode), uLutIntensity);',
                     '  }',
                     '  if (uSharpen > 0.01) {',
                     '    vec3 blur = (',
@@ -706,15 +812,17 @@
                     '      texture2D(uTex, vUv + vec2(0.0,  uTexel.y)).rgb',
                     '    ) * 0.25;',
                     '    vec3 detail = clamp(base - blur, -0.16, 0.16);',
-                    '    col += detail * uSharpen * (1.0 - sw * uSkinSmooth * 0.65);',
+                    '    float skinGuard = uBeautyActive > 0.5 ? (1.0 - sw * uSkinSmooth * 0.65) : 1.0;',
+                    '    col += detail * uSharpen * skinGuard;',
                     '  }',
                     '  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);',
                     '}'
                 ].join('\n');
 
+                progDenoise = compileProgram(vsSrc, fsDenoise);
                 progWarp = compileProgram(vsSrc, fsWarp);
                 progGrade = compileProgram(vsSrc, fsGrade);
-                if (!progWarp || !progGrade) return false;
+                if (!progDenoise || !progWarp || !progGrade) return false;
 
                 posBuf = gl.createBuffer();
                 gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
@@ -732,10 +840,12 @@
                 texSrc = setupTex();
                 texMid = setupTex();
                 texMask = setupTex();
+                texDenoise = [setupTex(), setupTex()];
                 gl.bindTexture(gl.TEXTURE_2D, texMask);
                 gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, 1, 1, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, new Uint8Array([255]));
 
                 fboMid = gl.createFramebuffer();
+                fboDenoise = [gl.createFramebuffer(), gl.createFramebuffer()];
                 gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
                 return true;
             } catch (e) {
@@ -750,10 +860,21 @@
             glCanvas.height = h;
             stageCanvas.width = w;
             stageCanvas.height = h;
+            if (stageCtx) {
+                stageCtx.imageSmoothingEnabled = true;
+                stageCtx.imageSmoothingQuality = 'high';
+            }
             gl.bindTexture(gl.TEXTURE_2D, texMid);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
             gl.bindFramebuffer(gl.FRAMEBUFFER, fboMid);
             gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texMid, 0);
+            for (let i = 0; i < 2; i++) {
+                gl.bindTexture(gl.TEXTURE_2D, texDenoise[i]);
+                gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+                gl.bindFramebuffer(gl.FRAMEBUFFER, fboDenoise[i]);
+                gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texDenoise[i], 0);
+            }
+            prevFrameValid = false;
             gl.bindFramebuffer(gl.FRAMEBUFFER, null);
             gl.viewport(0, 0, w, h);
         }
@@ -768,7 +889,7 @@
         function isAvailable() {
             if (contextLost) return false;
             if (!initialized) return init();
-            return Boolean(gl && progWarp && progGrade);
+            return Boolean(gl && progDenoise && progWarp && progGrade);
         }
 
         function processSource(sourceEl, targetW, targetH, rawProfile, opts) {
@@ -780,13 +901,43 @@
             const profile = normalizeProfile(rawProfile);
             const o = opts && typeof opts === 'object' ? opts : {};
             const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+            const mirror = Boolean(o.mirror);
+            const sharpen = Number(o.sharpenStrength || 0);
+            const bypass = Boolean(o.bypass);
+            const videoTime = (typeof sourceEl.currentTime === 'number' && Number.isFinite(sourceEl.currentTime)) ? sourceEl.currentTime : -1;
+
+            // Single-pass frame cache: skip redundant GPU re-render for same video frame within 40ms
+            if (
+                !bypass
+                && lastRenderMeta
+                && lastRenderMeta.srcEl === sourceEl
+                && videoTime >= 0
+                && lastRenderMeta.videoTime === videoTime
+                && lastRenderMeta.w === targetW
+                && lastRenderMeta.h === targetH
+                && lastRenderMeta.rev === profile.rev
+                && lastRenderMeta.mirror === mirror
+                && lastRenderMeta.sharpen === sharpen
+                && lastRenderMeta.bypass === bypass
+                && (nowMs - lastRenderMeta.ts) < 40
+            ) {
+                return glCanvas;
+            }
 
             try {
                 ensureRenderSize(targetW, targetH);
 
+                if (prevSrcEl !== sourceEl || prevMirror !== mirror) {
+                    prevFrameValid = false;
+                    prevSrcEl = sourceEl;
+                    prevMirror = mirror;
+                }
+
                 // Cover crop + optional mirror into stageCanvas
                 stageCtx.save();
-                if (o.mirror) {
+                stageCtx.imageSmoothingEnabled = true;
+                stageCtx.imageSmoothingQuality = 'high';
+                if (mirror) {
                     stageCtx.translate(targetW, 0);
                     stageCtx.scale(-1, 1);
                 }
@@ -795,66 +946,103 @@
                 stageCtx.drawImage(sourceEl, (targetW - rw) * 0.5, (targetH - rh) * 0.5, rw, rh);
                 stageCtx.restore();
 
-                if (!profile.enabled || o.bypass) {
+                const effectActive = isEffectActive(profile);
+                if (!effectActive || bypass) {
+                    prevFrameValid = false;
                     return stageCanvas;
                 }
 
-                aiTracker.updateFromSource(stageCanvas, profile, nowMs);
-                const face = aiTracker.getFaceState(nowMs);
-                const body = aiTracker.getBodyState(nowMs);
-                const maskInfo = aiTracker.getPersonMask();
+                const beautyActive = Boolean(profile.enabled);
+                const effectiveDenoise = (!isLowEndPc && profile.denoise > 0) ? (profile.denoise / 100.0) : 0.0;
+                const lutCfg = LUT_PRESETS[profile.lutPreset] || LUT_PRESETS.none;
+                const lutMode = lutCfg.mode;
+                const lutIntensity = lutMode > 0 ? (profile.lutIntensity / 100.0) : 0.0;
 
-                const wbGain = profile.autoWb ? wbEstimator.update(stageCanvas, nowMs) : [1.0, 1.0, 1.0];
+                if (beautyActive) {
+                    aiTracker.updateFromSource(stageCanvas, profile, nowMs);
+                }
+                const face = beautyActive ? aiTracker.getFaceState(nowMs) : null;
+                const body = beautyActive ? aiTracker.getBodyState(nowMs) : null;
+                const maskInfo = beautyActive ? aiTracker.getPersonMask() : null;
+                const wbGain = (beautyActive && profile.autoWb) ? wbEstimator.update(stageCanvas, nowMs) : [1.0, 1.0, 1.0];
 
                 gl.activeTexture(gl.TEXTURE0);
                 gl.bindTexture(gl.TEXTURE_2D, texSrc);
                 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, stageCanvas);
 
-                if (maskInfo && maskInfo.version !== lastUploadedMaskVer) {
-                    lastUploadedMaskVer = maskInfo.version;
+                // Pass 0: Motion-Aware Temporal Denoise (ping-pong FBO)
+                let srcTexForNext = texSrc;
+                if (effectiveDenoise > 0.001) {
+                    const readIdx = prevDenoiseIdx;
+                    const writeIdx = 1 - prevDenoiseIdx;
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, fboDenoise[writeIdx]);
+                    gl.viewport(0, 0, targetW, targetH);
+                    gl.useProgram(progDenoise);
+                    bindQuad(progDenoise);
+                    gl.activeTexture(gl.TEXTURE0);
+                    gl.bindTexture(gl.TEXTURE_2D, texSrc);
+                    gl.uniform1i(gl.getUniformLocation(progDenoise, 'uCurr'), 0);
+                    gl.activeTexture(gl.TEXTURE1);
+                    gl.bindTexture(gl.TEXTURE_2D, texDenoise[readIdx]);
+                    gl.uniform1i(gl.getUniformLocation(progDenoise, 'uPrev'), 1);
+                    gl.uniform1f(gl.getUniformLocation(progDenoise, 'uHasPrev'), prevFrameValid ? 1.0 : 0.0);
+                    gl.uniform1f(gl.getUniformLocation(progDenoise, 'uDenoise'), effectiveDenoise);
+                    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                    prevDenoiseIdx = writeIdx;
+                    prevFrameValid = true;
+                    srcTexForNext = texDenoise[writeIdx];
+                } else {
+                    prevFrameValid = false;
+                }
+
+                // Pass 1: Product-Safe Face/Body Warp (only when beauty is active and warp is needed)
+                let texForGrade = srcTexForNext;
+                if (beautyActive && (face || body)) {
+                    if (maskInfo && maskInfo.version !== lastUploadedMaskVer) {
+                        lastUploadedMaskVer = maskInfo.version;
+                        gl.activeTexture(gl.TEXTURE1);
+                        gl.bindTexture(gl.TEXTURE_2D, texMask);
+                        gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, maskInfo.width, maskInfo.height, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, maskInfo.data);
+                    }
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, fboMid);
+                    gl.viewport(0, 0, targetW, targetH);
+                    gl.useProgram(progWarp);
+                    bindQuad(progWarp);
+                    gl.uniform1i(gl.getUniformLocation(progWarp, 'uTex'), 0);
+                    gl.uniform1i(gl.getUniformLocation(progWarp, 'uPersonMask'), 1);
+                    gl.activeTexture(gl.TEXTURE0);
+                    gl.bindTexture(gl.TEXTURE_2D, srcTexForNext);
                     gl.activeTexture(gl.TEXTURE1);
                     gl.bindTexture(gl.TEXTURE_2D, texMask);
-                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, maskInfo.width, maskInfo.height, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, maskInfo.data);
-                }
 
-                // Pass 1 -> fboMid (note: UNPACK_FLIP_Y_WEBGL flips Y so vUv.y = 1.0 - landmark.y)
-                gl.bindFramebuffer(gl.FRAMEBUFFER, fboMid);
-                gl.viewport(0, 0, targetW, targetH);
-                gl.useProgram(progWarp);
-                bindQuad(progWarp);
-                gl.uniform1i(gl.getUniformLocation(progWarp, 'uTex'), 0);
-                gl.uniform1i(gl.getUniformLocation(progWarp, 'uPersonMask'), 1);
-                gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, texSrc);
-                gl.activeTexture(gl.TEXTURE1);
-                gl.bindTexture(gl.TEXTURE_2D, texMask);
+                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasFace'), face ? 1.0 : 0.0);
+                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasBody'), body ? 1.0 : 0.0);
+                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasMask'), maskInfo ? 1.0 : 0.0);
+                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uJawSlim'), profile.jawSlim / 100.0);
+                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uFaceSlim'), profile.faceSlim / 100.0);
+                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uEyeEnlarge'), profile.eyeEnlarge / 100.0);
+                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uNoseSlim'), profile.noseSlim / 100.0);
+                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uBodySlim'), profile.bodySlim / 100.0);
 
-                gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasFace'), face ? 1.0 : 0.0);
-                gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasBody'), body ? 1.0 : 0.0);
-                gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasMask'), maskInfo ? 1.0 : 0.0);
-                gl.uniform1f(gl.getUniformLocation(progWarp, 'uJawSlim'), profile.jawSlim / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progWarp, 'uFaceSlim'), profile.faceSlim / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progWarp, 'uEyeEnlarge'), profile.eyeEnlarge / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progWarp, 'uNoseSlim'), profile.noseSlim / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progWarp, 'uBodySlim'), profile.bodySlim / 100.0);
-
-                if (face) {
-                    gl.uniform2f(gl.getUniformLocation(progWarp, 'uFaceCenter'), face.center.x, 1.0 - face.center.y);
-                    gl.uniform2f(gl.getUniformLocation(progWarp, 'uJawL'), face.jawL.x, 1.0 - face.jawL.y);
-                    gl.uniform2f(gl.getUniformLocation(progWarp, 'uJawR'), face.jawR.x, 1.0 - face.jawR.y);
-                    gl.uniform2f(gl.getUniformLocation(progWarp, 'uChin'), face.chin.x, 1.0 - face.chin.y);
-                    gl.uniform2f(gl.getUniformLocation(progWarp, 'uCheekL'), face.cheekL.x, 1.0 - face.cheekL.y);
-                    gl.uniform2f(gl.getUniformLocation(progWarp, 'uCheekR'), face.cheekR.x, 1.0 - face.cheekR.y);
-                    gl.uniform2f(gl.getUniformLocation(progWarp, 'uEyeL'), face.eyeL.x, 1.0 - face.eyeL.y);
-                    gl.uniform2f(gl.getUniformLocation(progWarp, 'uEyeR'), face.eyeR.x, 1.0 - face.eyeR.y);
-                    gl.uniform2f(gl.getUniformLocation(progWarp, 'uNoseL'), face.noseL.x, 1.0 - face.noseL.y);
-                    gl.uniform2f(gl.getUniformLocation(progWarp, 'uNoseR'), face.noseR.x, 1.0 - face.noseR.y);
-                    gl.uniform1f(gl.getUniformLocation(progWarp, 'uFaceRadius'), face.radius);
+                    if (face) {
+                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uFaceCenter'), face.center.x, 1.0 - face.center.y);
+                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uJawL'), face.jawL.x, 1.0 - face.jawL.y);
+                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uJawR'), face.jawR.x, 1.0 - face.jawR.y);
+                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uChin'), face.chin.x, 1.0 - face.chin.y);
+                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uCheekL'), face.cheekL.x, 1.0 - face.cheekL.y);
+                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uCheekR'), face.cheekR.x, 1.0 - face.cheekR.y);
+                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uEyeL'), face.eyeL.x, 1.0 - face.eyeL.y);
+                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uEyeR'), face.eyeR.x, 1.0 - face.eyeR.y);
+                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uNoseL'), face.noseL.x, 1.0 - face.noseL.y);
+                        gl.uniform2f(gl.getUniformLocation(progWarp, 'uNoseR'), face.noseR.x, 1.0 - face.noseR.y);
+                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uFaceRadius'), face.radius);
+                    }
+                    if (body) {
+                        gl.uniform4f(gl.getUniformLocation(progWarp, 'uBodyRect'), body.cx, 1.0 - body.botY, 1.0 - body.topY, body.halfW);
+                    }
+                    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+                    texForGrade = texMid;
                 }
-                if (body) {
-                    gl.uniform4f(gl.getUniformLocation(progWarp, 'uBodyRect'), body.cx, 1.0 - body.botY, 1.0 - body.topY, body.halfW);
-                }
-                gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
                 // Pass 2 -> glCanvas
                 gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -862,23 +1050,45 @@
                 gl.useProgram(progGrade);
                 bindQuad(progGrade);
                 gl.activeTexture(gl.TEXTURE0);
-                gl.bindTexture(gl.TEXTURE_2D, texMid);
+                gl.bindTexture(gl.TEXTURE_2D, texForGrade);
                 gl.uniform1i(gl.getUniformLocation(progGrade, 'uTex'), 0);
                 gl.uniform2f(gl.getUniformLocation(progGrade, 'uTexel'), 1.0 / targetW, 1.0 / targetH);
                 gl.uniform3f(gl.getUniformLocation(progGrade, 'uWbGain'), wbGain[0], wbGain[1], wbGain[2]);
+                gl.uniform1f(gl.getUniformLocation(progGrade, 'uBeautyActive'), beautyActive ? 1.0 : 0.0);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uProductGlow'), profile.productGlow / 100.0);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uColorPop'), profile.colorPop / 100.0);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uSkinSmooth'), profile.skinSmooth / 100.0);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uSkinBright'), profile.skinBright / 100.0);
                 gl.uniform1f(gl.getUniformLocation(progGrade, 'uRosyTint'), profile.rosyTint / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uSharpen'), Number(o.sharpenStrength || 0));
+                gl.uniform1f(gl.getUniformLocation(progGrade, 'uLutMode'), lutMode);
+                gl.uniform1f(gl.getUniformLocation(progGrade, 'uLutIntensity'), lutIntensity);
+                gl.uniform1f(gl.getUniformLocation(progGrade, 'uSharpen'), sharpen);
                 gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
+                lastRenderMeta = {
+                    srcEl: sourceEl,
+                    videoTime: videoTime,
+                    w: targetW,
+                    h: targetH,
+                    rev: profile.rev,
+                    mirror: mirror,
+                    sharpen: sharpen,
+                    bypass: bypass,
+                    ts: nowMs
+                };
                 return glCanvas;
             } catch (e) {
                 contextLost = true;
                 return null;
             }
+        }
+
+        function getLastOutputCanvas() {
+            return (lastRenderMeta && glCanvas) ? glCanvas : null;
+        }
+
+        function getLastRenderMeta() {
+            return lastRenderMeta ? Object.assign({}, lastRenderMeta) : null;
         }
 
         function getStatusSummary() {
@@ -898,19 +1108,27 @@
                     if (texSrc) gl.deleteTexture(texSrc);
                     if (texMid) gl.deleteTexture(texMid);
                     if (texMask) gl.deleteTexture(texMask);
+                    for (let i = 0; i < 2; i++) {
+                        if (texDenoise[i]) gl.deleteTexture(texDenoise[i]);
+                        if (fboDenoise[i]) gl.deleteFramebuffer(fboDenoise[i]);
+                    }
                     if (fboMid) gl.deleteFramebuffer(fboMid);
                     if (posBuf) gl.deleteBuffer(posBuf);
+                    if (progDenoise) gl.deleteProgram(progDenoise);
                     if (progWarp) gl.deleteProgram(progWarp);
                     if (progGrade) gl.deleteProgram(progGrade);
                 } catch (e) {}
             }
             gl = null;
+            lastRenderMeta = null;
             contextLost = true;
         }
 
         return {
             isAvailable: isAvailable,
             processSource: processSource,
+            getLastOutputCanvas: getLastOutputCanvas,
+            getLastRenderMeta: getLastRenderMeta,
             getStatusSummary: getStatusSummary,
             dispose: dispose
         };
@@ -919,8 +1137,10 @@
     global.StudioBeautyFilter = {
         BEAUTY_SLIDER_KEYS: BEAUTY_SLIDER_KEYS.slice(),
         BEAUTY_PRESETS: BEAUTY_PRESETS,
+        LUT_PRESETS: LUT_PRESETS,
         DEFAULT_BEAUTY_PROFILE: Object.assign({}, DEFAULT_BEAUTY_PROFILE),
         normalizeProfile: normalizeProfile,
+        isEffectActive: isEffectActive,
         createBeautyPipeline: createBeautyPipeline
     };
 })(typeof window !== 'undefined' ? window : globalThis);

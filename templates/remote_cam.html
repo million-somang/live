@@ -192,6 +192,7 @@
     <script src="/static/js/prism_white_balance.js?v=2"></script>
     <script src="/static/js/webrtc_motion_helper.js?v=2"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
+    <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
 
@@ -249,6 +250,7 @@
             <button type="button" class="ctrl-btn" id="btnMirrorToggle" onclick="toggleRemoteMirror()">🪞 좌우반전</button>
             <button type="button" class="ctrl-btn active" id="btnRemoteCamWbToggle" onclick="toggleRemoteCamWb()">✨ 화사 ON</button>
             <button type="button" class="ctrl-btn" id="btnRemoteAntiBlurToggle" onclick="toggleRemoteAntiBlur()">⚡ 잔상 제거 OFF</button>
+            <button type="button" class="ctrl-btn" id="btnRemoteCamProToggle" data-no-panel-toggle="true" aria-pressed="false" title="노출·초점 잠금 및 렌즈 프로 제어">🎛️ 프로</button>
             <button type="button" class="ctrl-btn active" id="btnQualityToggle" onclick="toggleRemoteQuality()">📐 화질: 720p</button>
             <button type="button" class="ctrl-btn" id="btnSlotToggle" onclick="switchRemoteCamSlot()">🎥 CAM {{ cam_id }}</button>
         </div>
@@ -837,6 +839,9 @@
                     window.LiveBridgeWebRtcHelper.applyMotionHint(mediaStream);
                 }
                 applyRemoteAntiBlurState({ syncServer: false });
+                if (remoteCamProCtrl && typeof remoteCamProCtrl.bindTrack === 'function') {
+                    remoteCamProCtrl.bindTrack(mediaStream.getVideoTracks()[0] || null, currentFacingMode);
+                }
 
                 videoEl.muted = true;
                 videoEl.srcObject = mediaStream;
@@ -1281,11 +1286,64 @@
                             antiBlurEnabled = nextEnabled;
                             try { localStorage.setItem('livebridge_anti_blur', antiBlurEnabled ? '1' : '0'); } catch (e) {}
                             applyRemoteAntiBlurState({ syncServer: false });
+                if (remoteCamProCtrl && typeof remoteCamProCtrl.bindTrack === 'function') {
+                    remoteCamProCtrl.bindTrack(mediaStream.getVideoTracks()[0] || null, currentFacingMode);
+                }
                         }
                     }
                 })
                 .catch(() => {});
         }, 3000);
+
+        let remoteCamProCtrl = null;
+        async function switchRemoteCamDevice(deviceId) {
+            if (!deviceId || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') return;
+            try {
+                const newStream = await navigator.mediaDevices.getUserMedia({
+                    video: { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+                    audio: false
+                });
+                const newVt = newStream.getVideoTracks()[0];
+                if (!newVt) return;
+                if (mediaStream) {
+                    mediaStream.getVideoTracks().forEach((t) => {
+                        try { mediaStream.removeTrack(t); } catch (e) {}
+                        try { t.stop(); } catch (e) {}
+                    });
+                    mediaStream.addTrack(newVt);
+                } else {
+                    mediaStream = newStream;
+                }
+                if (videoEl) {
+                    videoEl.srcObject = mediaStream;
+                    try { const p = videoEl.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+                }
+                for (const pc of activePeers.values()) {
+                    const senders = pc.getSenders ? pc.getSenders() : [];
+                    for (const sender of senders) {
+                        if (sender.track && sender.track.kind === 'video') {
+                            sender.replaceTrack(newVt).catch(() => {});
+                        }
+                    }
+                }
+                if (antiBlurEnabled && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints === 'function') {
+                    window.LiveBridgeWebRtcHelper.applyAntiBlurCameraConstraints(newVt, true).catch(() => {});
+                }
+                if (remoteCamProCtrl && typeof remoteCamProCtrl.bindTrack === 'function') {
+                    remoteCamProCtrl.bindTrack(newVt, currentFacingMode);
+                }
+            } catch (e) {}
+        }
+        if (window.MobileCamProControls && typeof window.MobileCamProControls.createController === 'function') {
+            remoteCamProCtrl = window.MobileCamProControls.createController({
+                containerEl: document.body,
+                toggleBtnEl: document.getElementById('btnRemoteCamProToggle'),
+                getTrack: () => (mediaStream && mediaStream.getVideoTracks()[0]) || null,
+                getFacingMode: () => currentFacingMode,
+                onSelectDeviceId: (devId) => switchRemoteCamDevice(devId),
+                storageKey: 'livebridge_remote_cam_pro'
+            });
+        }
 
         updateRemoteMicButtonUi();
         reportClientState('page_loaded', '원격 카메라 페이지(/remote-cam) 열림');

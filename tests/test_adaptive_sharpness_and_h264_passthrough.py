@@ -356,8 +356,8 @@ if (!out.includes('a=fmtp:97 x-google-min-bitrate=2500;x-google-start-bitrate=45
     # Verify Studio HTML controls and cache busters
     studio_html = _read("templates/unified_studio.html")
     for tok in (
-        "studio_adaptive_encoder.js?v=20261230a",
-        "unified_studio_obs.js?v=20261230c",
+        "studio_adaptive_encoder.js?v=20261230d",
+        "unified_studio_obs.js?v=20261230d",
         "webrtc_motion_helper.js?v=2",
         'id="studioEncoderModeBadge"',
         'id="studioQualityProfileSelect"',
