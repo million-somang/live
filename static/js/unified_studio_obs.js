@@ -554,6 +554,7 @@
     let studioWebRtcStatsInFlight = false;
     let studioWebRtcLiveStats = null;
     let studioWebRtcPrevFrames = 0;
+    let studioWebRtcPrevBytes = 0;
     let studioWebRtcPrevStatsTs = 0;
 
     async function fetchStudioWebRtcIceServers() {
@@ -616,14 +617,15 @@
         if (!statsObj) return '';
         const w = Number(statsObj.width || 0);
         const h = Number(statsObj.height || 0);
+        const transportTag = statsObj.transport ? ` ${statsObj.transport}` : '';
         if (statsObj.fps === null || statsObj.fps === undefined) {
-            return (w > 0 && h > 0) ? `⚡ 연결 (${w}×${h})` : '⚡ 연결';
+            return (w > 0 && h > 0) ? `⚡ 연결 (${w}×${h})${transportTag}` : `⚡ 연결${transportTag}`;
         }
         const fpsNum = Math.max(0, Math.round(Number(statsObj.fps || 0)));
         if (w > 0 && h > 0) {
-            return `⚡ ${fpsNum}f (${w}×${h})`;
+            return `⚡ ${fpsNum}f (${w}×${h})${transportTag}`;
         }
-        return `⚡ ${fpsNum}f`;
+        return `⚡ ${fpsNum}f${transportTag}`;
     }
 
     function renderStudioWebRtcLiveBadge() {
@@ -634,7 +636,26 @@
         const el = document.getElementById(slot === 1 ? 'cam1ConnStatusText' : 'cam2ConnStatusText');
         if (!el) return;
         el.innerText = formatStudioWebRtcStatsBadge(studioWebRtcLiveStats);
-        el.style.color = '#10b981';
+        el.style.color = studioWebRtcLiveStats.transport === 'TCP' ? '#f59e0b' : '#10b981';
+        const parts = ['WebRTC'];
+        if (studioWebRtcLiveStats.fps !== null && studioWebRtcLiveStats.fps !== undefined) {
+            parts.push(`${Math.round(Number(studioWebRtcLiveStats.fps || 0))}fps`);
+        }
+        if (studioWebRtcLiveStats.width > 0 && studioWebRtcLiveStats.height > 0) {
+            parts.push(`${studioWebRtcLiveStats.width}×${studioWebRtcLiveStats.height}`);
+        }
+        if (studioWebRtcLiveStats.transportDetail || studioWebRtcLiveStats.transport) {
+            parts.push(studioWebRtcLiveStats.transportDetail || studioWebRtcLiveStats.transport);
+        }
+        if (typeof studioWebRtcLiveStats.kbps === 'number' && Number.isFinite(studioWebRtcLiveStats.kbps) && studioWebRtcLiveStats.kbps > 0) {
+            parts.push(studioWebRtcLiveStats.kbps >= 1000
+                ? `${(studioWebRtcLiveStats.kbps / 1000).toFixed(1)}Mbps`
+                : `${Math.round(studioWebRtcLiveStats.kbps)}kbps`);
+        }
+        if (studioWebRtcLiveStats.codec) {
+            parts.push(studioWebRtcLiveStats.codec);
+        }
+        el.title = parts.join(' · ');
     }
 
     function stopStudioWebRtcStatsPolling() {
@@ -649,6 +670,7 @@
         studioWebRtcStatsInFlight = false;
         studioWebRtcLiveStats = null;
         studioWebRtcPrevFrames = 0;
+        studioWebRtcPrevBytes = 0;
         studioWebRtcPrevStatsTs = 0;
     }
 
@@ -666,9 +688,19 @@
                 let frameW = 0;
                 let frameH = 0;
                 let framesDecoded = 0;
+                let bytesReceived = 0;
+                let codecId = '';
+                let selectedPairId = '';
+                let activePair = null;
                 let foundVideoInbound = false;
                 stats.forEach((rep) => {
-                    if (!rep || rep.type !== 'inbound-rtp') return;
+                    if (!rep) return;
+                    if (rep.type === 'transport' && rep.selectedCandidatePairId) {
+                        selectedPairId = rep.selectedCandidatePairId;
+                    } else if (rep.type === 'candidate-pair' && (rep.nominated || rep.state === 'succeeded')) {
+                        if (!activePair || rep.nominated) activePair = rep;
+                    }
+                    if (rep.type !== 'inbound-rtp') return;
                     const kind = rep.kind || rep.mediaType || '';
                     if (kind !== 'video') return;
                     foundVideoInbound = true;
@@ -678,20 +710,51 @@
                     if (typeof rep.framesDecoded === 'number' && Number.isFinite(rep.framesDecoded)) {
                         framesDecoded = rep.framesDecoded;
                     }
+                    if (typeof rep.bytesReceived === 'number' && Number.isFinite(rep.bytesReceived)) {
+                        bytesReceived = rep.bytesReceived;
+                    }
+                    if (rep.codecId) codecId = rep.codecId;
                     if (typeof rep.frameWidth === 'number' && rep.frameWidth > 0) frameW = rep.frameWidth;
                     if (typeof rep.frameHeight === 'number' && rep.frameHeight > 0) frameH = rep.frameHeight;
                 });
                 const nowMs = Date.now();
                 if (foundVideoInbound) {
                     const hadPrevSample = studioWebRtcPrevStatsTs > 0;
-                    if (fpsVal === null && hadPrevSample && framesDecoded >= studioWebRtcPrevFrames) {
-                        const dtSec = (nowMs - studioWebRtcPrevStatsTs) / 1000;
-                        if (dtSec > 0.1) {
-                            fpsVal = (framesDecoded - studioWebRtcPrevFrames) / dtSec;
-                        }
+                    const dtSec = hadPrevSample ? ((nowMs - studioWebRtcPrevStatsTs) / 1000) : 0;
+                    if (fpsVal === null && hadPrevSample && framesDecoded >= studioWebRtcPrevFrames && dtSec > 0.1) {
+                        fpsVal = (framesDecoded - studioWebRtcPrevFrames) / dtSec;
+                    }
+                    let kbpsVal = null;
+                    if (hadPrevSample && bytesReceived >= studioWebRtcPrevBytes && dtSec > 0.1) {
+                        kbpsVal = Math.round(((bytesReceived - studioWebRtcPrevBytes) * 8) / (dtSec * 1000));
                     }
                     studioWebRtcPrevFrames = framesDecoded;
+                    studioWebRtcPrevBytes = bytesReceived;
                     studioWebRtcPrevStatsTs = nowMs;
+                    let codecName = '';
+                    if (codecId && typeof stats.get === 'function') {
+                        const cRep = stats.get(codecId);
+                        if (cRep && cRep.mimeType) {
+                            codecName = String(cRep.mimeType).replace(/^video\//i, '').toUpperCase();
+                        }
+                    }
+                    let transport = '';
+                    let transportDetail = '';
+                    const pairRep = (selectedPairId && typeof stats.get === 'function' ? stats.get(selectedPairId) : null) || activePair;
+                    if (pairRep && pairRep.localCandidateId && typeof stats.get === 'function') {
+                        const localCand = stats.get(pairRep.localCandidateId);
+                        if (localCand) {
+                            if (localCand.candidateType === 'relay') {
+                                const rp = String(localCand.relayProtocol || localCand.protocol || 'udp').toUpperCase();
+                                transport = rp === 'UDP' ? 'UDP' : 'TCP';
+                                transportDetail = `TURN-${transport}`;
+                            } else {
+                                const p = String(localCand.protocol || 'udp').toUpperCase();
+                                transport = 'P2P';
+                                transportDetail = `P2P-${p}`;
+                            }
+                        }
+                    }
                     if (!frameW && videoEl && videoEl.videoWidth > 0) frameW = videoEl.videoWidth;
                     if (!frameH && videoEl && videoEl.videoHeight > 0) frameH = videoEl.videoHeight;
                     studioWebRtcLiveStats = {
@@ -699,6 +762,10 @@
                         fps: fpsVal === null ? null : Math.max(0, Math.round(fpsVal * 10) / 10),
                         width: frameW,
                         height: frameH,
+                        kbps: kbpsVal,
+                        transport: transport,
+                        transportDetail: transportDetail,
+                        codec: codecName,
                         updatedAt: nowMs
                     };
                     renderStudioWebRtcLiveBadge();
@@ -869,7 +936,10 @@
                         finish();
                         return;
                     }
-                    if (ev.candidate.type === 'relay' || String(ev.candidate.candidate || '').includes(' typ relay')) {
+                    const isUdpRelay = (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.isUdpRelayCandidate === 'function')
+                        ? window.LiveBridgeWebRtcHelper.isUdpRelayCandidate(ev.candidate)
+                        : ((ev.candidate.type === 'relay' || String(ev.candidate.candidate || '').includes(' typ relay')) && String(ev.candidate.relayProtocol || 'udp').toLowerCase() === 'udp');
+                    if (isUdpRelay) {
                         if (!relayTimer) relayTimer = setTimeout(finish, 500);
                     }
                 };

@@ -391,7 +391,7 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
             page.add_script_tag(content=helper_src)
             result = page.evaluate(
                 """async () => {
-                    // 1. Verify helper maintain-framerate, adaptive 0.4~3.5Mbps / 0.6~4.5Mbps, and portrait constraint preservation
+                    // 1. Verify helper balanced, crisp 1.5~5.5Mbps / 2.0~7.0Mbps, non-destructive AE anti-blur, and UDP-only relay helper
                     const helper = window.LiveBridgeWebRtcHelper;
                     let capturedParamsHd = null;
                     let capturedParamsHigh = null;
@@ -406,31 +406,54 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
                     };
                     await helper.applyAntiBlurSenderParams(fakeSenderHigh, true, { highRes: true });
 
-                    const appliedConstraintsList = [];
-                    const fakePortraitTrack = {
-                        getCapabilities: () => ({ frameRate: { min: 15, max: 30 } }),
-                        getSettings: () => ({ width: 720, height: 1280, resizeMode: 'crop-and-scale' }),
-                        applyConstraints: (c) => { appliedConstraintsList.push(c); return Promise.resolve(); }
+                    const appliedContinuousList = [];
+                    const fakeContinuousTrack = {
+                        contentHint: '',
+                        getCapabilities: () => ({
+                            frameRate: { min: 15, max: 60 },
+                            exposureMode: ['manual', 'continuous'],
+                            exposureTime: { min: 1, max: 1000 }
+                        }),
+                        getSettings: () => ({ width: 1280, height: 720, exposureMode: 'continuous' }),
+                        applyConstraints: (c) => { appliedContinuousList.push(c); return Promise.resolve(); }
                     };
-                    await helper.applyAntiBlurCameraConstraints(fakePortraitTrack, true, { portrait: true, aspectRatio: 9 / 16, resizeMode: 'crop-and-scale' });
+                    const resContinuous = await helper.applyAntiBlurCameraConstraints(fakeContinuousTrack, true, { portrait: true, aspectRatio: 9 / 16 });
 
-                    const appliedFromLandscapeList = [];
-                    const fakeLandscapeHalTrack = {
-                        getCapabilities: () => ({ frameRate: { min: 15, max: 30 } }),
-                        getSettings: () => ({ width: 1280, height: 720 }),
-                        applyConstraints: (c) => { appliedFromLandscapeList.push(c); return Promise.resolve(); }
+                    const appliedManualList = [];
+                    const fakeManualTrack = {
+                        contentHint: '',
+                        getCapabilities: () => ({
+                            exposureMode: ['manual', 'continuous']
+                        }),
+                        getSettings: () => ({ width: 720, height: 1280, exposureMode: 'manual' }),
+                        applyConstraints: (c) => { appliedManualList.push(c); return Promise.resolve(); }
                     };
-                    await helper.applyAntiBlurCameraConstraints(fakeLandscapeHalTrack, true, { portrait: true, aspectRatio: 9 / 16, resizeMode: 'crop-and-scale' });
+                    const resManual = await helper.applyAntiBlurCameraConstraints(fakeManualTrack, true, {});
 
-                    async function runPeerTest(srcCanvas, rxVideoEl, cropLandscapeToPortrait) {
+                    const relayChecks = {
+                        udpRelay: helper.isUdpRelayCandidate({
+                            type: 'relay',
+                            relayProtocol: 'udp',
+                            candidate: 'candidate:1 1 udp 16777295 49.50.132.140 49188 typ relay raddr 0.0.0.0 rport 0'
+                        }),
+                        tcpRelayTrickySdp: helper.isUdpRelayCandidate({
+                            type: 'relay',
+                            relayProtocol: 'tcp',
+                            candidate: 'candidate:1 1 udp 16777295 49.50.132.140 49188 typ relay raddr 0.0.0.0 rport 0'
+                        }),
+                        srflx: helper.isUdpRelayCandidate({
+                            type: 'srflx',
+                            protocol: 'udp',
+                            candidate: 'candidate:2 1 udp 1686052607 1.2.3.4 5555 typ srflx'
+                        }),
+                        udpRelayFallbackNoProto: helper.isUdpRelayCandidate({
+                            candidate: 'candidate:3 1 udp 16777295 49.50.132.140 49200 typ relay raddr 0.0.0.0 rport 0'
+                        })
+                    };
+
+                    async function runPeerTest(srcCanvas, rxVideoEl) {
                         const ctx = srcCanvas.getContext('2d');
                         let frame = 0;
-                        let outCanvas = srcCanvas;
-                        let outCtx = ctx;
-                        if (cropLandscapeToPortrait) {
-                            outCanvas = document.getElementById('txPortraitFallback');
-                            outCtx = outCanvas.getContext('2d');
-                        }
                         const draw = () => {
                             frame++;
                             ctx.fillStyle = `rgb(${(frame * 7) % 255}, 90, 200)`;
@@ -438,17 +461,10 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
                             ctx.fillStyle = '#ffffff';
                             ctx.font = '24px sans-serif';
                             ctx.fillText('F' + frame, 20, 90);
-                            if (cropLandscapeToPortrait) {
-                                const vw = srcCanvas.width, vh = srcCanvas.height;
-                                const targetRatio = outCanvas.width / outCanvas.height;
-                                const sw = Math.max(1, Math.round(vh * targetRatio));
-                                const sx = Math.max(0, Math.floor((vw - sw) / 2));
-                                outCtx.drawImage(srcCanvas, sx, 0, sw, vh, 0, 0, outCanvas.width, outCanvas.height);
-                            }
                         };
                         draw();
                         const drawTimer = setInterval(draw, 33);
-                        const txStream = outCanvas.captureStream(30);
+                        const txStream = srcCanvas.captureStream(30);
                         const txTrack = txStream.getVideoTracks()[0];
 
                         const offerPc = new RTCPeerConnection({ iceServers: [] });
@@ -505,44 +521,53 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
 
                     const portraitNative = await runPeerTest(
                         document.getElementById('txPortrait'),
-                        document.getElementById('rxPortrait'),
-                        false
+                        document.getElementById('rxPortrait')
                     );
-                    const portraitFallback = await runPeerTest(
+                    const landscapeZeroCopy = await runPeerTest(
                         document.getElementById('txLandscapeSrc'),
-                        document.getElementById('rxFallback'),
-                        true
+                        document.getElementById('rxFallback')
                     );
                     return {
                         capturedParamsHd,
                         capturedParamsHigh,
-                        appliedConstraintsList,
-                        appliedFromLandscapeList,
+                        appliedContinuousList,
+                        continuousHint: fakeContinuousTrack.contentHint,
+                        resContinuous,
+                        appliedManualList,
+                        resManual,
+                        relayChecks,
                         portraitNative,
-                        portraitFallback
+                        landscapeZeroCopy
                     };
                 }"""
             )
-            assert result["capturedParamsHd"]["degradationPreference"] == "maintain-framerate"
-            assert result["capturedParamsHd"]["encodings"][0]["minBitrate"] == 400000
-            assert result["capturedParamsHd"]["encodings"][0]["maxBitrate"] == 3500000
+            assert result["capturedParamsHd"]["degradationPreference"] == "balanced"
+            assert result["capturedParamsHd"]["encodings"][0]["minBitrate"] == 1500000
+            assert result["capturedParamsHd"]["encodings"][0]["maxBitrate"] == 5500000
             assert result["capturedParamsHd"]["encodings"][0]["maxFramerate"] == 30
-            assert result["capturedParamsHigh"]["encodings"][0]["minBitrate"] == 600000
-            assert result["capturedParamsHigh"]["encodings"][0]["maxBitrate"] == 4500000
+            assert result["capturedParamsHigh"]["encodings"][0]["minBitrate"] == 2000000
+            assert result["capturedParamsHigh"]["encodings"][0]["maxBitrate"] == 7000000
 
-            assert len(result["appliedConstraintsList"]) >= 1
-            first_c = result["appliedConstraintsList"][0]
-            assert first_c.get("resizeMode") == "crop-and-scale"
-            assert abs(first_c.get("aspectRatio", {}).get("ideal", 0) - (9 / 16)) < 0.01
+            assert result["appliedContinuousList"] == [], f"Must not reset Camera2 AE/resolution: {result['appliedContinuousList']}"
+            assert result["continuousHint"] == "motion"
+            assert result["resContinuous"]["mode"] == "motion_bitrate"
+            assert result["appliedManualList"] == [{"advanced": [{"exposureMode": "continuous"}]}], result["appliedManualList"]
+            assert result["resManual"]["mode"] == "motion_bitrate"
 
-            assert len(result["appliedFromLandscapeList"]) >= 1
-            land_c = result["appliedFromLandscapeList"][0]
-            assert land_c.get("width", {}).get("ideal") == 720, f"Must force portrait width 720, got {land_c}"
-            assert land_c.get("height", {}).get("ideal") == 1280, f"Must force portrait height 1280, got {land_c}"
-            assert land_c.get("resizeMode") == "crop-and-scale"
+            assert result["relayChecks"] == {
+                "udpRelay": True,
+                "tcpRelayTrickySdp": False,
+                "srflx": False,
+                "udpRelayFallbackNoProto": True,
+            }, result["relayChecks"]
 
             assert result["portraitNative"]["width"] == 360 and result["portraitNative"]["height"] == 640
-            assert result["portraitFallback"]["width"] == 360 and result["portraitFallback"]["height"] == 640
+            assert result["landscapeZeroCopy"]["width"] == 640 and result["landscapeZeroCopy"]["height"] == 360
+
+            for rel in ("templates/host_mobile.html", "templates/mobile_cam.html", "templates/remote_cam.html"):
+                with open(os.path.join(ROOT_DIR, *rel.split("/")), "r", encoding="utf-8") as fp:
+                    tpl_src = fp.read()
+                assert "PortraitCanvas.captureStream(30)" not in tpl_src, f"CPU canvas captureStream hijack still in {rel}"
         finally:
             context.close()
             browser.close()
@@ -706,6 +731,9 @@ def test_studio_left_right_multiview_webrtc_sync_cover_stats_and_disconnect_fall
             assert live_state["rightFit"] == "cover" and live_state["leftFit"] == "cover", live_state
             assert live_state["leftImgHidden"] is True, live_state
             assert "⚡" in live_state["badgeText"] and "360×640" in live_state["badgeText"], live_state
+            assert live_state["rtcState"] and live_state["rtcState"]["liveStats"], live_state
+            assert "transport" in live_state["rtcState"]["liveStats"], live_state
+            assert "kbps" in live_state["rtcState"]["liveStats"], live_state
 
             # Verify mirror toggle syncs BOTH right #monitorVideo and left #cam1MultiviewVideo
             mirror_synced = studio_page.evaluate(
@@ -782,12 +810,12 @@ def _fake_landscape_hal_init_script() -> str:
 
 def test_tenant_guest1_studio_and_real_host_mobile_portrait_fallback_switch_and_flip(isolated_server):
     """Full tenant /guest1/obs/live-studio + real /guest1/obs/host/mobile E2E with landscape 1280x720 Android HAL:
-    - Automatic 9:16 portrait canvas fallback delivers 404x720 WebRTC identically to both left & right Studio video elements
-    - Never flashes bogus '⚡ 0f' on connect and reports real positive FPS
-    - Anti-blur toggle keeps portrait constraints (720x1280, never 1280x720)
+    - Zero-copy native hardware 1280x720 track delivers identically to both left & right Studio video elements with object-fit: cover (no CPU 404x720 canvas crop!)
+    - Never flashes bogus '⚡ 0f' on connect and reports real positive FPS + transport tag
+    - Anti-blur toggle makes zero destructive applyConstraints resets on continuous-AE track
     - Switching PIP + CAM 2 immediately clears stale CAM 1 video from #monitorVideo (never stuck on dead frame)
     - Switching back to CAM 1 reconnects WebRTC cleanly (old PC close never kills new PC)
-    - Seamless front/back flip keeps WebRTC alive & portrait with zero console/page/HTTP errors
+    - Seamless front/back flip keeps WebRTC alive with zero console/page/HTTP errors
     - Monitor broadcast-frame.jpg polling stays bounded (no 6.6 req/s storm)
     """
     base_url, _ = isolated_server
@@ -838,7 +866,7 @@ def test_tenant_guest1_studio_and_real_host_mobile_portrait_fallback_switch_and_
             # Start real host_mobile camera (mocked landscape 1280x720 Android HAL)
             mobile_page.click("#btnMobileHostCamToggle")
 
-            # Wait for real WebRTC portrait 9:16 connection on /guest1/obs/live-studio
+            # Wait for real zero-copy WebRTC 1280x720 connection with object-fit: cover on /guest1/obs/live-studio
             studio_page.wait_for_function(
                 """() => {
                     const mv = document.getElementById('monitorVideo');
@@ -848,13 +876,15 @@ def test_tenant_guest1_studio_and_real_host_mobile_portrait_fallback_switch_and_
                         && mv.srcObject && mv.srcObject === lv.srcObject
                         && mv.style.display === 'block' && lv.style.display === 'block'
                         && li.style.display === 'none'
-                        && mv.videoWidth > 0 && mv.videoHeight > mv.videoWidth
-                        && lv.videoWidth === mv.videoWidth && lv.videoHeight === mv.videoHeight;
+                        && mv.videoWidth === 1280 && mv.videoHeight === 720
+                        && lv.videoWidth === mv.videoWidth && lv.videoHeight === mv.videoHeight
+                        && getComputedStyle(mv).objectFit === 'cover'
+                        && getComputedStyle(lv).objectFit === 'cover';
                 }""",
                 timeout=15000,
             )
 
-            # Initial badge must NOT flash '⚡ 0f' and must soon show positive real FPS with portrait dims
+            # Initial badge must NOT flash '⚡ 0f' and must soon show positive real FPS with native dims
             initial_badge = studio_page.evaluate("() => document.getElementById('cam1ConnStatusText')?.innerText || ''")
             assert "⚡ 0f" not in initial_badge, f"Unexpected bogus 0f badge on connect: {initial_badge}"
 
@@ -862,22 +892,19 @@ def test_tenant_guest1_studio_and_real_host_mobile_portrait_fallback_switch_and_
                 """() => {
                     const el = document.getElementById('cam1ConnStatusText');
                     if (!el) return false;
-                    const m = el.innerText.match(/⚡\\s+(\\d+)f\\s+\\((\\d+)×(\\d+)\\)/);
-                    return Boolean(m && Number(m[1]) >= 10 && Number(m[3]) > Number(m[2]));
+                    const m = el.innerText.match(/⚡\\s+(\\d+)f\\s+\\((\\d+)×(\\d+)\\)(?:\\s+(P2P|UDP|TCP))?/);
+                    return Boolean(m && Number(m[1]) >= 10 && Number(m[2]) === 1280 && Number(m[3]) === 720);
                 }""",
                 timeout=6000,
             )
 
-            # Anti-blur toggle must preserve portrait constraints (720x1280, never 1280x720)
+            # Anti-blur toggle must NOT run destructive applyConstraints resets on continuous-AE camera track
             mobile_page.click("#btnMobileHostAntiBlur")
             mobile_page.wait_for_timeout(300)
             mobile_page.click("#btnMobileHostAntiBlur")
             mobile_page.wait_for_timeout(300)
             applied_list = mobile_page.evaluate("() => window.__appliedConstraints || []")
-            assert len(applied_list) >= 2, applied_list
-            for c in applied_list:
-                assert c.get("width", {}).get("ideal") == 720, f"Anti-blur leaked landscape width: {c}"
-                assert c.get("height", {}).get("ideal") == 1280, f"Anti-blur leaked landscape height: {c}"
+            assert applied_list == [], f"Anti-blur must not reset Camera2 AE/resolution: {applied_list}"
 
             # Switching to PIP + CAM 2 must immediately clear stale CAM 1 video from #monitorVideo
             studio_page.click("#btnCamLayout_pip")
@@ -907,12 +934,12 @@ def test_tenant_guest1_studio_and_real_host_mobile_portrait_fallback_switch_and_
                     const lv = document.getElementById('cam1MultiviewVideo');
                     return mv && lv && mv.srcObject && mv.srcObject === lv.srcObject
                         && mv.style.display === 'block' && lv.style.display === 'block'
-                        && mv.videoWidth > 0 && mv.videoHeight > mv.videoWidth;
+                        && mv.videoWidth === 1280 && mv.videoHeight === 720;
                 }""",
                 timeout=12000,
             )
 
-            # Seamless front/back flip on host_mobile keeps WebRTC connected & portrait without tearing down peer
+            # Seamless front/back flip on host_mobile keeps WebRTC connected & full-res without tearing down peer
             mobile_page.click("#btnMobileHostCamFlip")
             studio_page.wait_for_timeout(1200)
             post_flip = studio_page.evaluate(
@@ -929,7 +956,7 @@ def test_tenant_guest1_studio_and_real_host_mobile_portrait_fallback_switch_and_
                 }"""
             )
             assert post_flip["sameStream"] is True and post_flip["connected"] is True, post_flip
-            assert post_flip["dims"][0] > 0 and post_flip["dims"][1] > post_flip["dims"][0], post_flip
+            assert post_flip["dims"] == [1280, 720], post_flip
 
             assert studio_errors == [], f"studio pageerrors: {studio_errors}"
             assert mobile_errors == [], f"mobile pageerrors: {mobile_errors}"
@@ -942,7 +969,7 @@ def test_tenant_guest1_studio_and_real_host_mobile_portrait_fallback_switch_and_
 @pytest.mark.parametrize("cam_route", ["/cam?cam=1", "/remote-cam?cam=1"])
 def test_mobile_cam_and_remote_cam_unified_plan_portrait_webrtc_e2e(isolated_server, cam_route):
     """Real Playwright E2E verifying BOTH /cam (mobile_cam.html) and /remote-cam (remote_cam.html)
-    deliver portrait 9:16 WebRTC video to Studio's recvonly offer even when Android HAL returns landscape 1280x720."""
+    deliver zero-copy native 1280x720 WebRTC video (rendered full-bleed via object-fit: cover) to Studio's recvonly offer."""
     base_url, app = isolated_server
     client = app.test_client()
     _login_admin(client)
@@ -984,7 +1011,9 @@ def test_mobile_cam_and_remote_cam_unified_plan_portrait_webrtc_e2e(isolated_ser
                         && mv.srcObject && mv.srcObject === lv.srcObject
                         && mv.style.display === 'block' && lv.style.display === 'block'
                         && li.style.display === 'none'
-                        && mv.videoWidth > 0 && mv.videoHeight > mv.videoWidth;
+                        && mv.videoWidth === 1280 && mv.videoHeight === 720
+                        && getComputedStyle(mv).objectFit === 'cover'
+                        && getComputedStyle(lv).objectFit === 'cover';
                 }""",
                 timeout=18000,
             )

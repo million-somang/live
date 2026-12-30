@@ -52,12 +52,12 @@ def test_white_balance_defaults_to_off_for_original_color_and_zero_cpu():
 def test_mobile_and_remote_cam_pipelining_quality_and_webrtc_bitrate():
     with open(os.path.join(ROOT_DIR, "static", "js", "webrtc_motion_helper.js"), "r", encoding="utf-8") as fp:
         helper_js = fp.read()
-    assert "maxBitrate = enabled ? 3500000 : 2800000;" in helper_js
-    assert "maxBitrate = enabled ? 4500000 : 3800000;" in helper_js
-    assert "minBitrate = 400000;" in helper_js
-    assert "minBitrate = 600000;" in helper_js
+    assert "maxBitrate = enabled ? 5500000 : 4000000;" in helper_js
+    assert "maxBitrate = enabled ? 7000000 : 5500000;" in helper_js
+    assert "minBitrate = enabled ? 1500000 : 1200000;" in helper_js
+    assert "minBitrate = enabled ? 2000000 : 1500000;" in helper_js
     assert "maxFramerate = 30;" in helper_js
-    assert "degradationPreference = 'maintain-framerate';" in helper_js
+    assert "degradationPreference = 'balanced';" in helper_js
 
     with open(os.path.join(ROOT_DIR, "templates", "remote_cam.html"), "r", encoding="utf-8") as fp:
         rc = fp.read()
@@ -65,7 +65,7 @@ def test_mobile_and_remote_cam_pipelining_quality_and_webrtc_bitrate():
     assert "const minIntervalMs = 33;" in rc
     assert "const maxDim = isHighQuality ? 1280 : 854;" in rc
     assert "const quality = isHighQuality ? 0.86 : 0.80;" in rc
-    assert "webrtc_motion_helper.js?v=4" in rc
+    assert "webrtc_motion_helper.js?v=5" in rc
     assert "LiveBridgeWebRtcHelper.applyAntiBlurSenderParams" in rc
     assert "frameRate: { min: 24, ideal: 30, max: 30 }" in rc
     assert "prism_white_balance.js?v=2" in rc
@@ -75,7 +75,7 @@ def test_mobile_and_remote_cam_pipelining_quality_and_webrtc_bitrate():
         mc = fp.read()
     assert "const MAX_IN_FLIGHT = 3;" in mc
     assert "IS_TUNNEL_HOST ? 0.74 : 0.86" in mc
-    assert "webrtc_motion_helper.js?v=4" in mc
+    assert "webrtc_motion_helper.js?v=5" in mc
     assert "LiveBridgeWebRtcHelper.applyAntiBlurSenderParams" in mc
     assert "prism_white_balance.js?v=2" in mc
     assert "camColorProcessor.isActive()" in mc

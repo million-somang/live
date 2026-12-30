@@ -190,7 +190,7 @@ def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
     html = _read("templates/unified_studio.html")
     required_tokens = (
         "studio_beauty_filter.js?v=20261230h",
-        "unified_studio_obs.js?v=20261230j",
+        "unified_studio_obs.js?v=20261230l",
         'id="monitorBeautyPreviewCanvas"',
         'id="prismWhiteBalanceCard"',
         'id="wbEnabledToggle"',

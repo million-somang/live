@@ -40,7 +40,6 @@ def test_host_mobile_has_webrtc_turn_anti_blur_and_hd_30fps_pipeline():
         "HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 2000",
         "hostWebRtcNegotiatingUntil",
         "vTrans.direction = 'sendonly'",
-        "resizeMode: 'crop-and-scale'",
         "ensureHostWebRtcPortraitOrientation",
         "frameRate: { ideal: 30, max: 30 }",
         "credentials: 'same-origin'",
@@ -88,7 +87,7 @@ def test_studio_auto_webrtc_retry_and_cache_buster():
     assert proc.returncode == 0, f"JS syntax error in unified_studio_obs.js: {proc.stderr}"
 
     studio_html = _read(STUDIO_HTML_PATH)
-    assert "unified_studio_obs.js?v=20261230j" in studio_html
+    assert "unified_studio_obs.js?v=20261230l" in studio_html
 
 
 def test_nonblocking_ssl_server_avoids_accept_thread_blocking():

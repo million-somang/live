@@ -140,14 +140,14 @@ def test_all_four_webrtc_clients_wired_with_ice_config_and_keepalive():
     with open(os.path.join(ROOT_DIR, "templates", "mobile_cam.html"), "r", encoding="utf-8") as fp:
         mc = fp.read()
     assert "/api/camera/webrtc/ice-config" in mc
-    assert "waitForIceGathering(pc, 2500);" in mc
+    assert "waitForIceGathering(pc, 3500);" in mc
     assert "(webrtcConnectedCount > 0) ? 1000 : minIntervalMs" in mc
 
     with open(os.path.join(ROOT_DIR, "templates", "remote_cam.html"), "r", encoding="utf-8") as fp:
         rc = fp.read()
     assert "/api/camera/webrtc/ice-config" in rc
-    assert "setTimeout(resolve, 2500);" in rc
-    assert "hasActiveRemoteWebRtcPeer() ? 1000 : minIntervalMs" in rc
+    assert "setTimeout(finish, 3500);" in rc
+    assert "hasActiveRemoteWebRtcPeer() ? 2000 : minIntervalMs" in rc
 
     with open(os.path.join(ROOT_DIR, "templates", "obs_overlay.html"), "r", encoding="utf-8") as fp:
         ov = fp.read()

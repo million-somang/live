@@ -2,9 +2,10 @@
  * Live Bridge WebRTC Motion, Smooth 25-30FPS & Anti-Afterimage Helper
  * - contentHint = 'motion' for camera video tracks
  * - H.264 codec preference on RTCPeerConnection video transceivers
- * - SDP H.264 adaptive min/start/max bitrate (0.4~3.5Mbps HD / 0.6~4.5Mbps highRes)
- * - Dynamic WebRTC sender bitrate / 30fps / maintain-framerate degradationPreference
- * - Hardware fast-shutter / 60fps HAL fallback constraints preserving portrait aspectRatio/resizeMode
+ * - SDP H.264 adaptive min/start/max bitrate (1.5~5.5Mbps HD / 2.0~7.0Mbps highRes)
+ * - Dynamic WebRTC sender bitrate / 30fps / balanced degradationPreference
+ * - Non-destructive anti-blur (preserves native AE & zero-copy hardware Camera2 stream)
+ * - UDP-only TURN relay candidate detection helper (avoids TURN-over-TCP fast-finish lock)
  */
 (function (global) {
     'use strict';
@@ -94,14 +95,14 @@
                 params.encodings = [{}];
             }
             if (highRes) {
-                params.encodings[0].maxBitrate = enabled ? 4500000 : 3800000;
-                params.encodings[0].minBitrate = 600000;
+                params.encodings[0].maxBitrate = enabled ? 7000000 : 5500000;
+                params.encodings[0].minBitrate = enabled ? 2000000 : 1500000;
             } else {
-                params.encodings[0].maxBitrate = enabled ? 3500000 : 2800000;
-                params.encodings[0].minBitrate = 400000;
+                params.encodings[0].maxBitrate = enabled ? 5500000 : 4000000;
+                params.encodings[0].minBitrate = enabled ? 1500000 : 1200000;
             }
             params.encodings[0].maxFramerate = 30;
-            params.degradationPreference = 'maintain-framerate';
+            params.degradationPreference = 'balanced';
             return Promise.resolve(sender.setParameters(params)).then(() => true).catch(() => false);
         } catch (e) {
             return Promise.resolve(false);
@@ -112,9 +113,9 @@
         if (!sdp || typeof sdp !== 'string') return sdp;
         const opts = options && typeof options === 'object' ? options : {};
         const highRes = Boolean(opts.highRes);
-        const minKbps = highRes ? 600 : 400;
-        const startKbps = highRes ? 2200 : 1500;
-        const maxKbps = highRes ? 4500 : 3500;
+        const minKbps = highRes ? 2000 : 1500;
+        const startKbps = highRes ? 3500 : 2500;
+        const maxKbps = highRes ? 7000 : 5500;
         const bitrateSuffix = `x-google-min-bitrate=${minKbps};x-google-start-bitrate=${startKbps};x-google-max-bitrate=${maxKbps}`;
 
         const eol = sdp.indexOf('\r\n') !== -1 ? '\r\n' : '\n';
@@ -159,10 +160,19 @@
         return finalLines.join(eol);
     }
 
+    function isUdpRelayCandidate(candidate) {
+        if (!candidate) return false;
+        const cStr = String(candidate.candidate || '');
+        const isRelay = candidate.type === 'relay' || cStr.includes(' typ relay');
+        if (!isRelay) return false;
+        const relayProto = String(candidate.relayProtocol || '').toLowerCase();
+        if (relayProto) return relayProto === 'udp';
+        return /\s(?:udp)\s+\d+\s+[\d.:a-f]+\s+\d+\s+typ\s+relay/i.test(cStr);
+    }
+
     async function applyAntiBlurCameraConstraints(track, antiBlurEnabled, options) {
         const enabled = !!antiBlurEnabled;
-        const opts = options && typeof options === 'object' ? options : {};
-        if (!track || typeof track.getCapabilities !== 'function' || typeof track.applyConstraints !== 'function') {
+        if (!track) {
             return {
                 supported: false,
                 mode: 'encoding_only',
@@ -170,9 +180,17 @@
             };
         }
 
+        if ('contentHint' in track) {
+            try {
+                track.contentHint = 'motion';
+            } catch (e) {}
+        }
+
         let caps = {};
         try {
-            caps = track.getCapabilities() || {};
+            if (typeof track.getCapabilities === 'function') {
+                caps = track.getCapabilities() || {};
+            }
         } catch (e) {
             caps = {};
         }
@@ -186,119 +204,30 @@
             curSettings = {};
         }
 
-        const curW = Number(curSettings.width || 0);
-        const curH = Number(curSettings.height || 0);
-        const curIsPortrait = curH > 0 && curW > 0 && curH >= curW;
-        const preservePortrait = opts.portrait === true || (opts.portrait !== false && curIsPortrait);
-        const targetAspect = (typeof opts.aspectRatio === 'number' && opts.aspectRatio > 0)
-            ? opts.aspectRatio
-            : (preservePortrait ? (9 / 16) : (curW > 0 && curH > 0 ? (curW / curH) : null));
-        const targetResizeMode = typeof opts.resizeMode === 'string'
-            ? opts.resizeMode
-            : (curSettings.resizeMode || (preservePortrait ? 'crop-and-scale' : ''));
-
-        const applyWithOrientationPreserved = async (extraConstraints) => {
-            const base = {};
-            if (preservePortrait) {
-                const reqW = Number(opts.width || 0) || (curIsPortrait ? curW : 720);
-                const reqH = Number(opts.height || 0) || (curIsPortrait ? curH : 1280);
-                base.width = { ideal: reqW };
-                base.height = { ideal: reqH };
-            }
-            if (targetAspect) {
-                base.aspectRatio = { ideal: targetAspect };
-            }
-            const withResize = Object.assign({}, base, extraConstraints || {});
-            if (targetResizeMode) {
-                withResize.resizeMode = targetResizeMode;
-            }
+        // Never force manual exposure / raw exposureTime / 60fps HAL / crop-and-scale on Android Camera2;
+        // only gently restore continuous AE if the track was previously stuck in manual mode.
+        if (
+            curSettings.exposureMode === 'manual' &&
+            Array.isArray(caps.exposureMode) &&
+            caps.exposureMode.indexOf('continuous') !== -1 &&
+            typeof track.applyConstraints === 'function'
+        ) {
             try {
-                await track.applyConstraints(withResize);
-                return true;
-            } catch (e1) {
-                if (targetResizeMode) {
-                    const withoutResize = Object.assign({}, base, extraConstraints || {});
-                    try {
-                        await track.applyConstraints(withoutResize);
-                        return true;
-                    } catch (e2) {}
-                }
-                if (extraConstraints && Object.keys(extraConstraints).length > 0) {
-                    await track.applyConstraints(extraConstraints);
-                    return true;
-                }
-                throw e1;
-            }
-        };
+                await track.applyConstraints({ advanced: [{ exposureMode: 'continuous' }] });
+            } catch (e) {}
+        }
 
         if (enabled) {
-            if (caps.exposureTime && typeof caps.exposureTime.min === 'number' && typeof caps.exposureTime.max === 'number') {
-                try {
-                    const targetExp = Math.max(caps.exposureTime.min, Math.min(caps.exposureTime.max, 125));
-                    const adv = { exposureTime: targetExp };
-                    if (Array.isArray(caps.exposureMode) && caps.exposureMode.indexOf('manual') !== -1) {
-                        adv.exposureMode = 'manual';
-                    }
-                    if (caps.exposureCompensation && typeof caps.exposureCompensation.max === 'number' && caps.exposureCompensation.max > 0) {
-                        adv.exposureCompensation = Math.min(caps.exposureCompensation.max, 0.5);
-                    } else if (caps.iso && typeof caps.iso.min === 'number' && typeof caps.iso.max === 'number') {
-                        adv.iso = Math.min(caps.iso.max, Math.max(caps.iso.min, 400));
-                    }
-                    await applyWithOrientationPreserved({ advanced: [adv] });
-                    return {
-                        supported: true,
-                        mode: 'shutter',
-                        message: '고속 셔터 적용 (잔상 최소화)'
-                    };
-                } catch (e) {
-                    // Fall through to frameRate fallback
-                }
-            }
-
-            if (caps.frameRate && typeof caps.frameRate.max === 'number' && caps.frameRate.max >= 60) {
-                try {
-                    await applyWithOrientationPreserved({ frameRate: { min: 30, ideal: 60, max: 60 } });
-                    return {
-                        supported: true,
-                        mode: 'fps60',
-                        message: '60fps 고속 캡처 적용 (잔상 감소)'
-                    };
-                } catch (e) {}
-            }
-
-            try {
-                await applyWithOrientationPreserved({ frameRate: { min: 24, ideal: 30, max: 30 } });
-            } catch (e) {}
-
             return {
-                supported: false,
-                mode: 'encoding_only',
-                message: 'WebRTC 인코딩 잔상 억제 적용'
+                supported: true,
+                mode: 'motion_bitrate',
+                message: '모션 고비트레이트 잔상 억제 적용 (AE 유지)'
             };
         }
-
-        // Disable anti-blur: restore continuous exposure & 30fps while preserving portrait orientation
-        const hasContinuous = Array.isArray(caps.exposureMode) && caps.exposureMode.indexOf('continuous') !== -1;
-        if (hasContinuous) {
-            try {
-                await applyWithOrientationPreserved({
-                    advanced: [{ exposureMode: 'continuous' }],
-                    frameRate: { ideal: 30, max: 30 }
-                });
-                return {
-                    supported: true,
-                    mode: 'encoding_only',
-                    message: '기본 자동 노출 복원'
-                };
-            } catch (e) {}
-        }
-        try {
-            await applyWithOrientationPreserved({ frameRate: { ideal: 30, max: 30 } });
-        } catch (e) {}
         return {
             supported: true,
             mode: 'encoding_only',
-            message: '기본 자동 노출 복원'
+            message: '기본 자동 노출 유지'
         };
     }
 
@@ -308,6 +237,7 @@
         applyAntiBlurSenderParams: applyAntiBlurSenderParams,
         boostH264BitrateInSdp: boostH264BitrateInSdp,
         applyAntiBlurCameraConstraints: applyAntiBlurCameraConstraints,
-        isHighResTrack: isHighResTrack
+        isHighResTrack: isHighResTrack,
+        isUdpRelayCandidate: isUdpRelayCandidate
     };
 })(typeof window !== 'undefined' ? window : globalThis);
