@@ -1037,7 +1037,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=6"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=7"></script>
     <script src="{{ obs_base_url or '' }}/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
@@ -1306,7 +1306,7 @@
         // 모바일 호스트 세로 9:16 720×1280 30FPS WebRTC TURN(coturn) + 적응형 경량 HTTP 폴백 상태
         const HOST_MAX_FRAME_IN_FLIGHT = 1;
         const HOST_FALLBACK_FRAME_INTERVAL_MS = 45;
-        const HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 2000;
+        const HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 5000;
         let hostWebRtcNegotiatingUntil = 0;
         let hostWebRtcPortraitCanvas = null;
         let hostWebRtcPortraitStream = null;
@@ -2482,11 +2482,11 @@
                             } else if (typeof sender.getParameters === 'function' && typeof sender.setParameters === 'function') {
                                 try {
                                     const params = sender.getParameters() || {};
-                                    if (!Array.isArray(params.encodings) || params.encodings.length === 0) params.encodings = [{}];
-                                    params.encodings[0].maxBitrate = isHighRes ? (hostAntiBlurEnabled ? 7000000 : 5500000) : (hostAntiBlurEnabled ? 5500000 : 4000000);
-                                    params.encodings[0].minBitrate = isHighRes ? (hostAntiBlurEnabled ? 2000000 : 1500000) : (hostAntiBlurEnabled ? 1500000 : 1200000);
-                                    params.encodings[0].maxFramerate = 30;
-                                    params.degradationPreference = 'balanced';
+                                    if (Array.isArray(params.encodings) && params.encodings.length > 0) {
+                                        params.encodings[0].maxBitrate = isHighRes ? (hostAntiBlurEnabled ? 4500000 : 3800000) : (hostAntiBlurEnabled ? 3500000 : 2800000);
+                                        params.encodings[0].maxFramerate = 30;
+                                    }
+                                    params.degradationPreference = 'maintain-resolution';
                                     sender.setParameters(params).catch(() => {});
                                 } catch (e) {}
                             }
@@ -2634,6 +2634,7 @@
                 // Unified Plan: setRemoteDescription FIRST and reuse offer's existing video transceiver (avoids a=inactive 0 video!)
                 await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
 
+                let videoSenderRef = null;
                 let hasHighResVideo = false;
                 const outboundStream = ensureHostWebRtcPortraitOrientation() || localMediaStream;
                 const vTracks = (outboundStream && typeof outboundStream.getVideoTracks === 'function')
@@ -2654,23 +2655,11 @@
                     } else {
                         sender = pc.addTrack(mainVTrack, outboundStream);
                     }
+                    videoSenderRef = sender;
                     const isHighRes = (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function')
                         ? window.LiveBridgeWebRtcHelper.isHighResTrack(mainVTrack)
                         : false;
                     if (isHighRes) hasHighResVideo = true;
-                    if (sender && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams === 'function') {
-                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, hostAntiBlurEnabled, { highRes: isHighRes });
-                    } else if (sender && typeof sender.getParameters === 'function' && typeof sender.setParameters === 'function') {
-                        try {
-                            const params = sender.getParameters() || {};
-                            if (!Array.isArray(params.encodings) || params.encodings.length === 0) params.encodings = [{}];
-                            params.encodings[0].maxBitrate = isHighRes ? (hostAntiBlurEnabled ? 7000000 : 5500000) : (hostAntiBlurEnabled ? 5500000 : 4000000);
-                            params.encodings[0].minBitrate = isHighRes ? (hostAntiBlurEnabled ? 2000000 : 1500000) : (hostAntiBlurEnabled ? 1500000 : 1200000);
-                            params.encodings[0].maxFramerate = 30;
-                            params.degradationPreference = 'balanced';
-                            sender.setParameters(params).catch(() => {});
-                        } catch (e) {}
-                    }
                 }
                 if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.preferH264OnPeer === 'function') {
                     window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
@@ -2686,6 +2675,21 @@
                     await pc.setLocalDescription(finalAnswer);
                 } catch (sdpErr) {
                     await pc.setLocalDescription(rawAnswer);
+                }
+                if (videoSenderRef) {
+                    if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams === 'function') {
+                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(videoSenderRef, hostAntiBlurEnabled, { highRes: hasHighResVideo });
+                    } else if (typeof videoSenderRef.getParameters === 'function' && typeof videoSenderRef.setParameters === 'function') {
+                        try {
+                            const params = videoSenderRef.getParameters() || {};
+                            if (Array.isArray(params.encodings) && params.encodings.length > 0) {
+                                params.encodings[0].maxBitrate = hasHighResVideo ? (hostAntiBlurEnabled ? 4500000 : 3800000) : (hostAntiBlurEnabled ? 3500000 : 2800000);
+                                params.encodings[0].maxFramerate = 30;
+                            }
+                            params.degradationPreference = 'maintain-resolution';
+                            videoSenderRef.setParameters(params).catch(() => {});
+                        } catch (e) {}
+                    }
                 }
                 await new Promise((resolve) => {
                     if (pc.iceGatheringState === 'complete') return resolve();
@@ -2860,7 +2864,8 @@
                 sy = Math.max(0, Math.floor((vh - sh) / 2));
             }
             const maxDim = 640;
-            const scale = Math.min(maxDim / Math.max(sw, sh), 1);
+            const effMaxDim = hostWebRtcConnectedCount > 0 ? 320 : maxDim;
+            const scale = Math.min(effMaxDim / Math.max(sw, sh), 1);
             const cw = Math.max(1, Math.round(sw * scale));
             const ch = Math.max(1, Math.round(sh * scale));
             if (captureCanvasEl.width !== cw || captureCanvasEl.height !== ch) {

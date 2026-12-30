@@ -1,16 +1,16 @@
 /**
  * Live Bridge WebRTC Motion, Smooth 25-30FPS & Anti-Afterimage Helper
  * - contentHint = 'motion' for camera video tracks
- * - H.264 codec preference on RTCPeerConnection video transceivers
- * - SDP H.264 adaptive min/start/max bitrate (1.5~5.5Mbps HD / 2.0~7.0Mbps highRes)
- * - Dynamic WebRTC sender bitrate / 30fps / balanced degradationPreference
+ * - VP8 / H.264 codec selector on RTCPeerConnection video transceivers (default VP8 option avoids MediaTek H.264 overshoot)
+ * - SDP H.264/VP8 adaptive min/start/max bitrate (0.3~3.5Mbps HD / 0.4~4.5Mbps highRes)
+ * - Dynamic WebRTC sender bitrate / 30fps / maintain-resolution degradationPreference (no invalid minBitrate in setParameters)
  * - Non-destructive anti-blur (preserves native AE & zero-copy hardware Camera2 stream)
  * - UDP-only TURN relay candidate detection helper (avoids TURN-over-TCP fast-finish lock)
  */
 (function (global) {
     'use strict';
 
-    const HELPER_VERSION = 'v6';
+    const HELPER_VERSION = 'v7';
 
     async function collectOutboundTelemetry(peersIterable, rawStream, prevState, meta) {
         const prev = (prevState && typeof prevState === 'object') ? prevState : {};
@@ -228,6 +228,57 @@
         }
     }
 
+    function preferVideoCodecOnPeer(pc, preferredMode) {
+        if (!pc || typeof pc.getTransceivers !== 'function') return false;
+        const mode = String(preferredMode || 'vp8').trim().toLowerCase();
+        if (mode === 'auto') return false;
+        if (mode === 'h264') return preferH264OnPeer(pc);
+        if (mode !== 'vp8') return false;
+        try {
+            let caps = null;
+            if (typeof RTCRtpSender !== 'undefined' && typeof RTCRtpSender.getCapabilities === 'function') {
+                caps = RTCRtpSender.getCapabilities('video');
+            }
+            if ((!caps || !Array.isArray(caps.codecs) || caps.codecs.length === 0) &&
+                typeof RTCRtpReceiver !== 'undefined' && typeof RTCRtpReceiver.getCapabilities === 'function') {
+                caps = RTCRtpReceiver.getCapabilities('video');
+            }
+            if (!caps || !Array.isArray(caps.codecs) || caps.codecs.length === 0) return false;
+
+            const vp8Codecs = [];
+            const otherNonH264 = [];
+            for (let i = 0; i < caps.codecs.length; i++) {
+                const c = caps.codecs[i];
+                const mime = (c && c.mimeType) ? String(c.mimeType).toLowerCase() : '';
+                if (mime === 'video/vp8') {
+                    vp8Codecs.push(c);
+                } else if (mime !== 'video/h264') {
+                    otherNonH264.push(c);
+                }
+            }
+            if (vp8Codecs.length === 0) return false;
+            const ordered = vp8Codecs.concat(otherNonH264);
+
+            const transceivers = pc.getTransceivers() || [];
+            let applied = false;
+            for (let i = 0; i < transceivers.length; i++) {
+                const t = transceivers[i];
+                if (!t || typeof t.setCodecPreferences !== 'function') continue;
+                const senderKind = t.sender && t.sender.track ? t.sender.track.kind : '';
+                const receiverKind = t.receiver && t.receiver.track ? t.receiver.track.kind : '';
+                const isVideo = senderKind === 'video' || receiverKind === 'video' || (!senderKind && !receiverKind);
+                if (!isVideo) continue;
+                try {
+                    t.setCodecPreferences(ordered);
+                    applied = true;
+                } catch (e) {}
+            }
+            return applied;
+        } catch (e) {
+            return false;
+        }
+    }
+
     function isHighResTrack(track) {
         if (!track || typeof track.getSettings !== 'function') return false;
         try {
@@ -247,18 +298,13 @@
             const opts = options && typeof options === 'object' ? options : {};
             const highRes = (typeof opts.highRes === 'boolean') ? opts.highRes : isHighResTrack(sender.track);
             const params = sender.getParameters() || {};
-            if (!Array.isArray(params.encodings) || params.encodings.length === 0) {
-                params.encodings = [{}];
+            if (Array.isArray(params.encodings) && params.encodings.length > 0) {
+                params.encodings[0].maxBitrate = highRes
+                    ? (enabled ? 4500000 : 3800000)
+                    : (enabled ? 3500000 : 2800000);
+                params.encodings[0].maxFramerate = 30;
             }
-            if (highRes) {
-                params.encodings[0].maxBitrate = enabled ? 7000000 : 5500000;
-                params.encodings[0].minBitrate = enabled ? 2000000 : 1500000;
-            } else {
-                params.encodings[0].maxBitrate = enabled ? 5500000 : 4000000;
-                params.encodings[0].minBitrate = enabled ? 1500000 : 1200000;
-            }
-            params.encodings[0].maxFramerate = 30;
-            params.degradationPreference = 'balanced';
+            params.degradationPreference = 'maintain-resolution';
             return Promise.resolve(sender.setParameters(params)).then(() => true).catch(() => false);
         } catch (e) {
             return Promise.resolve(false);
@@ -269,26 +315,26 @@
         if (!sdp || typeof sdp !== 'string') return sdp;
         const opts = options && typeof options === 'object' ? options : {};
         const highRes = Boolean(opts.highRes);
-        const minKbps = highRes ? 2000 : 1500;
-        const startKbps = highRes ? 3500 : 2500;
-        const maxKbps = highRes ? 7000 : 5500;
+        const minKbps = highRes ? 400 : 300;
+        const startKbps = highRes ? 1800 : 1200;
+        const maxKbps = highRes ? 4500 : 3500;
         const bitrateSuffix = `x-google-min-bitrate=${minKbps};x-google-start-bitrate=${startKbps};x-google-max-bitrate=${maxKbps}`;
 
         const eol = sdp.indexOf('\r\n') !== -1 ? '\r\n' : '\n';
         const lines = sdp.split(/\r?\n/);
-        const h264Pts = new Set();
+        const targetPts = new Set();
         for (let i = 0; i < lines.length; i++) {
-            const m = lines[i].match(/^a=rtpmap:(\d+)\s+H264\/90000(?:\s|$)/i);
-            if (m) h264Pts.add(m[1]);
+            const m = lines[i].match(/^a=rtpmap:(\d+)\s+(?:H264|VP8)\/90000(?:\s|$)/i);
+            if (m) targetPts.add(m[1]);
         }
-        if (h264Pts.size === 0) return sdp;
+        if (targetPts.size === 0) return sdp;
 
         const updatedPts = new Set();
         const outLines = [];
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
             const fm = line.match(/^a=fmtp:(\d+)\s+(.*)$/i);
-            if (fm && h264Pts.has(fm[1])) {
+            if (fm && targetPts.has(fm[1])) {
                 const pt = fm[1];
                 const rawParams = fm[2]
                     .split(';')
@@ -302,12 +348,12 @@
             outLines.push(line);
         }
 
-        // Insert missing a=fmtp lines right after a=rtpmap for any H.264 PT without fmtp
+        // Insert missing a=fmtp lines right after a=rtpmap for any H.264/VP8 PT without fmtp
         const finalLines = [];
         for (let i = 0; i < outLines.length; i++) {
             const line = outLines[i];
             finalLines.push(line);
-            const rm = line.match(/^a=rtpmap:(\d+)\s+H264\/90000(?:\s|$)/i);
+            const rm = line.match(/^a=rtpmap:(\d+)\s+(?:H264|VP8)\/90000(?:\s|$)/i);
             if (rm && !updatedPts.has(rm[1])) {
                 finalLines.push(`a=fmtp:${rm[1]} ${bitrateSuffix}`);
                 updatedPts.add(rm[1]);
@@ -391,6 +437,7 @@
         version: HELPER_VERSION,
         applyMotionHint: applyMotionHint,
         preferH264OnPeer: preferH264OnPeer,
+        preferVideoCodecOnPeer: preferVideoCodecOnPeer,
         applyAntiBlurSenderParams: applyAntiBlurSenderParams,
         boostH264BitrateInSdp: boostH264BitrateInSdp,
         applyAntiBlurCameraConstraints: applyAntiBlurCameraConstraints,

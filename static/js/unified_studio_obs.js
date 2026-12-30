@@ -539,6 +539,15 @@
     // ------------------------------------------------------------------
     // 4. 스마트폰 무선 카메라 + WebRTC P2P + 2대 카메라 스위처
     // ------------------------------------------------------------------
+    function _normalizeStudioCodecPref(val) {
+        const v = String(val || '').trim().toLowerCase();
+        return (v === 'h264' || v === 'auto' || v === 'vp8') ? v : 'vp8';
+    }
+    let studioWebRtcCodecPref = 'vp8';
+    try {
+        studioWebRtcCodecPref = _normalizeStudioCodecPref(localStorage.getItem('studio_webrtc_codec_pref') || 'vp8');
+    } catch (e) {}
+
     let studioWebRtcPc = null;
     let studioWebRtcRetryTimer = null;
     let studioWebRtcAttempts = 0;
@@ -854,7 +863,7 @@
                 if (foundVideoInbound) {
                     const hadPrevSample = studioWebRtcPrevStatsTs > 0;
                     const dtSec = hadPrevSample ? ((nowMs - studioWebRtcPrevStatsTs) / 1000) : 0;
-                    if (fpsVal === null && hadPrevSample && framesDecoded >= studioWebRtcPrevFrames && dtSec > 0.1) {
+                    if (fpsVal === null && hadPrevSample && framesDecoded >= studioWebRtcPrevFrames && dtSec >= 0.4) {
                         fpsVal = (framesDecoded - studioWebRtcPrevFrames) / dtSec;
                     }
                     let kbpsVal = null;
@@ -915,7 +924,7 @@
                     const jbAvgMs = jbEmitted > 0 ? Math.round((jbDelaySec / jbEmitted) * 10000) / 10 : null;
                     studioWebRtcLiveStats = {
                         camSlot: slot,
-                        fps: fpsVal === null ? null : Math.max(0, Math.round(fpsVal * 10) / 10),
+                        fps: fpsVal === null ? null : Math.min(120, Math.max(0, Math.round(fpsVal * 10) / 10)),
                         renderedFps: studioRenderedFps,
                         width: frameW,
                         height: frameH,
@@ -1087,7 +1096,13 @@
                 }
             };
 
-            if (window.LiveBridgeWebRtcHelper) window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
+            if (window.LiveBridgeWebRtcHelper) {
+                if (studioWebRtcCodecPref === 'h264') {
+                    window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
+                } else if (studioWebRtcCodecPref === 'vp8' && typeof window.LiveBridgeWebRtcHelper.preferVideoCodecOnPeer === 'function') {
+                    window.LiveBridgeWebRtcHelper.preferVideoCodecOnPeer(pc, 'vp8');
+                }
+            }
             const offer = await pc.createOffer();
             await pc.setLocalDescription(offer);
             await new Promise((resolve) => {
@@ -6778,7 +6793,7 @@
         const now = Date.now();
         const cutoff = now - 60000;
         studioRxRoll60 = studioRxRoll60.filter((s) => s.ts >= cutoff);
-        const fpsArr = studioRxRoll60.map((s) => s.fps).filter((v) => typeof v === 'number' && Number.isFinite(v));
+        const fpsArr = studioRxRoll60.map((s) => s.fps).filter((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 120);
         const mbpsArr = studioRxRoll60.map((s) => s.mbps).filter((v) => typeof v === 'number' && Number.isFinite(v));
         const rttArr = studioRxRoll60.map((s) => s.rttMs).filter((v) => typeof v === 'number' && Number.isFinite(v));
         const calc = (arr, digits) => {
@@ -6814,7 +6829,7 @@
         if (!tx || !tx.fresh) {
             return { level: 'warn', text: '⚠️ 모바일 폰 송신 텔레메트리 미수신 — 모바일 페이지를 새로고침하면 구버전 캐시가 해제되어 양방향 대조가 표시됩니다.' };
         }
-        if (tx.helper_version && tx.helper_version !== 'v6') {
+        if (tx.helper_version && tx.helper_version !== 'v7') {
             return { level: 'warn', text: `⚠️ 모바일 폰이 구버전(${tx.helper_version})입니다. 모바일 브라우저를 강제 새로고침하세요.` };
         }
         if (rx.mode === 'webrtc' && String(rx.transport || '').includes('TCP')) {
@@ -6826,11 +6841,17 @@
         if (tx.quality_limitation_reason === 'cpu') {
             return { level: 'bad', text: '🔴 모바일 폰 CPU 인코더 제한 감지 — 발열/배터리 절전/백그라운드 앱 정리 필요.' };
         }
+        const isH264MtkRisk = String(rx.codec || tx.codec || '').toUpperCase() === 'H264' && (
+            tx.quality_limitation_reason === 'bandwidth'
+            || (rx.freezeCount || 0) >= 3
+            || String(tx.encoder_impl || '').toLowerCase().includes('mtk')
+        );
+        const vp8Hint = isH264MtkRisk ? ' (상단 코덱을 VP8로 전환해 비교해 보세요)' : '';
         if (tx.quality_limitation_reason === 'bandwidth' || (rx.packetLossPct !== null && rx.packetLossPct >= 3)) {
-            return { level: 'warn', text: `🟡 LTE/네트워크 대역폭·패킷 손실 제한 감지 (손실 ${rx.packetLossPct !== null ? rx.packetLossPct.toFixed(1) : '-'}%, 송신 제한: ${tx.quality_limitation_reason || '-'}).` };
+            return { level: 'warn', text: `🟡 LTE/네트워크 대역폭·패킷 손실 제한 감지 (손실 ${rx.packetLossPct !== null ? rx.packetLossPct.toFixed(1) : '-'}%, 송신 제한: ${tx.quality_limitation_reason || '-'}).${vp8Hint}` };
         }
         if (rx.fps !== null && rx.fps < 15) {
-            return { level: 'bad', text: `🔴 낮은 수신 FPS 감지 (${rx.fps.toFixed(1)} FPS) — 폰 송신 FPS(${tx.send_fps !== null && tx.send_fps !== undefined ? tx.send_fps : '-'}) 및 RTT(${rx.rttMs !== null ? rx.rttMs : '-'}ms)를 확인하세요.` };
+            return { level: 'bad', text: `🔴 낮은 수신 FPS 감지 (${rx.fps.toFixed(1)} FPS) — 폰 송신 FPS(${tx.send_fps !== null && tx.send_fps !== undefined ? tx.send_fps : '-'}) 및 RTT(${rx.rttMs !== null ? rx.rttMs : '-'}ms)를 확인하세요.${vp8Hint}` };
         }
         return { level: 'ok', text: `✅ 정상 직통 수신 중 (${rx.transport}, ${rx.width}×${rx.height}, ${rx.fps !== null ? rx.fps.toFixed(1) : '-'} FPS, ${_fmtMbpsAndKb(rx.kbps)})` };
     }
@@ -6951,6 +6972,10 @@
         setTxt('rxStripNetVal', netParts.join(' · '));
 
         // 2) 방송진단 → 영상지연진단 구역 1 (모바일 폰 ↔ OBS 스튜디오)
+        const codecSel = document.getElementById('studioWebRtcCodecSelect');
+        if (codecSel && codecSel.value !== studioWebRtcCodecPref) {
+            codecSel.value = studioWebRtcCodecPref;
+        }
         setTxt('diagSec1CamSlotBadge', rx.mode === 'idle' ? `CAM ${rx.slot} 대기` : `CAM ${rx.slot} · ${rx.transport}`);
         const verdict = _diagnoseSection1Bottleneck(rx, tx);
         const verdictEl = document.getElementById('diagSec1VerdictBanner');
@@ -7081,9 +7106,29 @@
         }, 1000);
     }
 
+    function setStudioWebRtcCodecPref(mode) {
+        studioWebRtcCodecPref = _normalizeStudioCodecPref(mode);
+        try { localStorage.setItem('studio_webrtc_codec_pref', studioWebRtcCodecPref); } catch (e) {}
+        const sel = document.getElementById('studioWebRtcCodecSelect');
+        if (sel && sel.value !== studioWebRtcCodecPref) sel.value = studioWebRtcCodecPref;
+        studioRxRoll60 = [];
+        studioLastRollSampleTs = 0;
+        const labelMap = { vp8: 'VP8 (안정·무프리징)', h264: 'H.264 (하드웨어)', auto: '자동' };
+        if (isMobileActive && !webcamStream && !screenStream) {
+            stopStudioMobileWebRtc();
+            studioWebRtcAttempts = 0;
+            connectStudioMobileWebRtc();
+            toast(`🎬 WebRTC 코덱을 ${labelMap[studioWebRtcCodecPref]}로 변경해 재연결합니다.`);
+        } else {
+            toast(`🎬 다음 WebRTC 연결부터 ${labelMap[studioWebRtcCodecPref]} 코덱이 적용됩니다.`);
+        }
+        renderLiveVideoTelemetryUI();
+    }
+
     global.__getStudioVideoTelemetry = function () {
         const rx = _getActiveRxSnapshot();
         return {
+            codecPref: studioWebRtcCodecPref,
             rx: rx,
             tx: studioSenderTelemetryByCam[rx.slot] || null,
             roll60: _computeRoll60Stats(),
@@ -8373,6 +8418,7 @@
         refreshYouTubeLatencyDiagnostics,
         resetVideoTelemetryHistory,
         copyVideoTelemetryReport,
+        setStudioWebRtcCodecPref,
         toggleStudioPcMic,
         togglePhoneAudioMonitor,
         onPhoneAudioMonitorVolInput,

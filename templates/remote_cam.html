@@ -190,7 +190,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=6"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=7"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
@@ -1246,9 +1246,7 @@
                         ? window.LiveBridgeWebRtcHelper.isHighResTrack(mainVTrack)
                         : false;
                     if (isHighRes) hasHighResVideo = true;
-                    if (sender && window.LiveBridgeWebRtcHelper) {
-                        window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, antiBlurEnabled, { highRes: isHighRes });
-                    }
+                    var remoteVideoSenderRef = sender;
                 }
                 if (window.LiveBridgeWebRtcHelper) {
                     window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
@@ -1258,6 +1256,9 @@
                     answer.sdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(answer.sdp, { highRes: hasHighResVideo });
                 }
                 await pc.setLocalDescription(answer);
+                if (remoteVideoSenderRef && window.LiveBridgeWebRtcHelper) {
+                    window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(remoteVideoSenderRef, antiBlurEnabled, { highRes: hasHighResVideo });
+                }
 
                 await new Promise((resolve) => {
                     if (pc.iceGatheringState === 'complete') return resolve();

@@ -527,6 +527,15 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
                         document.getElementById('txLandscapeSrc'),
                         document.getElementById('rxFallback')
                     );
+                    let vp8Chosen = null;
+                    const testCodecPc = {
+                        getTransceivers: () => [{
+                            sender: { track: { kind: 'video' } },
+                            receiver: { track: { kind: 'video' } },
+                            setCodecPreferences: (list) => { vp8Chosen = list.map((c) => c.mimeType.toLowerCase()); }
+                        }]
+                    };
+                    const vp8Applied = helper.preferVideoCodecOnPeer(testCodecPc, 'vp8');
                     return {
                         capturedParamsHd,
                         capturedParamsHigh,
@@ -536,17 +545,21 @@ def test_webrtc_recvonly_sendonly_replace_track_set_streams_delivers_video():
                         appliedManualList,
                         resManual,
                         relayChecks,
+                        vp8Applied,
+                        vp8Chosen,
                         portraitNative,
                         landscapeZeroCopy
                     };
                 }"""
             )
-            assert result["capturedParamsHd"]["degradationPreference"] == "balanced"
-            assert result["capturedParamsHd"]["encodings"][0]["minBitrate"] == 1500000
-            assert result["capturedParamsHd"]["encodings"][0]["maxBitrate"] == 5500000
+            assert result["capturedParamsHd"]["degradationPreference"] == "maintain-resolution"
+            assert "minBitrate" not in result["capturedParamsHd"]["encodings"][0]
+            assert result["capturedParamsHd"]["encodings"][0]["maxBitrate"] == 3500000
             assert result["capturedParamsHd"]["encodings"][0]["maxFramerate"] == 30
-            assert result["capturedParamsHigh"]["encodings"][0]["minBitrate"] == 2000000
-            assert result["capturedParamsHigh"]["encodings"][0]["maxBitrate"] == 7000000
+            assert result["capturedParamsHigh"]["encodings"][0]["maxBitrate"] == 4500000
+            assert result["vp8Applied"] is True
+            assert result["vp8Chosen"] and result["vp8Chosen"][0] == "video/vp8"
+            assert "video/h264" not in result["vp8Chosen"], result["vp8Chosen"]
 
             assert result["appliedContinuousList"] == [], f"Must not reset Camera2 AE/resolution: {result['appliedContinuousList']}"
             assert result["continuousHint"] == "motion"
@@ -1248,7 +1261,7 @@ def test_studio_live_rx_strip_and_2zone_telemetry_e2e(isolated_server):
                     return resEl && resEl.innerText === '1280×720'
                         && fpsM && Number(fpsM[1]) > 5
                         && spdEl && /Mbps|KB\\/s/.test(spdEl.innerText)
-                        && tel && tel.tx && tel.tx.fresh && tel.tx.helper_version === 'v6';
+                        && tel && tel.tx && tel.tx.fresh && tel.tx.helper_version === 'v7';
                 }""",
                 timeout=18000,
             )
@@ -1267,11 +1280,15 @@ def test_studio_live_rx_strip_and_2zone_telemetry_e2e(isolated_server):
                     const ytCard = !!document.getElementById('diagPlatCardYt');
                     const ttCard = !!document.getElementById('diagPlatCardTt');
                     const igCard = !!document.getElementById('diagPlatCardIg');
+                    const codecVal = document.getElementById('studioWebRtcCodecSelect')?.value || '';
+                    const tel = window.__getStudioVideoTelemetry ? window.__getStudioVideoTelemetry() : null;
                     const report = await window.copyVideoTelemetryReport();
-                    return { txVer, txCap, rxRes, rxFps, rollFps, ytCard, ttCard, igCard, report };
+                    return { txVer, txCap, rxRes, rxFps, rollFps, ytCard, ttCard, igCard, codecVal, rollMaxFps: tel && tel.roll60 && tel.roll60.fps ? tel.roll60.fps.max : null, report };
                 }"""
             )
-            assert "host_mobile" in diag_check["txVer"] and "v6" in diag_check["txVer"], diag_check
+            assert "host_mobile" in diag_check["txVer"] and "v7" in diag_check["txVer"], diag_check
+            assert diag_check["codecVal"] == "vp8", diag_check
+            assert diag_check["rollMaxFps"] is None or diag_check["rollMaxFps"] <= 120, diag_check
             assert "1280×720" in diag_check["txCap"], diag_check
             assert diag_check["rxRes"] == "1280×720", diag_check
             assert "FPS" in diag_check["rxFps"], diag_check
@@ -1279,6 +1296,18 @@ def test_studio_live_rx_strip_and_2zone_telemetry_e2e(isolated_server):
             assert diag_check["ytCard"] and diag_check["ttCard"] and diag_check["igCard"], diag_check
             assert "① 모바일 폰 → OBS 스튜디오" in diag_check["report"], diag_check
             assert "② OBS 스튜디오 → 플랫폼" in diag_check["report"], diag_check
+
+            # Verify 1-click codec switch VP8 -> H.264 -> VP8 reconnects cleanly
+            studio_page.evaluate("() => window.setStudioWebRtcCodecPref('h264')")
+            studio_page.wait_for_function(
+                "() => { const s = window.__getStudioVideoTelemetry && window.__getStudioVideoTelemetry(); return s && s.codecPref === 'h264' && s.rx && s.rx.width === 1280; }",
+                timeout=15000,
+            )
+            studio_page.evaluate("() => window.setStudioWebRtcCodecPref('vp8')")
+            studio_page.wait_for_function(
+                "() => { const s = window.__getStudioVideoTelemetry && window.__getStudioVideoTelemetry(); return s && s.codecPref === 'vp8' && s.rx && s.rx.width === 1280; }",
+                timeout=15000,
+            )
             assert studio_errors == [], f"studio pageerrors: {studio_errors}"
             assert mobile_errors == [], f"mobile pageerrors: {mobile_errors}"
         finally:
