@@ -100,8 +100,8 @@
     };
 
     const DEFAULT_BEAUTY_PROFILE = Object.assign(
-        { preset: 'beauty', rev: 1, lutPreset: 'none', lutIntensity: 75 },
-        BEAUTY_PRESETS.beauty
+        { preset: 'off', rev: 1, lutPreset: 'none', lutIntensity: 75 },
+        BEAUTY_PRESETS.off
     );
 
     const MEDIAPIPE_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
@@ -947,7 +947,9 @@
             const sharpen = Number(o.sharpenStrength || 0);
             const bypass = Boolean(o.bypass);
             const videoTime = (typeof sourceEl.currentTime === 'number' && Number.isFinite(sourceEl.currentTime)) ? sourceEl.currentTime : -1;
-            const imgSrcKey = (videoTime < 0 && typeof sourceEl.src === 'string') ? (sourceEl.currentSrc || sourceEl.src || '') : '';
+            const rawImgSrc = (videoTime < 0 && typeof sourceEl.src === 'string') ? (sourceEl.currentSrc || sourceEl.src || '') : '';
+            const isMjpegStreamImg = rawImgSrc.indexOf('/api/camera/stream') !== -1;
+            const imgSrcKey = isMjpegStreamImg ? '' : rawImgSrc;
 
             // Single-pass frame cache: skip redundant GPU/AI re-render for same video or <img> frame
             const sameFrame = (videoTime >= 0 && lastRenderMeta && lastRenderMeta.videoTime === videoTime && (nowMs - lastRenderMeta.ts) < 40)

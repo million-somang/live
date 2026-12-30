@@ -33,12 +33,13 @@ def test_host_mobile_has_webrtc_turn_anti_blur_and_hd_30fps_pipeline():
         "obsUrl('/api/camera/webrtc/ice-config')",
         "obsUrl('/api/camera/webrtc/offers?cam=1')",
         "obsUrl('/api/camera/webrtc/answer?cam=1')",
-        "maxDim = 720",
-        "'image/jpeg', 0.72",
+        "maxDim = 640",
+        "'image/jpeg', 0.65",
         "HOST_MAX_FRAME_IN_FLIGHT = 1",
-        "HOST_FALLBACK_FRAME_INTERVAL_MS = 50",
+        "HOST_FALLBACK_FRAME_INTERVAL_MS = 45",
         "HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 1000",
         "hostWebRtcNegotiatingUntil",
+        "vTrans.direction = 'sendonly'",
         "frameRate: { ideal: 30, max: 30 }",
         "credentials: 'same-origin'",
         "X-CSRF-Token",
@@ -85,7 +86,7 @@ def test_studio_auto_webrtc_retry_and_cache_buster():
     assert proc.returncode == 0, f"JS syntax error in unified_studio_obs.js: {proc.stderr}"
 
     studio_html = _read(STUDIO_HTML_PATH)
-    assert "unified_studio_obs.js?v=20261230f" in studio_html
+    assert "unified_studio_obs.js?v=20261230g" in studio_html
 
 
 def test_nonblocking_ssl_server_avoids_accept_thread_blocking():
@@ -100,12 +101,14 @@ def test_zero_fps_freeze_guards_present():
     beauty_js = _read(os.path.join(ROOT_DIR, "static", "js", "studio_beauty_filter.js"))
     assert "aiCanvas" in beauty_js
     assert "imgSrcKey" in beauty_js
+    assert "isMjpegStreamImg" in beauty_js
     assert "slowInferStreak" in beauty_js
 
     obs_js = _read(STUDIO_JS_PATH)
     assert "let settled = false;" in obs_js
-    assert "isMainCam ? 45 : 250" in obs_js
+    assert "setTimeout(tick, 400);" in obs_js
 
     hm_html = _read(HOST_MOBILE_PATH)
     assert "isNegotiating ? 250" in hm_html
-    assert hm_html.index("pc.setRemoteDescription(new RTCSessionDescription(offerSdp))") < hm_html.index("pc.addTrack(track, localMediaStream)")
+    assert "vTrans.direction = 'sendonly'" in hm_html
+    assert hm_html.index("pc.setRemoteDescription(new RTCSessionDescription(offerSdp))") < hm_html.index("vTrans.sender.replaceTrack(mainVTrack)")

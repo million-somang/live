@@ -11120,8 +11120,8 @@ STUDIO_BEAUTY_PRESETS = {
 }
 
 DEFAULT_STUDIO_BEAUTY_FILTER = {
-    "preset": "beauty",
-    **STUDIO_BEAUTY_PRESETS["beauty"],
+    "preset": "off",
+    **STUDIO_BEAUTY_PRESETS["off"],
     "lutPreset": "none",
     "lutIntensity": 75,
     "rev": 1,
@@ -11138,10 +11138,10 @@ def _clamp_beauty_int(val, fallback=0, lo=0, hi=100):
 
 def _normalize_studio_beauty_filter(raw):
     src = raw if isinstance(raw, dict) else {}
-    preset = str(src.get("preset", DEFAULT_STUDIO_BEAUTY_FILTER["preset"]) or "beauty").strip().lower()
+    preset = str(src.get("preset", DEFAULT_STUDIO_BEAUTY_FILTER["preset"]) or "off").strip().lower()
     if preset not in STUDIO_BEAUTY_PRESETS and preset != "custom":
         preset = DEFAULT_STUDIO_BEAUTY_FILTER["preset"]
-    base_preset = STUDIO_BEAUTY_PRESETS.get(preset) or STUDIO_BEAUTY_PRESETS["beauty"]
+    base_preset = STUDIO_BEAUTY_PRESETS.get(preset) or STUDIO_BEAUTY_PRESETS["off"]
     enabled = bool(src.get("enabled", base_preset["enabled"]))
     if preset == "off":
         enabled = False

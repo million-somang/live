@@ -95,18 +95,18 @@ def test_beauty_filter_api_auth_defaults_clamping_and_presets(isolated_env):
     adm = _make_admin_client(app, admin_user)
     hdrs = {"X-CSRF-Token": "csrf-beauty-ok"}
 
-    # 초기 기본값: beauty ON
+    # 초기 기본값: off (원본 FPS 우선, 사용자가 프리셋 선택 시 활성화)
     r_get = adm.get("/api/studio/beauty-filter", environ_base=ext)
     assert r_get.status_code == 200
     d_get = r_get.get_json()
     assert d_get["status"] == "ok"
     prof = d_get["profile"]
-    assert prof["enabled"] is True
-    assert prof["preset"] == "beauty"
-    assert prof["productGlow"] == 35
-    assert prof["skinSmooth"] == 45
-    assert prof["jawSlim"] == 30
-    assert prof["bodySlim"] == 10
+    assert prof["enabled"] is False
+    assert prof["preset"] == "off"
+    assert prof["productGlow"] == 0
+    assert prof["skinSmooth"] == 0
+    assert prof["jawSlim"] == 0
+    assert prof["bodySlim"] == 0
     assert set(d_get["presets"].keys()) == {"off", "beauty", "fashion", "prism"}
 
     # 잘못된 프리셋 거부 (400)
@@ -165,7 +165,7 @@ const ctx = { window: {}, globalThis: {} };
 vm.runInNewContext(code, ctx);
 const api = ctx.window.StudioBeautyFilter;
 if (!api) process.exit(1);
-if (api.DEFAULT_BEAUTY_PROFILE.preset !== 'beauty' || api.DEFAULT_BEAUTY_PROFILE.enabled !== true) process.exit(2);
+if (api.DEFAULT_BEAUTY_PROFILE.preset !== 'off' || api.DEFAULT_BEAUTY_PROFILE.enabled !== false) process.exit(2);
 for (const p of ['off', 'beauty', 'fashion', 'prism']) {
   if (!api.BEAUTY_PRESETS[p]) process.exit(3);
 }
@@ -189,8 +189,8 @@ pipe.dispose();
 def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
     html = _read("templates/unified_studio.html")
     required_tokens = (
-        "studio_beauty_filter.js?v=20261230f",
-        "unified_studio_obs.js?v=20261230f",
+        "studio_beauty_filter.js?v=20261230g",
+        "unified_studio_obs.js?v=20261230g",
         'id="monitorBeautyPreviewCanvas"',
         'id="prismWhiteBalanceCard"',
         'id="wbEnabledToggle"',

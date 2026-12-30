@@ -158,11 +158,19 @@ def test_beauty_denoise_and_independent_lut_persistence(monkeypatch):
     assert srv.STUDIO_BEAUTY_PRESETS["fashion"]["denoise"] == 25
     assert srv.STUDIO_BEAUTY_PRESETS["prism"]["denoise"] == 25
 
-    # Default profile starts with lutPreset='none', lutIntensity=75
+    # Default profile starts OFF (zero overhead) with lutPreset='none', lutIntensity=75
     dflt = srv.get_studio_beauty_filter()
+    assert dflt["preset"] == "off"
+    assert dflt["enabled"] is False
     assert dflt["lutPreset"] == "none"
     assert dflt["lutIntensity"] == 75
-    assert dflt["denoise"] == 25
+    assert dflt["denoise"] == 0
+
+    # Activating 'beauty' gives denoise=25
+    pb = srv.save_studio_beauty_filter({"preset": "beauty"})
+    assert pb["preset"] == "beauty"
+    assert pb["enabled"] is True
+    assert pb["denoise"] == 25
 
     # Updating only LUT keeps beauty preset & enabled intact
     p1 = srv.save_studio_beauty_filter({"lutPreset": "dept_beauty", "lutIntensity": 82})

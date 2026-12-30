@@ -853,11 +853,8 @@
                             connectStudioMobileWebRtc();
                         }
                         const mainSlot = Number((data.switcher && data.switcher.active_main_cam) || camSwitcherState.active_main_cam || 1);
-                        const mvImg = document.getElementById(mainSlot === 1 ? 'cam1MultiviewImg' : 'cam2MultiviewImg');
-                        if (mvImg && mvImg.src && mvImg.complete && mvImg.naturalWidth > 0) {
-                            if (!img.src || (img.complete && img.naturalWidth === 0)) img.src = mvImg.src;
-                        } else if (!img.src || (img.complete && img.naturalWidth === 0)) {
-                            const rawStreamUrl = `/api/camera/latest-frame?cam=${mainSlot}&t=${Date.now()}`;
+                        if (!img.src || !img.src.includes('/api/camera/stream')) {
+                            const rawStreamUrl = `/api/camera/stream?cam=${mainSlot}&t=${Date.now()}`;
                             img.src = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawStreamUrl, mainSlot) : rawStreamUrl;
                         }
                         img.style.display = 'block';
@@ -1311,7 +1308,10 @@
                                     const hasLiveWebRtc = mainVideo && mainVideo.srcObject && mainVideo.style.display !== 'none' && mainVideo.readyState >= 2 && mainVideo.videoWidth > 0 && _isMediaStreamLive(mainVideo.srcObject);
                                     if (!hasLiveWebRtc && mainImg) {
                                         if (mainVideo && mainVideo.style.display !== 'none') mainVideo.style.display = 'none';
-                                        mainImg.src = nextUrl;
+                                        if (!mainImg.src || !mainImg.src.includes('/api/camera/stream')) {
+                                            const rawMjpeg = `/api/camera/stream?cam=${topCamId}&t=${Date.now()}`;
+                                            mainImg.src = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawMjpeg, topCamId) : rawMjpeg;
+                                        }
                                         if (mainImg.style.display !== 'block') mainImg.style.display = 'block';
                                     }
                                 }
@@ -1331,7 +1331,7 @@
                     pre.onerror = done;
                     pre.src = nextUrl;
                 }
-                setTimeout(tick, isMainCam ? 45 : 250);
+                setTimeout(tick, 400);
             };
             tick();
         }
@@ -7474,10 +7474,10 @@
     let studioBeautyProfile = (global.StudioBeautyFilter && global.StudioBeautyFilter.DEFAULT_BEAUTY_PROFILE)
         ? Object.assign({}, global.StudioBeautyFilter.DEFAULT_BEAUTY_PROFILE)
         : {
-            preset: 'beauty', enabled: true, autoWb: true, rev: 1,
-            productGlow: 35, colorPop: 22, skinSmooth: 45, skinBright: 25, rosyTint: 20,
-            jawSlim: 30, faceSlim: 20, eyeEnlarge: 12, noseSlim: 10, bodySlim: 10,
-            denoise: 25, lutPreset: 'none', lutIntensity: 75
+            preset: 'off', enabled: false, autoWb: false, rev: 1,
+            productGlow: 0, colorPop: 0, skinSmooth: 0, skinBright: 0, rosyTint: 0,
+            jawSlim: 0, faceSlim: 0, eyeEnlarge: 0, noseSlim: 0, bodySlim: 0,
+            denoise: 0, lutPreset: 'none', lutIntensity: 75
         };
     let studioBeautyPipeline = null;
     let studioBeautyPreviewOriginalHold = false;

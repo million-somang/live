@@ -1289,9 +1289,9 @@
         let hostAudioPipelineGen = 0;
         let hostAudioSeq = 0;
         const HOST_AUDIO_SAMPLE_RATE = 48000;
-        const HOST_AUDIO_PACKET_SAMPLES = 3840;
+        const HOST_AUDIO_PACKET_SAMPLES = 7680;
         const MAX_HOST_AUDIO_BUFFER_SAMPLES = 48000;
-        const MAX_HOST_AUDIO_IN_FLIGHT = 2;
+        const MAX_HOST_AUDIO_IN_FLIGHT = 1;
         const hostAudioAbortCtrls = new Set();
 
         let monitorFrameTimer = null;
@@ -1302,7 +1302,7 @@
 
         // 모바일 호스트 고화질 720p/1080p 30FPS WebRTC TURN(coturn) + 적응형 경량 HTTP 폴백 상태
         const HOST_MAX_FRAME_IN_FLIGHT = 1;
-        const HOST_FALLBACK_FRAME_INTERVAL_MS = 50;
+        const HOST_FALLBACK_FRAME_INTERVAL_MS = 45;
         const HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 1000;
         let hostWebRtcNegotiatingUntil = 0;
         let cameraUploadInFlightCount = 0;
@@ -2542,17 +2542,28 @@
                 pc.onconnectionstatechange = () => cleanupHostWebRtcPeers();
                 pc.oniceconnectionstatechange = () => cleanupHostWebRtcPeers();
 
-                // Unified Plan: setRemoteDescription FIRST before addTrack/preferH264 so transceivers match cleanly
+                // Unified Plan: setRemoteDescription FIRST and reuse offer's existing video transceiver (avoids a=inactive 0 video!)
                 await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
 
                 let hasHighResVideo = false;
-                localMediaStream.getVideoTracks().forEach((track) => {
-                    const sender = pc.addTrack(track, localMediaStream);
+                const vTracks = localMediaStream.getVideoTracks();
+                const mainVTrack = vTracks[0] || null;
+                if (mainVTrack) {
+                    const transceivers = (typeof pc.getTransceivers === 'function') ? (pc.getTransceivers() || []) : [];
+                    const vTrans = transceivers.find((t) => t && ((t.receiver && t.receiver.track && t.receiver.track.kind === 'video') || t.mid === '0'));
+                    let sender = null;
+                    if (vTrans && vTrans.sender && typeof vTrans.sender.replaceTrack === 'function') {
+                        try { vTrans.direction = 'sendonly'; } catch (e) {}
+                        await vTrans.sender.replaceTrack(mainVTrack);
+                        sender = vTrans.sender;
+                    } else {
+                        sender = pc.addTrack(mainVTrack, localMediaStream);
+                    }
                     const isHighRes = (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.isHighResTrack === 'function')
-                        ? window.LiveBridgeWebRtcHelper.isHighResTrack(track)
+                        ? window.LiveBridgeWebRtcHelper.isHighResTrack(mainVTrack)
                         : false;
                     if (isHighRes) hasHighResVideo = true;
-                    if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams === 'function') {
+                    if (sender && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams === 'function') {
                         window.LiveBridgeWebRtcHelper.applyAntiBlurSenderParams(sender, hostAntiBlurEnabled, { highRes: isHighRes });
                     } else if (sender && typeof sender.getParameters === 'function' && typeof sender.setParameters === 'function') {
                         try {
@@ -2565,7 +2576,7 @@
                             sender.setParameters(params).catch(() => {});
                         } catch (e) {}
                     }
-                });
+                }
                 if (window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.preferH264OnPeer === 'function') {
                     window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
                 }
@@ -2732,7 +2743,7 @@
                 sh = Math.max(1, Math.min(vh, Math.round(vw / targetRatio)));
                 sy = Math.max(0, Math.floor((vh - sh) / 2));
             }
-            const maxDim = 720;
+            const maxDim = 640;
             const scale = Math.min(maxDim / Math.max(sw, sh), 1);
             const cw = Math.max(1, Math.round(sw * scale));
             const ch = Math.max(1, Math.round(sh * scale));
@@ -2812,7 +2823,7 @@
                     cameraUploadInFlightCount = Math.max(0, cameraUploadInFlightCount - 1);
                     cameraUploadInFlight = cameraUploadInFlightCount >= HOST_MAX_FRAME_IN_FLIGHT;
                 }
-            }, 'image/jpeg', 0.72);
+            }, 'image/jpeg', 0.65);
         }
 
         function getHostAudioConstraints() {
