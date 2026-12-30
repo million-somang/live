@@ -33,11 +33,12 @@ def test_host_mobile_has_webrtc_turn_anti_blur_and_hd_30fps_pipeline():
         "obsUrl('/api/camera/webrtc/ice-config')",
         "obsUrl('/api/camera/webrtc/offers?cam=1')",
         "obsUrl('/api/camera/webrtc/answer?cam=1')",
-        "maxDim = 1280",
-        "'image/jpeg', 0.86",
-        "HOST_MAX_FRAME_IN_FLIGHT = 3",
-        "HOST_FALLBACK_FRAME_INTERVAL_MS = 33",
+        "maxDim = 720",
+        "'image/jpeg', 0.72",
+        "HOST_MAX_FRAME_IN_FLIGHT = 1",
+        "HOST_FALLBACK_FRAME_INTERVAL_MS = 50",
         "HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 1000",
+        "hostWebRtcNegotiatingUntil",
         "frameRate: { ideal: 30, max: 30 }",
         "credentials: 'same-origin'",
         "X-CSRF-Token",
@@ -84,4 +85,12 @@ def test_studio_auto_webrtc_retry_and_cache_buster():
     assert proc.returncode == 0, f"JS syntax error in unified_studio_obs.js: {proc.stderr}"
 
     studio_html = _read(STUDIO_HTML_PATH)
-    assert "unified_studio_obs.js?v=20261230d" in studio_html
+    assert "unified_studio_obs.js?v=20261230e" in studio_html
+
+
+def test_nonblocking_ssl_server_avoids_accept_thread_blocking():
+    srv_src = _read(os.path.join(ROOT_DIR, "live_commerce_server.py"))
+    assert "def _create_nonblocking_ssl_wsgi_server(" in srv_src
+    assert "do_handshake_on_connect=False" in srv_src
+    assert "request.do_handshake()" in srv_src
+    assert "request_queue_size = 128" in srv_src

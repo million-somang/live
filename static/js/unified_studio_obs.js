@@ -668,7 +668,7 @@
             const startWait = Date.now();
             const pollAnswer = async () => {
                 if (!isMobileActive || studioWebRtcPc !== pc) return;
-                if (Date.now() - startWait > 8000) {
+                if (Date.now() - startWait > 12000) {
                     if (!connected) {
                         stopStudioMobileWebRtc();
                         if (isMobileActive && studioWebRtcAttempts < MAX_STUDIO_WEBRTC_ATTEMPTS) {
@@ -692,7 +692,7 @@
                                 }
                                 img.style.display = 'block';
                             }
-                        }, 4500);
+                        }, 8500);
                         return;
                     }
                 } catch (e) {}

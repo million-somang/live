@@ -20970,19 +20970,61 @@ class KeepAliveWSGIRequestHandler(WSGIRequestHandler):
                 pass
 
 
+class _NonBlockingSSLThreadedWSGIServer(object):
+    """팩토리로 생성되는 비동기 워커 스레드 TLS 핸드셰이크 WSGI 서버 (accept 스레드 블로킹 원천 차단)."""
+
+
+def _create_nonblocking_ssl_wsgi_server(host, https_port, wsgi_app, cert_path, key_path, request_handler):
+    import ssl
+    from werkzeug.serving import ThreadedWSGIServer
+
+    class _InnerNonBlockingSSLServer(ThreadedWSGIServer):
+        request_queue_size = 128
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ssl_ctx.load_cert_chain(certfile=cert_path, keyfile=key_path)
+            self.socket = ssl_ctx.wrap_socket(
+                self.socket,
+                server_side=True,
+                do_handshake_on_connect=False,
+            )
+
+        def process_request_thread(self, request, client_address):
+            try:
+                request.settimeout(4.0)
+                if hasattr(request, "do_handshake"):
+                    request.do_handshake()
+                request.settimeout(30.0)
+            except (ssl.SSLError, OSError, TimeoutError):
+                try:
+                    self.shutdown_request(request)
+                except Exception:
+                    pass
+                return
+            super().process_request_thread(request, client_address)
+
+    return _InnerNonBlockingSSLServer(
+        host,
+        https_port,
+        wsgi_app,
+        handler=request_handler,
+    )
+
+
 def run_https_cam_server(host, https_port, local_ip):
-    """스마트폰 카메라 WebRTC/getUserMedia 보안 컨텍스트(HTTPS) 전용 서버 스레드"""
+    """스마트폰 카메라 WebRTC/getUserMedia 보안 컨텍스트(HTTPS) 전용 서버 스레드 (비동기 워커 TLS 핸드셰이크)"""
     try:
-        from werkzeug.serving import make_server
         cert_path, key_path = ensure_ssl_certs(local_ip)
         if cert_path and key_path:
-            https_srv = make_server(
+            https_srv = _create_nonblocking_ssl_wsgi_server(
                 host,
                 https_port,
                 app,
-                threaded=True,
-                request_handler=KeepAliveWSGIRequestHandler,
-                ssl_context=(cert_path, key_path)
+                cert_path,
+                key_path,
+                KeepAliveWSGIRequestHandler,
             )
             print(f"🔒 스마트폰 무선 카메라 로컬 보안(HTTPS) 서버 가동! (https://{local_ip}:{https_port}/cam)", flush=True)
             https_srv.serve_forever()

@@ -1300,10 +1300,11 @@
         let monitorPrevBlobUrl = '';
         let monitorWebRtcPc = null;
 
-        // 모바일 호스트 고화질 720p 30FPS 파이프라인 & WebRTC TURN(coturn) + 잔상방지 상태
-        const HOST_MAX_FRAME_IN_FLIGHT = 3;
-        const HOST_FALLBACK_FRAME_INTERVAL_MS = 33;
+        // 모바일 호스트 고화질 720p/1080p 30FPS WebRTC TURN(coturn) + 적응형 경량 HTTP 폴백 상태
+        const HOST_MAX_FRAME_IN_FLIGHT = 1;
+        const HOST_FALLBACK_FRAME_INTERVAL_MS = 50;
         const HOST_WEBRTC_KEEPALIVE_INTERVAL_MS = 1000;
+        let hostWebRtcNegotiatingUntil = 0;
         let cameraUploadInFlightCount = 0;
         let cameraUploadLastSentAt = 0;
         let cameraUploadRafId = null;
@@ -2532,6 +2533,7 @@
 
             let pc = null;
             try {
+                hostWebRtcNegotiatingUntil = Date.now() + 4500;
                 const iceServers = await fetchHostWebRtcIceServers();
                 if (!localMediaStream || !isLocalCameraActive || isPageUnloading) return;
                 pc = new RTCPeerConnection({ iceServers: iceServers });
@@ -2603,6 +2605,7 @@
                 if (pc) {
                     try { pc.close(); } catch (err) {}
                 }
+                hostWebRtcNegotiatingUntil = 0;
                 hostWebRtcPeers.delete(peerId);
                 cleanupHostWebRtcPeers();
             }
@@ -2677,6 +2680,10 @@
                 scheduleCameraFrameUpload();
                 return;
             }
+            if (hostWebRtcConnectedCount === 0 && Date.now() < hostWebRtcNegotiatingUntil) {
+                scheduleCameraFrameUpload();
+                return;
+            }
             const targetIntervalMs = hostWebRtcConnectedCount > 0
                 ? HOST_WEBRTC_KEEPALIVE_INTERVAL_MS
                 : (document.visibilityState === 'visible' ? HOST_FALLBACK_FRAME_INTERVAL_MS : 250);
@@ -2705,7 +2712,7 @@
                 sh = Math.max(1, Math.min(vh, Math.round(vw / targetRatio)));
                 sy = Math.max(0, Math.floor((vh - sh) / 2));
             }
-            const maxDim = 1280;
+            const maxDim = 720;
             const scale = Math.min(maxDim / Math.max(sw, sh), 1);
             const cw = Math.max(1, Math.round(sw * scale));
             const ch = Math.max(1, Math.round(sh * scale));
@@ -2747,7 +2754,7 @@
                 const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
                 if (ctrl) cameraUploadAbortCtrls.add(ctrl);
                 cameraUploadAbortCtrl = ctrl;
-                const timeoutId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 2500) : null;
+                const timeoutId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 4500) : null;
                 try {
                     const headers = { 'Content-Type': 'image/jpeg' };
                     const csrfToken = getCameraCsrfToken();
@@ -2785,7 +2792,7 @@
                     cameraUploadInFlightCount = Math.max(0, cameraUploadInFlightCount - 1);
                     cameraUploadInFlight = cameraUploadInFlightCount >= HOST_MAX_FRAME_IN_FLIGHT;
                 }
-            }, 'image/jpeg', 0.86);
+            }, 'image/jpeg', 0.72);
         }
 
         function getHostAudioConstraints() {
