@@ -1037,7 +1037,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=5"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=6"></script>
     <script src="{{ obs_base_url or '' }}/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
@@ -2924,6 +2924,7 @@
                                 ? performance.now()
                                 : Date.now();
                             hostLastFrameUploadRttMs = Math.max(1, Math.round(uploadEndMs - uploadStartMs));
+                            recordHostHttpUpload(blob.size || 0);
                             cameraUploadAuthErrorCount = 0;
                             if (cameraUploadAuthHintShown) {
                                 cameraUploadAuthHintShown = false;
@@ -2951,6 +2952,90 @@
                     cameraUploadInFlight = cameraUploadInFlightCount >= HOST_MAX_FRAME_IN_FLIGHT;
                 }
             }, 'image/jpeg', 0.65);
+        }
+
+        let hostSenderTelemetryTimer = null;
+        let hostSenderTelemetryInFlight = false;
+        let hostSenderTelemetryPrev = { pcRef: null, bytesSent: 0, framesEncoded: 0, ts: 0 };
+        let hostHttpUploadWin = [];
+
+        function recordHostHttpUpload(byteLen) {
+            const now = Date.now();
+            hostHttpUploadWin.push({ ts: now, bytes: Number(byteLen || 0) });
+            const cutoff = now - 3000;
+            while (hostHttpUploadWin.length > 0 && hostHttpUploadWin[0].ts < cutoff) {
+                hostHttpUploadWin.shift();
+            }
+        }
+
+        function getHostHttpUploadStats() {
+            const now = Date.now();
+            const cutoff = now - 3000;
+            while (hostHttpUploadWin.length > 0 && hostHttpUploadWin[0].ts < cutoff) {
+                hostHttpUploadWin.shift();
+            }
+            if (hostHttpUploadWin.length === 0) return { fps: 0, kbps: 0 };
+            const spanSec = Math.max(1.0, (now - hostHttpUploadWin[0].ts) / 1000);
+            let totalBytes = 0;
+            for (let i = 0; i < hostHttpUploadWin.length; i++) totalBytes += hostHttpUploadWin[i].bytes;
+            return {
+                fps: Math.round((hostHttpUploadWin.length / spanSec) * 10) / 10,
+                kbps: Math.round(((totalBytes * 8) / (spanSec * 1000)) * 10) / 10
+            };
+        }
+
+        function stopHostSenderTelemetryLoop() {
+            if (hostSenderTelemetryTimer) {
+                clearInterval(hostSenderTelemetryTimer);
+                hostSenderTelemetryTimer = null;
+            }
+            hostSenderTelemetryInFlight = false;
+            hostHttpUploadWin = [];
+            hostSenderTelemetryPrev = { pcRef: null, bytesSent: 0, framesEncoded: 0, ts: 0 };
+        }
+
+        async function postHostSenderTelemetryOnce() {
+            if (isPageUnloading || !isLocalCameraActive || hostSenderTelemetryInFlight) return;
+            if (!window.LiveBridgeWebRtcHelper || typeof window.LiveBridgeWebRtcHelper.collectOutboundTelemetry !== 'function') return;
+            hostSenderTelemetryInFlight = true;
+            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            const tId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 3000) : null;
+            try {
+                const httpStats = getHostHttpUploadStats();
+                const payload = await window.LiveBridgeWebRtcHelper.collectOutboundTelemetry(
+                    hostWebRtcPeers.values(),
+                    localMediaStream,
+                    hostSenderTelemetryPrev,
+                    {
+                        client_page: 'host_mobile',
+                        anti_blur_enabled: !!hostAntiBlurEnabled,
+                        webrtc_peers: hostWebRtcPeers.size,
+                        http_upload_fps: httpStats.fps,
+                        http_upload_kbps: httpStats.kbps
+                    }
+                );
+                if (isPageUnloading || !isLocalCameraActive) return;
+                const hdrs = { 'Content-Type': 'application/json' };
+                const csrfToken = getCameraCsrfToken();
+                if (csrfToken) hdrs['X-CSRF-Token'] = csrfToken;
+                await fetch(obsUrl('/api/camera/sender-telemetry?cam=1'), {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: hdrs,
+                    signal: ctrl ? ctrl.signal : undefined,
+                    body: JSON.stringify(Object.assign({ cam: 1 }, payload))
+                });
+            } catch (e) {
+            } finally {
+                if (tId) clearTimeout(tId);
+                hostSenderTelemetryInFlight = false;
+            }
+        }
+
+        function startHostSenderTelemetryLoop() {
+            stopHostSenderTelemetryLoop();
+            setTimeout(() => { postHostSenderTelemetryOnce(); }, 700);
+            hostSenderTelemetryTimer = setInterval(postHostSenderTelemetryOnce, 2500);
         }
 
         function getHostAudioConstraints() {
@@ -3656,6 +3741,7 @@
                 updateCamControlButtons();
                 updateVideoVisibility();
                 startHostWebRtcSignalingLoop();
+                startHostSenderTelemetryLoop();
                 scheduleCameraFrameUpload();
                 startMonitorFallback();
                 if (hasHostAudioTrack && !isHostMicMuted) {
@@ -3681,6 +3767,7 @@
         }
 
         function stopLocalCamera() {
+            stopHostSenderTelemetryLoop();
             stopLocalCameraTracks();
             isLocalCameraActive = false;
             hasHostAudioTrack = false;

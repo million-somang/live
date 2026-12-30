@@ -555,7 +555,94 @@
     let studioWebRtcLiveStats = null;
     let studioWebRtcPrevFrames = 0;
     let studioWebRtcPrevBytes = 0;
+    let studioWebRtcPrevPktsRecv = 0;
+    let studioWebRtcPrevPktsLost = 0;
+    let studioWebRtcPrevDecodeTime = 0;
+    let studioWebRtcPrevDecodedForTime = 0;
     let studioWebRtcPrevStatsTs = 0;
+
+    let studioRenderedFrameTs = [];
+    let studioRenderedFps = null;
+    let studioRvfcHandle = null;
+    let studioRvfcVideoEl = null;
+
+    const studioHttpFallbackStats = { 1: null, 2: null };
+    const studioHttpFallbackWindows = { 1: [], 2: [] };
+    const studioHttpFallbackTotals = { 1: 0, 2: 0 };
+    const studioSenderTelemetryByCam = { 1: null, 2: null };
+    let studioPlatformRtmpStates = { youtube: {}, tiktok: {}, instagram: {} };
+    let studioLastVideoDiag = null;
+    const studioBrowserUploadWin = [];
+    let studioRxRoll60 = [];
+    let studioLastRollSampleTs = 0;
+    let studioTelemetryRenderTimer = null;
+
+    function _stopRenderedFpsMonitor() {
+        if (studioRvfcHandle !== null && studioRvfcVideoEl && typeof studioRvfcVideoEl.cancelVideoFrameCallback === 'function') {
+            try { studioRvfcVideoEl.cancelVideoFrameCallback(studioRvfcHandle); } catch (e) {}
+        }
+        studioRvfcHandle = null;
+        studioRvfcVideoEl = null;
+        studioRenderedFrameTs = [];
+        studioRenderedFps = null;
+    }
+
+    function _ensureRenderedFpsMonitor(videoEl) {
+        if (!videoEl || typeof videoEl.requestVideoFrameCallback !== 'function') return;
+        if (studioRvfcVideoEl === videoEl && studioRvfcHandle !== null) return;
+        _stopRenderedFpsMonitor();
+        studioRvfcVideoEl = videoEl;
+        const onFrame = () => {
+            if (studioRvfcVideoEl !== videoEl) return;
+            const now = Date.now();
+            studioRenderedFrameTs.push(now);
+            const cutoff = now - 2000;
+            while (studioRenderedFrameTs.length > 0 && studioRenderedFrameTs[0] < cutoff) {
+                studioRenderedFrameTs.shift();
+            }
+            if (studioRenderedFrameTs.length >= 2) {
+                const spanSec = (now - studioRenderedFrameTs[0]) / 1000;
+                if (spanSec >= 0.25) {
+                    studioRenderedFps = Math.round(((studioRenderedFrameTs.length - 1) / spanSec) * 10) / 10;
+                }
+            }
+            try {
+                studioRvfcHandle = videoEl.requestVideoFrameCallback(onFrame);
+            } catch (e) {
+                studioRvfcHandle = null;
+            }
+        };
+        try {
+            studioRvfcHandle = videoEl.requestVideoFrameCallback(onFrame);
+        } catch (e) {
+            studioRvfcHandle = null;
+        }
+    }
+
+    function _recordStudioBrowserUpload(byteLen) {
+        const now = Date.now();
+        studioBrowserUploadWin.push({ ts: now, bytes: Number(byteLen || 0) });
+        const cutoff = now - 3000;
+        while (studioBrowserUploadWin.length > 0 && studioBrowserUploadWin[0].ts < cutoff) {
+            studioBrowserUploadWin.shift();
+        }
+    }
+
+    function _getStudioBrowserUploadStats() {
+        const now = Date.now();
+        const cutoff = now - 3000;
+        while (studioBrowserUploadWin.length > 0 && studioBrowserUploadWin[0].ts < cutoff) {
+            studioBrowserUploadWin.shift();
+        }
+        if (studioBrowserUploadWin.length === 0) return { fps: 0, kbps: 0 };
+        const spanSec = Math.max(1.0, (now - studioBrowserUploadWin[0].ts) / 1000);
+        let bytes = 0;
+        for (let i = 0; i < studioBrowserUploadWin.length; i++) bytes += studioBrowserUploadWin[i].bytes;
+        return {
+            fps: Math.round((studioBrowserUploadWin.length / spanSec) * 10) / 10,
+            kbps: Math.round(((bytes * 8) / (spanSec * 1000)) * 10) / 10
+        };
+    }
 
     async function fetchStudioWebRtcIceServers() {
         const fallback = [
@@ -667,10 +754,15 @@
             clearTimeout(studioWebRtcStatsEarlyTimer);
             studioWebRtcStatsEarlyTimer = null;
         }
+        _stopRenderedFpsMonitor();
         studioWebRtcStatsInFlight = false;
         studioWebRtcLiveStats = null;
         studioWebRtcPrevFrames = 0;
         studioWebRtcPrevBytes = 0;
+        studioWebRtcPrevPktsRecv = 0;
+        studioWebRtcPrevPktsLost = 0;
+        studioWebRtcPrevDecodeTime = 0;
+        studioWebRtcPrevDecodedForTime = 0;
         studioWebRtcPrevStatsTs = 0;
     }
 
@@ -678,6 +770,7 @@
         stopStudioWebRtcStatsPolling();
         if (!pc || typeof pc.getStats !== 'function') return;
         const slot = Number(camSlot) === 2 ? 2 : 1;
+        if (videoEl) _ensureRenderedFpsMonitor(videoEl);
         const pollOnce = async () => {
             if (studioWebRtcPc !== pc || studioWebRtcStatsInFlight) return;
             studioWebRtcStatsInFlight = true;
@@ -689,6 +782,16 @@
                 let frameH = 0;
                 let framesDecoded = 0;
                 let bytesReceived = 0;
+                let packetsReceived = 0;
+                let packetsLost = 0;
+                let jitterSec = null;
+                let jbDelaySec = 0;
+                let jbEmitted = 0;
+                let framesDropped = 0;
+                let freezeCount = 0;
+                let totalFreezesDurationSec = 0;
+                let totalDecodeTime = 0;
+                let decoderImpl = '';
                 let codecId = '';
                 let selectedPairId = '';
                 let activePair = null;
@@ -713,6 +816,36 @@
                     if (typeof rep.bytesReceived === 'number' && Number.isFinite(rep.bytesReceived)) {
                         bytesReceived = rep.bytesReceived;
                     }
+                    if (typeof rep.packetsReceived === 'number' && Number.isFinite(rep.packetsReceived)) {
+                        packetsReceived = rep.packetsReceived;
+                    }
+                    if (typeof rep.packetsLost === 'number' && Number.isFinite(rep.packetsLost)) {
+                        packetsLost = Math.max(0, rep.packetsLost);
+                    }
+                    if (typeof rep.jitter === 'number' && Number.isFinite(rep.jitter) && rep.jitter >= 0) {
+                        jitterSec = rep.jitter;
+                    }
+                    if (typeof rep.jitterBufferDelay === 'number' && Number.isFinite(rep.jitterBufferDelay)) {
+                        jbDelaySec = rep.jitterBufferDelay;
+                    }
+                    if (typeof rep.jitterBufferEmittedCount === 'number' && Number.isFinite(rep.jitterBufferEmittedCount)) {
+                        jbEmitted = rep.jitterBufferEmittedCount;
+                    }
+                    if (typeof rep.framesDropped === 'number' && Number.isFinite(rep.framesDropped)) {
+                        framesDropped = Math.max(0, Math.round(rep.framesDropped));
+                    }
+                    if (typeof rep.freezeCount === 'number' && Number.isFinite(rep.freezeCount)) {
+                        freezeCount = Math.max(0, Math.round(rep.freezeCount));
+                    }
+                    if (typeof rep.totalFreezesDuration === 'number' && Number.isFinite(rep.totalFreezesDuration)) {
+                        totalFreezesDurationSec = Math.max(0, Math.round(rep.totalFreezesDuration * 100) / 100);
+                    }
+                    if (typeof rep.totalDecodeTime === 'number' && Number.isFinite(rep.totalDecodeTime)) {
+                        totalDecodeTime = rep.totalDecodeTime;
+                    }
+                    if (rep.decoderImplementation) {
+                        decoderImpl = String(rep.decoderImplementation);
+                    }
                     if (rep.codecId) codecId = rep.codecId;
                     if (typeof rep.frameWidth === 'number' && rep.frameWidth > 0) frameW = rep.frameWidth;
                     if (typeof rep.frameHeight === 'number' && rep.frameHeight > 0) frameH = rep.frameHeight;
@@ -728,8 +861,24 @@
                     if (hadPrevSample && bytesReceived >= studioWebRtcPrevBytes && dtSec > 0.1) {
                         kbpsVal = Math.round(((bytesReceived - studioWebRtcPrevBytes) * 8) / (dtSec * 1000));
                     }
+                    let packetLossPct = null;
+                    if (hadPrevSample && packetsReceived >= studioWebRtcPrevPktsRecv && packetsLost >= studioWebRtcPrevPktsLost) {
+                        const dRecv = packetsReceived - studioWebRtcPrevPktsRecv;
+                        const dLost = packetsLost - studioWebRtcPrevPktsLost;
+                        if (dRecv + dLost > 0) {
+                            packetLossPct = Math.round((dLost / (dRecv + dLost)) * 1000) / 10;
+                        }
+                    }
+                    let decodeTimeMs = null;
+                    if (hadPrevSample && framesDecoded > studioWebRtcPrevDecodedForTime && totalDecodeTime >= studioWebRtcPrevDecodeTime) {
+                        decodeTimeMs = Math.round(((totalDecodeTime - studioWebRtcPrevDecodeTime) / (framesDecoded - studioWebRtcPrevDecodedForTime)) * 10000) / 10;
+                    }
                     studioWebRtcPrevFrames = framesDecoded;
                     studioWebRtcPrevBytes = bytesReceived;
+                    studioWebRtcPrevPktsRecv = packetsReceived;
+                    studioWebRtcPrevPktsLost = packetsLost;
+                    studioWebRtcPrevDecodeTime = totalDecodeTime;
+                    studioWebRtcPrevDecodedForTime = framesDecoded;
                     studioWebRtcPrevStatsTs = nowMs;
                     let codecName = '';
                     if (codecId && typeof stats.get === 'function') {
@@ -740,35 +889,57 @@
                     }
                     let transport = '';
                     let transportDetail = '';
+                    let rttMs = null;
                     const pairRep = (selectedPairId && typeof stats.get === 'function' ? stats.get(selectedPairId) : null) || activePair;
-                    if (pairRep && pairRep.localCandidateId && typeof stats.get === 'function') {
-                        const localCand = stats.get(pairRep.localCandidateId);
-                        if (localCand) {
-                            if (localCand.candidateType === 'relay') {
-                                const rp = String(localCand.relayProtocol || localCand.protocol || 'udp').toUpperCase();
-                                transport = rp === 'UDP' ? 'UDP' : 'TCP';
-                                transportDetail = `TURN-${transport}`;
-                            } else {
-                                const p = String(localCand.protocol || 'udp').toUpperCase();
-                                transport = 'P2P';
-                                transportDetail = `P2P-${p}`;
+                    if (pairRep) {
+                        if (typeof pairRep.currentRoundTripTime === 'number' && Number.isFinite(pairRep.currentRoundTripTime) && pairRep.currentRoundTripTime >= 0) {
+                            rttMs = Math.round(pairRep.currentRoundTripTime * 10000) / 10;
+                        }
+                        if (pairRep.localCandidateId && typeof stats.get === 'function') {
+                            const localCand = stats.get(pairRep.localCandidateId);
+                            if (localCand) {
+                                if (localCand.candidateType === 'relay') {
+                                    const rp = String(localCand.relayProtocol || localCand.protocol || 'udp').toUpperCase();
+                                    transport = rp === 'UDP' ? 'UDP' : 'TCP';
+                                    transportDetail = `TURN-${transport}`;
+                                } else {
+                                    const p = String(localCand.protocol || 'udp').toUpperCase();
+                                    transport = 'P2P';
+                                    transportDetail = `P2P-${p}`;
+                                }
                             }
                         }
                     }
                     if (!frameW && videoEl && videoEl.videoWidth > 0) frameW = videoEl.videoWidth;
                     if (!frameH && videoEl && videoEl.videoHeight > 0) frameH = videoEl.videoHeight;
+                    const jbAvgMs = jbEmitted > 0 ? Math.round((jbDelaySec / jbEmitted) * 10000) / 10 : null;
                     studioWebRtcLiveStats = {
                         camSlot: slot,
                         fps: fpsVal === null ? null : Math.max(0, Math.round(fpsVal * 10) / 10),
+                        renderedFps: studioRenderedFps,
                         width: frameW,
                         height: frameH,
                         kbps: kbpsVal,
+                        mbps: kbpsVal === null ? null : Math.round((kbpsVal / 1000) * 100) / 100,
+                        kbPerSec: kbpsVal === null ? null : Math.round(kbpsVal / 8),
+                        totalBytesMB: Math.round((bytesReceived / (1024 * 1024)) * 100) / 100,
+                        rttMs: rttMs,
+                        jitterMs: jitterSec === null ? null : Math.round(jitterSec * 10000) / 10,
+                        jitterBufferDelayMs: jbAvgMs,
+                        packetsLost: packetsLost,
+                        packetLossPct: packetLossPct,
+                        framesDropped: framesDropped,
+                        freezeCount: freezeCount,
+                        totalFreezesDurationSec: totalFreezesDurationSec,
+                        decodeTimeMs: decodeTimeMs,
+                        decoderImpl: decoderImpl,
                         transport: transport,
                         transportDetail: transportDetail,
                         codec: codecName,
                         updatedAt: nowMs
                     };
                     renderStudioWebRtcLiveBadge();
+                    if (typeof renderLiveVideoTelemetryUI === 'function') renderLiveVideoTelemetryUI();
                     if (fpsVal === null && !hadPrevSample && !studioWebRtcStatsEarlyTimer && studioWebRtcPc === pc) {
                         studioWebRtcStatsEarlyTimer = setTimeout(() => {
                             studioWebRtcStatsEarlyTimer = null;
@@ -1519,6 +1690,14 @@
     }
 
     function applyDualCameraSwitcherUI(sw, camerasInfo) {
+        if (camerasInfo && typeof camerasInfo === 'object') {
+            if (camerasInfo['1'] && Object.prototype.hasOwnProperty.call(camerasInfo['1'], 'sender_telemetry')) {
+                studioSenderTelemetryByCam[1] = camerasInfo['1'].sender_telemetry || null;
+            }
+            if (camerasInfo['2'] && Object.prototype.hasOwnProperty.call(camerasInfo['2'], 'sender_telemetry')) {
+                studioSenderTelemetryByCam[2] = camerasInfo['2'].sender_telemetry || null;
+            }
+        }
         if (!sw) return;
         const prevCam = camSwitcherState.active_main_cam;
         const prevLayout = camSwitcherState.layout_mode;
@@ -1720,6 +1899,7 @@
                 const watchdogId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 2500) : null;
                 let nextDelayMs = isMainCam ? 500 : 1000;
                 try {
+                    const fetchStartMs = Date.now();
                     const seqParam = lastSeq !== null ? `&after_seq=${encodeURIComponent(String(lastSeq))}` : '';
                     const rawUrl = `/api/camera/latest-frame?cam=${camSlot}${seqParam}&t=${Date.now()}`;
                     const nextUrl = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawUrl, camSlot) : rawUrl;
@@ -1746,15 +1926,22 @@
                         }
                     } else if (res.ok && res.status === 200) {
                         const blob = await res.blob();
+                        const fetchRttMs = Math.max(1, Date.now() - fetchStartMs);
                         if (disposed) return;
                         if (blob && blob.size > 0 && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
                             const blobUrl = URL.createObjectURL(blob);
+                            let decW = 0;
+                            let decH = 0;
                             const decoded = await new Promise((resolve) => {
                                 const dec = new Image();
                                 let settled = false;
                                 const finish = (ok) => {
                                     if (settled) return;
                                     settled = true;
+                                    if (ok) {
+                                        decW = dec.naturalWidth || 0;
+                                        decH = dec.naturalHeight || 0;
+                                    }
                                     resolve(ok);
                                 };
                                 dec.onload = () => finish(true);
@@ -1767,6 +1954,29 @@
                             }
                             if (decoded) {
                                 consecutive204 = 0;
+                                const nowMs = Date.now();
+                                const win = studioHttpFallbackWindows[camSlot] || (studioHttpFallbackWindows[camSlot] = []);
+                                win.push({ ts: nowMs, bytes: blob.size });
+                                const cutoff = nowMs - 3000;
+                                while (win.length > 0 && win[0].ts < cutoff) win.shift();
+                                studioHttpFallbackTotals[camSlot] = Number(studioHttpFallbackTotals[camSlot] || 0) + blob.size;
+                                const spanSec = win.length >= 2 ? Math.max(0.5, (nowMs - win[0].ts) / 1000) : 1.0;
+                                let sumBytes = 0;
+                                for (let i = 0; i < win.length; i++) sumBytes += win[i].bytes;
+                                const httpKbps = Math.round(((sumBytes * 8) / (spanSec * 1000)) * 10) / 10;
+                                studioHttpFallbackStats[camSlot] = {
+                                    camSlot: camSlot,
+                                    width: decW,
+                                    height: decH,
+                                    fps: Math.round((win.length / spanSec) * 10) / 10,
+                                    kbps: httpKbps,
+                                    mbps: Math.round((httpKbps / 1000) * 100) / 100,
+                                    kbPerSec: Math.round(httpKbps / 8),
+                                    avgFrameKb: Math.round((sumBytes / Math.max(1, win.length)) / 102.4) / 10,
+                                    totalBytesMB: Math.round((studioHttpFallbackTotals[camSlot] / (1024 * 1024)) * 100) / 100,
+                                    rttMs: fetchRttMs,
+                                    updatedAt: nowMs
+                                };
                                 trackBlobUrl(blobUrl);
                                 applyDecodedFrame(blobUrl, nextUrl);
                                 if (parsedSeq !== null) lastSeq = parsedSeq;
@@ -5611,6 +5821,8 @@
                         headers: { 'Content-Type': 'image/jpeg' },
                         body: blob,
                         signal: controller ? controller.signal : undefined
+                    }).then((r) => {
+                        if (r && r.ok) _recordStudioBrowserUpload(blob.size || 0);
                     }).catch(() => {}).finally(() => {
                         if (tId) clearTimeout(tId);
                         ytRtmpInFlight = Math.max(0, ytRtmpInFlight - 1);
@@ -6090,9 +6302,18 @@
                 if (hdrNewBtn) hdrNewBtn.innerHTML = '<span>🆕 새 방송 시작</span>';
             }
 
+            studioPlatformRtmpStates = {
+                youtube: rtmp || {},
+                tiktok: ttRtmp || {},
+                instagram: igRtmp || {}
+            };
             if (data.simulcast_bridge) renderSimulcastBridgeUI(data.simulcast_bridge);
-            if (data.video_diagnostics) renderVideoDiagnosticsUI(data.video_diagnostics);
+            if (data.video_diagnostics) {
+                studioLastVideoDiag = data.video_diagnostics;
+                renderVideoDiagnosticsUI(data.video_diagnostics);
+            }
             if (data.audio_diagnostics) renderAudioDiagnosticsUI(data.audio_diagnostics);
+            renderLiveVideoTelemetryUI();
         } catch (e) {
         } finally {
             ytStatusSyncInFlight = false;
@@ -6431,6 +6652,446 @@
         if (metaR && subRightStr !== undefined) metaR.innerText = subRightStr;
     }
 
+    function _fmtMbpsAndKb(kbps) {
+        if (typeof kbps !== 'number' || !Number.isFinite(kbps) || kbps < 0) return '-';
+        const mbps = (kbps / 1000).toFixed(2);
+        const kbSec = Math.round(kbps / 8);
+        return `${mbps} Mbps (${kbSec.toLocaleString()} KB/s)`;
+    }
+
+    function _getActiveRxSnapshot() {
+        const now = Date.now();
+        const mainSlot = Number((camSwitcherState && camSwitcherState.active_main_cam) || 1) === 2 ? 2 : 1;
+        const localWc = mainSlot === 1 ? cam1LocalWebcamStream : cam2LocalWebcamStream;
+        const videoEl = document.getElementById('monitorVideo');
+        if (localWc && _isMediaStreamLive(localWc)) {
+            _ensureRenderedFpsMonitor(videoEl);
+            const vt = localWc.getVideoTracks ? localWc.getVideoTracks()[0] : null;
+            const st = (vt && typeof vt.getSettings === 'function') ? (vt.getSettings() || {}) : {};
+            const w = Number(st.width || (videoEl && videoEl.videoWidth) || 0);
+            const h = Number(st.height || (videoEl && videoEl.videoHeight) || 0);
+            const fps = studioRenderedFps !== null ? studioRenderedFps : (Number(st.frameRate || 0) || null);
+            return {
+                mode: 'webcam',
+                slot: mainSlot,
+                pillText: '💻 로컬 웹캠',
+                severity: 'ok',
+                transport: 'LOCAL-WEBCAM',
+                width: w,
+                height: h,
+                fps: fps,
+                renderedFps: studioRenderedFps,
+                kbps: null,
+                mbps: null,
+                kbPerSec: null,
+                totalBytesMB: null,
+                rttMs: null,
+                jitterMs: null,
+                jitterBufferDelayMs: null,
+                packetsLost: null,
+                packetLossPct: null,
+                framesDropped: null,
+                freezeCount: null,
+                totalFreezesDurationSec: null,
+                decodeTimeMs: null,
+                decoderImpl: '',
+                codec: 'RAW'
+            };
+        }
+
+        if (studioWebRtcPc && studioWebRtcLiveStats && (now - studioWebRtcLiveStats.updatedAt) < 5000) {
+            const ws = studioWebRtcLiveStats;
+            const isTcp = ws.transport === 'TCP';
+            const sev = (isTcp || (ws.packetLossPct !== null && ws.packetLossPct >= 3) || (ws.fps !== null && ws.fps < 15))
+                ? (ws.fps !== null && ws.fps < 8 ? 'bad' : 'warn')
+                : 'ok';
+            const pillTxt = isTcp
+                ? '⚠️ WebRTC TCP'
+                : (ws.transport === 'UDP' ? '⚡ WebRTC UDP' : (ws.transport === 'P2P' ? '⚡ WebRTC P2P' : '⚡ WebRTC'));
+            return Object.assign({
+                mode: 'webrtc',
+                slot: ws.camSlot || mainSlot,
+                pillText: pillTxt,
+                severity: sev
+            }, ws, { transport: ws.transportDetail || ws.transport || 'WebRTC' });
+        }
+
+        const hs = studioHttpFallbackStats[mainSlot];
+        if (hs && (now - hs.updatedAt) < 6000) {
+            return {
+                mode: 'http_fallback',
+                slot: mainSlot,
+                pillText: '⚠️ HTTP 폴백',
+                severity: hs.fps >= 15 ? 'warn' : 'bad',
+                transport: 'HTTP-JPEG 폴백',
+                width: hs.width,
+                height: hs.height,
+                fps: hs.fps,
+                renderedFps: null,
+                kbps: hs.kbps,
+                mbps: hs.mbps,
+                kbPerSec: hs.kbPerSec,
+                totalBytesMB: hs.totalBytesMB,
+                rttMs: hs.rttMs,
+                jitterMs: null,
+                jitterBufferDelayMs: null,
+                packetsLost: null,
+                packetLossPct: null,
+                framesDropped: null,
+                freezeCount: null,
+                totalFreezesDurationSec: null,
+                decodeTimeMs: null,
+                decoderImpl: `JPEG 평균 ${hs.avgFrameKb}KB`,
+                codec: 'JPEG'
+            };
+        }
+
+        return {
+            mode: 'idle',
+            slot: mainSlot,
+            pillText: '⚪ 카메라 대기',
+            severity: 'idle',
+            transport: '대기',
+            width: 0,
+            height: 0,
+            fps: null,
+            renderedFps: null,
+            kbps: null,
+            mbps: null,
+            kbPerSec: null,
+            totalBytesMB: null,
+            rttMs: null,
+            jitterMs: null,
+            jitterBufferDelayMs: null,
+            packetsLost: null,
+            packetLossPct: null,
+            framesDropped: null,
+            freezeCount: null,
+            totalFreezesDurationSec: null,
+            decodeTimeMs: null,
+            decoderImpl: '',
+            codec: ''
+        };
+    }
+
+    function _computeRoll60Stats() {
+        const now = Date.now();
+        const cutoff = now - 60000;
+        studioRxRoll60 = studioRxRoll60.filter((s) => s.ts >= cutoff);
+        const fpsArr = studioRxRoll60.map((s) => s.fps).filter((v) => typeof v === 'number' && Number.isFinite(v));
+        const mbpsArr = studioRxRoll60.map((s) => s.mbps).filter((v) => typeof v === 'number' && Number.isFinite(v));
+        const rttArr = studioRxRoll60.map((s) => s.rttMs).filter((v) => typeof v === 'number' && Number.isFinite(v));
+        const calc = (arr, digits) => {
+            if (!arr.length) return null;
+            let min = arr[0], max = arr[0], sum = 0;
+            for (let i = 0; i < arr.length; i++) {
+                if (arr[i] < min) min = arr[i];
+                if (arr[i] > max) max = arr[i];
+                sum += arr[i];
+            }
+            const f = Math.pow(10, digits);
+            return {
+                min: Math.round(min * f) / f,
+                avg: Math.round((sum / arr.length) * f) / f,
+                max: Math.round(max * f) / f
+            };
+        };
+        return {
+            samples: studioRxRoll60.length,
+            fps: calc(fpsArr, 1),
+            mbps: calc(mbpsArr, 2),
+            rttMs: calc(rttArr, 1)
+        };
+    }
+
+    function _diagnoseSection1Bottleneck(rx, tx) {
+        if (rx.mode === 'idle') {
+            return { level: 'idle', text: '⚪ 카메라 연결 대기 중 — 실제 영상이 들어오면 병목 여부를 자동 판별합니다.' };
+        }
+        if (rx.mode === 'webcam') {
+            return { level: 'ok', text: `✅ PC 로컬 웹캠 직결 수신 중 (${rx.width || '-'}×${rx.height || '-'})` };
+        }
+        if (!tx || !tx.fresh) {
+            return { level: 'warn', text: '⚠️ 모바일 폰 송신 텔레메트리 미수신 — 모바일 페이지를 새로고침하면 구버전 캐시가 해제되어 양방향 대조가 표시됩니다.' };
+        }
+        if (tx.helper_version && tx.helper_version !== 'v6') {
+            return { level: 'warn', text: `⚠️ 모바일 폰이 구버전(${tx.helper_version})입니다. 모바일 브라우저를 강제 새로고침하세요.` };
+        }
+        if (rx.mode === 'webrtc' && String(rx.transport || '').includes('TCP')) {
+            return { level: 'bad', text: '🔴 TURN-TCP 릴레이로 연결됨 — 패킷 손실 시 화면 멈춤이 발생합니다. 네트워크/UDP 3478·49152-49300 확인 필요.' };
+        }
+        if (rx.mode === 'http_fallback') {
+            return { level: 'warn', text: `🟡 WebRTC 미연결로 HTTP JPEG 폴백 동작 중 (${rx.fps !== null ? rx.fps.toFixed(1) : 0} FPS) — 모바일/스튜디오 새로고침 후 UDP 직통 연결을 확인하세요.` };
+        }
+        if (tx.quality_limitation_reason === 'cpu') {
+            return { level: 'bad', text: '🔴 모바일 폰 CPU 인코더 제한 감지 — 발열/배터리 절전/백그라운드 앱 정리 필요.' };
+        }
+        if (tx.quality_limitation_reason === 'bandwidth' || (rx.packetLossPct !== null && rx.packetLossPct >= 3)) {
+            return { level: 'warn', text: `🟡 LTE/네트워크 대역폭·패킷 손실 제한 감지 (손실 ${rx.packetLossPct !== null ? rx.packetLossPct.toFixed(1) : '-'}%, 송신 제한: ${tx.quality_limitation_reason || '-'}).` };
+        }
+        if (rx.fps !== null && rx.fps < 15) {
+            return { level: 'bad', text: `🔴 낮은 수신 FPS 감지 (${rx.fps.toFixed(1)} FPS) — 폰 송신 FPS(${tx.send_fps !== null && tx.send_fps !== undefined ? tx.send_fps : '-'}) 및 RTT(${rx.rttMs !== null ? rx.rttMs : '-'}ms)를 확인하세요.` };
+        }
+        return { level: 'ok', text: `✅ 정상 직통 수신 중 (${rx.transport}, ${rx.width}×${rx.height}, ${rx.fps !== null ? rx.fps.toFixed(1) : '-'} FPS, ${_fmtMbpsAndKb(rx.kbps)})` };
+    }
+
+    function _renderSinglePlatformCard(prefix, state, isYouTube) {
+        const st = state && typeof state === 'object' ? state : {};
+        const card = document.getElementById(`diagPlatCard${prefix}`);
+        const badge = document.getElementById(`diagPlat${prefix}Status`);
+        const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.innerText = t; };
+        const ff = st.ffmpeg_telemetry || {};
+        const active = !!st.active;
+        const verified = !!st.is_verified_live;
+        const hasErr = Boolean(st.last_error && !active);
+
+        if (card) {
+            card.classList.remove('is-idle', 'is-live', 'is-sending', 'is-error');
+            card.classList.add(active ? (verified ? 'is-live' : 'is-sending') : (hasErr ? 'is-error' : 'is-idle'));
+        }
+        if (badge) {
+            if (active && verified) {
+                badge.innerText = '🔴 온에어';
+                badge.style.background = '#fee2e2';
+                badge.style.color = '#991b1b';
+            } else if (active) {
+                badge.innerText = '🟡 신호전송';
+                badge.style.background = '#fef3c7';
+                badge.style.color = '#92400e';
+            } else if (hasErr) {
+                badge.innerText = '❌ 오류';
+                badge.style.background = '#fee2e2';
+                badge.style.color = '#991b1b';
+            } else {
+                badge.innerText = '⚪ 대기';
+                badge.style.background = '#e2e8f0';
+                badge.style.color = '#475569';
+            }
+        }
+
+        const w = Number(st.width || 0);
+        const h = Number(st.height || 0);
+        const kf = Number(st.keyframe_interval_sec || 0);
+        const curFps = active ? Number(ff.fps || st.current_fps || 0) : 0;
+        const tgtFps = Number(st.fps || 0);
+        const upKbps = active ? Number(st.rtmp_uplink_kbps || ff.bitrate_kbps || 0) : 0;
+        const tgtKbps = Number(st.video_bitrate_kbps || 0);
+        const spd = active ? Number(ff.speed || 0) : 0;
+        const qf = active ? Number(ff.queued_frames || 0) : 0;
+        const framesSent = Number(st.frames_sent || 0);
+        const totalMb = Number(st.rtmp_bytes_sent_total_mb || 0);
+        const blkAvg = Number(st.rtmp_send_block_avg_ms || 0);
+        const blkMax = Number(st.rtmp_send_block_max_ms || 0);
+        const elapsed = Number(st.elapsed_seconds || 0);
+        const mm = String(Math.floor(elapsed / 60)).padStart(2, '0');
+        const ss = String(elapsed % 60).padStart(2, '0');
+
+        setTxt(`diagPlat${prefix}Res`, (w > 0 && h > 0) ? `${w}×${h}${kf ? ` · ${kf}s` : ''}` : '-');
+        setTxt(`diagPlat${prefix}Fps`, active ? `${curFps.toFixed(1)} / ${tgtFps || '-'} FPS` : '-');
+        setTxt(`diagPlat${prefix}Speed`, active ? `${(upKbps / 1000).toFixed(2)} Mbps (${Math.round(upKbps)} / ${tgtKbps} kbps)` : (tgtKbps ? `목표 ${tgtKbps} kbps` : '-'));
+        setTxt(`diagPlat${prefix}Enc`, active ? `${spd ? spd.toFixed(2) + 'x' : '-'} · 큐 ${qf}f` : '-');
+        setTxt(`diagPlat${prefix}Total`, (active || framesSent > 0) ? `${framesSent.toLocaleString()}f · ${totalMb.toFixed(2)} MB` : '-');
+        setTxt(`diagPlat${prefix}Sock`, active ? `${blkAvg.toFixed(1)} / ${blkMax.toFixed(1)} ms` : '-');
+        if (isYouTube) {
+            const ytLat = st.yt_server_latency || {};
+            const bufSec = ytLat.live_readahead_sec;
+            const bufStr = (bufSec !== null && bufSec !== undefined) ? `+${Number(bufSec).toFixed(1)}s` : '대기';
+            setTxt('diagPlatYtExtra', active ? `${mm}:${ss} · ${bufStr}` : `버퍼 ${bufStr}`);
+        } else {
+            setTxt(`diagPlat${prefix}Extra`, active ? `${mm}:${ss}` : '-');
+        }
+        const errEl = document.getElementById(`diagPlat${prefix}Err`);
+        if (errEl) {
+            if (st.last_error) {
+                errEl.style.display = 'block';
+                errEl.innerText = String(st.last_error);
+            } else {
+                errEl.style.display = 'none';
+                errEl.innerText = '';
+            }
+        }
+    }
+
+    function renderLiveVideoTelemetryUI() {
+        const rx = _getActiveRxSnapshot();
+        const tx = studioSenderTelemetryByCam[rx.slot] || null;
+        const now = Date.now();
+        if (rx.mode !== 'idle' && (now - studioLastRollSampleTs) >= 950) {
+            studioLastRollSampleTs = now;
+            studioRxRoll60.push({
+                ts: now,
+                fps: rx.fps,
+                mbps: rx.mbps,
+                rttMs: rx.rttMs
+            });
+        }
+        const roll = _computeRoll60Stats();
+        const setTxt = (id, t) => { const el = document.getElementById(id); if (el) el.innerText = t; };
+
+        // 1) 송출 미리보기 화면 바로 아래 1줄 실시간 수신 바
+        const strip = document.getElementById('monitorLiveRxStrip');
+        const pill = document.getElementById('rxStripPathPill');
+        if (strip) {
+            strip.classList.remove('is-ok', 'is-warn', 'is-bad', 'is-idle');
+            strip.classList.add(`is-${rx.severity}`);
+        }
+        if (pill) {
+            pill.classList.remove('is-ok', 'is-warn', 'is-bad', 'is-idle');
+            pill.classList.add(`is-${rx.severity}`);
+            pill.innerText = rx.pillText;
+        }
+        setTxt('rxStripResVal', (rx.width > 0 && rx.height > 0) ? `${rx.width}×${rx.height}` : '-');
+        setTxt('rxStripFpsVal', rx.fps !== null ? `${rx.fps.toFixed(1)} FPS` : '0.0 FPS');
+        setTxt('rxStripSpeedVal', rx.kbps !== null ? _fmtMbpsAndKb(rx.kbps) : (rx.mode === 'webcam' ? '로컬 직결' : '0.00 Mbps'));
+        const netParts = [];
+        if (rx.rttMs !== null) netParts.push(`RTT ${Math.round(rx.rttMs)}ms`);
+        else netParts.push('RTT -');
+        if (rx.packetLossPct !== null) netParts.push(`손실 ${rx.packetLossPct.toFixed(1)}%`);
+        else netParts.push('손실 -');
+        setTxt('rxStripNetVal', netParts.join(' · '));
+
+        // 2) 방송진단 → 영상지연진단 구역 1 (모바일 폰 ↔ OBS 스튜디오)
+        setTxt('diagSec1CamSlotBadge', rx.mode === 'idle' ? `CAM ${rx.slot} 대기` : `CAM ${rx.slot} · ${rx.transport}`);
+        const verdict = _diagnoseSection1Bottleneck(rx, tx);
+        const verdictEl = document.getElementById('diagSec1VerdictBanner');
+        if (verdictEl) {
+            verdictEl.classList.remove('is-ok', 'is-warn', 'is-bad', 'is-idle');
+            verdictEl.classList.add(`is-${verdict.level}`);
+            verdictEl.innerText = verdict.text;
+        }
+
+        if (tx && tx.fresh) {
+            setTxt('diagTxVersion', `${tx.client_page || 'mobile'} · ${tx.helper_version || '미확인'}${tx.anti_blur_enabled ? ' (잔상방지 ON)' : ''}`);
+            setTxt('diagTxCaptureRes', (tx.capture_width > 0 && tx.capture_height > 0) ? `${tx.capture_width}×${tx.capture_height}${tx.capture_fps ? ` @ ${tx.capture_fps}f` : ''}` : '-');
+            setTxt('diagTxSendRes', (tx.send_width > 0 && tx.send_height > 0) ? `${tx.send_width}×${tx.send_height}` : '-');
+            setTxt('diagTxSendFps', (tx.send_fps !== null && tx.send_fps !== undefined) ? `${Number(tx.send_fps).toFixed(1)} FPS` : '-');
+            setTxt('diagTxSendSpeed', (tx.send_kbps !== null && tx.send_kbps !== undefined)
+                ? `${_fmtMbpsAndKb(Number(tx.send_kbps))}${tx.target_max_kbps ? ` / 목표 ${Math.round(tx.target_max_kbps)}k` : ''}`
+                : '-');
+            setTxt('diagTxLimitReason', tx.quality_limitation_reason || '없음');
+            setTxt('diagTxCodecEnc', [tx.codec, tx.encoder_impl].filter(Boolean).join(' · ') || '-');
+            setTxt('diagTxHttpFallback', (tx.http_upload_fps !== null && tx.http_upload_fps !== undefined)
+                ? `${Number(tx.http_upload_fps).toFixed(1)} FPS · ${Number(tx.http_upload_kbps || 0).toFixed(0)} kbps`
+                : '-');
+        } else {
+            ['diagTxVersion', 'diagTxCaptureRes', 'diagTxSendRes', 'diagTxSendFps', 'diagTxSendSpeed', 'diagTxLimitReason', 'diagTxCodecEnc', 'diagTxHttpFallback']
+                .forEach((id) => setTxt(id, '-'));
+            if (rx.mode !== 'idle' && rx.mode !== 'webcam') {
+                setTxt('diagTxVersion', '미보고 (폰 새로고침 필요)');
+            }
+        }
+
+        setTxt('diagRxTransport', rx.transport || '-');
+        setTxt('diagRxRes', (rx.width > 0 && rx.height > 0) ? `${rx.width}×${rx.height}` : '-');
+        const decFpsTxt = rx.fps !== null ? `${rx.fps.toFixed(1)}` : '-';
+        const renFpsTxt = rx.renderedFps !== null ? `${rx.renderedFps.toFixed(1)}` : '-';
+        setTxt('diagRxFps', rx.mode === 'idle' ? '-' : `${decFpsTxt} / ${renFpsTxt} FPS`);
+        setTxt('diagRxSpeed', rx.kbps !== null ? _fmtMbpsAndKb(rx.kbps) : (rx.mode === 'webcam' ? '로컬 직결' : '-'));
+        setTxt('diagRxTotalMb', rx.totalBytesMB !== null ? `${rx.totalBytesMB.toFixed(2)} MB` : '-');
+        const rttStr = rx.rttMs !== null ? `${rx.rttMs.toFixed(1)}ms` : '-';
+        const jitStr = rx.jitterMs !== null ? `${rx.jitterMs.toFixed(1)}ms` : '-';
+        const jbStr = rx.jitterBufferDelayMs !== null ? `${rx.jitterBufferDelayMs.toFixed(1)}ms` : '-';
+        setTxt('diagRxRttJitter', rx.mode === 'idle' ? '-' : `${rttStr} · ${jitStr} · ${jbStr}`);
+        setTxt('diagRxLoss', rx.packetLossPct !== null
+            ? `${rx.packetLossPct.toFixed(1)}% (누적 ${rx.packetsLost || 0})`
+            : (rx.packetsLost !== null ? `누적 ${rx.packetsLost}` : '-'));
+        setTxt('diagRxDropFreeze', rx.framesDropped !== null
+            ? `드롭 ${rx.framesDropped}f · 프리징 ${rx.freezeCount || 0}회 (${Number(rx.totalFreezesDurationSec || 0).toFixed(1)}s)`
+            : '-');
+        setTxt('diagRxCodecDec', [
+            rx.codec,
+            rx.decodeTimeMs !== null ? `${rx.decodeTimeMs.toFixed(1)}ms/f` : '',
+            rx.decoderImpl
+        ].filter(Boolean).join(' · ') || '-');
+
+        setTxt('diagRoll60Fps', roll.fps ? `60초 FPS: 최저 ${roll.fps.min} / 평균 ${roll.fps.avg} / 최고 ${roll.fps.max} (${roll.samples}건)` : '60초 FPS: 대기');
+        setTxt('diagRoll60Mbps', roll.mbps ? `60초 속도: 최저 ${roll.mbps.min} / 평균 ${roll.mbps.avg} / 최고 ${roll.mbps.max} Mbps` : '60초 속도: 대기');
+        setTxt('diagRoll60Rtt', roll.rttMs ? `60초 RTT: 평균 ${roll.rttMs.avg} / 최고 ${roll.rttMs.max} ms` : '60초 RTT: 대기');
+
+        // 3) 방송진단 → 영상지연진단 구역 2 (OBS 스튜디오 → 유튜브 · 틱톡 · 인스타)
+        const ytSt = studioPlatformRtmpStates.youtube || {};
+        const ttSt = studioPlatformRtmpStates.tiktok || {};
+        const igSt = studioPlatformRtmpStates.instagram || {};
+        const activeCount = [ytSt, ttSt, igSt].filter((s) => s && s.active).length;
+        setTxt('diagSec2ActiveBadge', activeCount > 0 ? `${activeCount}개 플랫폼 송출 중` : '송출 대기');
+        const up = _getStudioBrowserUploadStats();
+        const ptRunning = Boolean(browserH264Publisher && typeof browserH264Publisher.isRunning === 'function' && browserH264Publisher.isRunning());
+        const ingestMode = ptRunning
+            ? '브라우저 H.264 패스스루'
+            : (activeCount > 0 ? (ytSt.input_mode === 'server_mjpeg' || !up.fps ? '서버 MJPEG/카메라 합성' : '스튜디오 JPEG 업로드') : '대기');
+        setTxt('diagIngestMode', ingestMode);
+        setTxt('diagIngestUploadFps', `${up.fps.toFixed(1)} FPS`);
+        setTxt('diagIngestUploadSpeed', _fmtMbpsAndKb(up.kbps));
+        setTxt('diagIngestInFlight', String(ytRtmpInFlight || 0));
+
+        _renderSinglePlatformCard('Yt', ytSt, true);
+        _renderSinglePlatformCard('Tt', ttSt, false);
+        _renderSinglePlatformCard('Ig', igSt, false);
+    }
+
+    function resetVideoTelemetryHistory() {
+        studioRxRoll60 = [];
+        studioLastRollSampleTs = 0;
+        studioHttpFallbackTotals[1] = 0;
+        studioHttpFallbackTotals[2] = 0;
+        studioHttpFallbackWindows[1] = [];
+        studioHttpFallbackWindows[2] = [];
+        studioBrowserUploadWin.length = 0;
+        renderLiveVideoTelemetryUI();
+        toast('🔄 최근 60초 실측 통계가 초기화되었습니다.');
+    }
+
+    async function copyVideoTelemetryReport() {
+        const rx = _getActiveRxSnapshot();
+        const tx = studioSenderTelemetryByCam[rx.slot] || null;
+        const roll = _computeRoll60Stats();
+        const up = _getStudioBrowserUploadStats();
+        const platLine = (label, st) => {
+            if (!st || !st.active) return `- ${label}: 대기`;
+            const ff = st.ffmpeg_telemetry || {};
+            const kbps = Number(st.rtmp_uplink_kbps || ff.bitrate_kbps || 0);
+            return `- ${label}: ${st.width || 0}×${st.height || 0} · FFmpeg ${Number(ff.fps || st.current_fps || 0).toFixed(1)}/${st.fps || 0} FPS · ${(kbps / 1000).toFixed(2)} Mbps (${Math.round(kbps)}/${st.video_bitrate_kbps || 0} kbps) · 속도 ${Number(ff.speed || 0).toFixed(2)}x · 큐 ${ff.queued_frames || 0}f · ${Number(st.frames_sent || 0)}f (${Number(st.rtmp_bytes_sent_total_mb || 0).toFixed(2)}MB) · RTMP지연 ${Number(st.rtmp_send_block_avg_ms || 0).toFixed(1)}/${Number(st.rtmp_send_block_max_ms || 0).toFixed(1)}ms`;
+        };
+        const lines = [
+            `[LiveBridge 영상 전송 실측 리포트] ${new Date().toLocaleString('ko-KR')}`,
+            `① 모바일 폰 → OBS 스튜디오 (CAM ${rx.slot})`,
+            `- 폰 송신: ${tx && tx.fresh ? `${tx.client_page}/${tx.helper_version} | 원본 ${tx.capture_width}×${tx.capture_height} | 송신 ${tx.send_width}×${tx.send_height} | ${tx.send_fps ?? '-'} FPS | ${tx.send_kbps ?? '-'} kbps | 제한:${tx.quality_limitation_reason || '없음'} | ${tx.codec || '-'}` : '미수신'}`,
+            `- OBS 수신: ${rx.transport} | ${rx.width}×${rx.height} | 디코딩 ${rx.fps ?? '-'} / 렌더 ${rx.renderedFps ?? '-'} FPS | ${rx.kbps !== null ? _fmtMbpsAndKb(rx.kbps) : '-'} | RTT ${rx.rttMs ?? '-'}ms | 손실 ${rx.packetLossPct ?? '-'}% | 드롭 ${rx.framesDropped ?? '-'}f | 프리징 ${rx.freezeCount ?? '-'}회`,
+            `- 60초 통계: FPS ${roll.fps ? `${roll.fps.min}/${roll.fps.avg}/${roll.fps.max}` : '-'} | Mbps ${roll.mbps ? `${roll.mbps.min}/${roll.mbps.avg}/${roll.mbps.max}` : '-'} | RTT ${roll.rttMs ? `${roll.rttMs.avg}/${roll.rttMs.max}` : '-'}ms`,
+            `② OBS 스튜디오 → 플랫폼 (업로드 ${up.fps.toFixed(1)} FPS / ${_fmtMbpsAndKb(up.kbps)})`,
+            platLine('유튜브', studioPlatformRtmpStates.youtube),
+            platLine('틱톡', studioPlatformRtmpStates.tiktok),
+            platLine('인스타', studioPlatformRtmpStates.instagram)
+        ];
+        const text = lines.join('\n');
+        try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(text);
+                toast('📋 실측 진단 수치를 클립보드에 복사했습니다.');
+                return text;
+            }
+        } catch (e) {}
+        toast('📋 리포트 생성 완료 (클립보드 권한 제한)');
+        return text;
+    }
+
+    if (!studioTelemetryRenderTimer) {
+        studioTelemetryRenderTimer = setInterval(() => {
+            try { renderLiveVideoTelemetryUI(); } catch (e) {}
+        }, 1000);
+    }
+
+    global.__getStudioVideoTelemetry = function () {
+        const rx = _getActiveRxSnapshot();
+        return {
+            rx: rx,
+            tx: studioSenderTelemetryByCam[rx.slot] || null,
+            roll60: _computeRoll60Stats(),
+            upload: _getStudioBrowserUploadStats(),
+            platforms: studioPlatformRtmpStates
+        };
+    };
+
     function renderVideoDiagnosticsUI(diag) {
         if (!diag) return;
         const s1 = diag.stage1_camera_ingest || {};
@@ -6464,8 +7125,18 @@
         setTxt('monSumVideoVal', ytBufSec > 0 ? `약 ${estMobSec}초` : `${localSec}초 (쾌적)`);
         setTxt('monSumVideoSub', ytBufSec > 0 ? `내 PC ${localSec}s + 유튜브 ${ytBufSec.toFixed(1)}s` : '내 PC 지연 + 유튜브 버퍼');
 
+        const rxLive = _getActiveRxSnapshot();
+        const realRes = (rxLive.width > 0 && rxLive.height > 0)
+            ? `${rxLive.width}×${rxLive.height}`
+            : (s1.resolution || '대기 (-)');
+        const realFps = rxLive.fps !== null
+            ? rxLive.fps
+            : (s1.webrtc_fps_decoded ? Number(s1.webrtc_fps_decoded) : 0);
+        const realDrops = rxLive.framesDropped !== null
+            ? rxLive.framesDropped
+            : Number(s1.webrtc_frames_dropped || 0);
         const s1Ms = Number(s1.stage1_est_delay_ms || 0);
-        applyStageVisualState('hud', 1, s1Ms > 300 ? 'bad' : (s1Ms > 160 ? 'warn' : 'ok'), `${(s1Ms / 1000).toFixed(2)}초`, `해상도 ${s1.resolution || '720x1280'}`, `드롭 ${s1.webrtc_frames_dropped || 0}f`, `${(s1Ms / 1000).toFixed(2)}초`, `${Math.round(s1.webrtc_fps_decoded || 30)}프레임`, (s1Ms / 250) * 100);
+        applyStageVisualState('hud', 1, s1Ms > 300 ? 'bad' : (s1Ms > 160 ? 'warn' : 'ok'), `${(s1Ms / 1000).toFixed(2)}초`, `해상도 ${realRes}`, `드롭 ${realDrops}f`, `${(s1Ms / 1000).toFixed(2)}초`, realFps > 0 ? `${Math.round(realFps)}프레임` : '대기', (s1Ms / 250) * 100);
         const s2Ms = Number(s2.stage2_est_delay_ms || 0);
         applyStageVisualState('hud', 2, s2Ms > 250 ? 'bad' : (s2Ms > 90 ? 'warn' : 'ok'), `${(s2Ms / 1000).toFixed(2)}초`, `대기 ${Number(s2.cam_frame_age_avg_ms || 0).toFixed(1)}ms`, `합성 ${Number(s2.compositor_build_avg_ms || 0).toFixed(1)}ms`, `${(s2Ms / 1000).toFixed(2)}초`, '합성 정상', (s2Ms / 150) * 100);
         const s3LagMs = Math.max(0, Number(s3.internal_lag_ms || 0));
@@ -7700,6 +8371,8 @@
         resetAudioDiagnosticsBuffer,
         toggleVideoBurninTimecode,
         refreshYouTubeLatencyDiagnostics,
+        resetVideoTelemetryHistory,
+        copyVideoTelemetryReport,
         toggleStudioPcMic,
         togglePhoneAudioMonitor,
         onPhoneAudioMonitorVolInput,

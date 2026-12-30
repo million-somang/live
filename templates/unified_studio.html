@@ -10,11 +10,11 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <link rel="stylesheet" href="/static/css/light_theme.css">
-    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261230k">
+    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261230l">
     <script src="/static/js/studio_common.js?v=20261230j"></script>
     <script src="/static/js/local_agent_bridge.js?v=20261230j"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=5"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=6"></script>
 </head>
 <body class="font-regular">
     <div id="unifiedStudioShell" class="unified-studio-shell" data-entry-mode="{{ entry_mode|default('unified') }}">
@@ -825,6 +825,23 @@
                                     <iframe id="monitorVdoIframe" class="preview-video-layer" style="display:none; border:none; pointer-events:none;" allow="autoplay; camera; microphone; fullscreen; picture-in-picture"></iframe>
                                     <iframe id="overlayIframe" src="{{ (obs_base_url + '/overlay?mode=monitor') if obs_base_url else '/overlay/obs?mode=monitor' }}" class="monitor-iframe" title="실시간 방송 오버레이 미리보기"></iframe>
                                 </div>
+                            </div>
+                            <!-- 송출 미리보기 화면 바로 아래 1줄 실시간 수신 수치 바 (클릭 시 영상 지연 진단 열기) -->
+                            <div id="monitorLiveRxStrip"
+                                 class="monitor-live-rx-strip is-idle"
+                                 role="button"
+                                 tabindex="0"
+                                 onclick="openMonitoringTab('video')"
+                                 onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openMonitoringTab('video');}"
+                                 title="클릭하면 방송 진단 → 영상 지연 진단의 양방향 상세 수치를 엽니다.">
+                                <div class="rx-strip-left">
+                                    <span id="rxStripPathPill" class="rx-strip-pill is-idle">⚪ 카메라 대기</span>
+                                    <span class="rx-strip-item" title="현재 수신 동영상 해상도">📐 <strong id="rxStripResVal">-</strong></span>
+                                    <span class="rx-strip-item" title="실측 초당 수신 프레임 수">🎞️ <strong id="rxStripFpsVal">0.0 FPS</strong></span>
+                                    <span class="rx-strip-item" title="실측 수신 전송 속도 (Mbps · KB/s)">🚀 <strong id="rxStripSpeedVal">0.00 Mbps</strong></span>
+                                    <span class="rx-strip-item rx-strip-net" title="왕복 지연(RTT) 및 패킷 손실률"><span id="rxStripNetVal">RTT - · 손실 -</span></span>
+                                </div>
+                                <span class="rx-strip-cta">📊 상세 ➔</span>
                             </div>
                         </div>
                     </div>
@@ -2017,6 +2034,117 @@
 
                             <!-- 섹션 A: 영상 지연 진단 -->
                             <div id="monSectionVideo" style="display:flex; flex-direction:column; gap:10px;">
+                                <!-- 2구역 실측 영상 전송 정밀 계측 대시보드 -->
+                                <div id="studioVideoTelemetry2Zone" class="diag-two-zone-wrap">
+                                    <div class="diag-two-zone-toolbar">
+                                        <span class="diag-two-zone-title">📡 실시간 영상 전송 정밀 계측 <span class="summary-pill" style="background:#dbeafe; color:#1e40af;">100% 실측</span></span>
+                                        <div style="display:flex; gap:5px; align-items:center;">
+                                            <button type="button" class="btn-guide-mini" id="btnResetVideoTelemetry60s" onclick="resetVideoTelemetryHistory()">🔄 60초 초기화</button>
+                                            <button type="button" class="btn-guide-mini" id="btnCopyVideoTelemetry" onclick="copyVideoTelemetryReport()">📋 진단 수치 복사</button>
+                                        </div>
+                                    </div>
+
+                                    <!-- 구역 1: 모바일 폰 → OBS 스튜디오 (양방향 실측 대조) -->
+                                    <div id="diagSecMobileToStudio" class="diag-two-zone-card">
+                                        <div class="card-header">
+                                            <span class="card-title">① 📱 모바일 폰 → 🖥️ OBS 스튜디오 (카메라 수신 구간)</span>
+                                            <span id="diagSec1CamSlotBadge" class="summary-pill" style="background:#e2e8f0; color:#334155;">CAM 1 대기</span>
+                                        </div>
+                                        <div id="diagSec1VerdictBanner" class="diag-verdict-banner is-idle">
+                                            ⚪ 카메라 연결 대기 중 — 실제 영상이 들어오면 병목 여부를 자동 판별합니다.
+                                        </div>
+                                        <div class="diag-compare-grid">
+                                            <div class="diag-sub-panel">
+                                                <div class="diag-sub-panel-title">📱 모바일 폰 송신 실측</div>
+                                                <div class="diag-kv-list">
+                                                    <div class="diag-kv-row"><span>클라이언트 · 버전</span><strong id="diagTxVersion">-</strong></div>
+                                                    <div class="diag-kv-row"><span>카메라 원본 크기</span><strong id="diagTxCaptureRes">-</strong></div>
+                                                    <div class="diag-kv-row"><span>송신 인코딩 크기</span><strong id="diagTxSendRes">-</strong></div>
+                                                    <div class="diag-kv-row"><span>송신 FPS</span><strong id="diagTxSendFps">-</strong></div>
+                                                    <div class="diag-kv-row"><span>송신 속도</span><strong id="diagTxSendSpeed">-</strong></div>
+                                                    <div class="diag-kv-row"><span>화질 제한 사유</span><strong id="diagTxLimitReason">-</strong></div>
+                                                    <div class="diag-kv-row"><span>코덱 · 인코더</span><strong id="diagTxCodecEnc">-</strong></div>
+                                                    <div class="diag-kv-row"><span>HTTP 폴백 업로드</span><strong id="diagTxHttpFallback">-</strong></div>
+                                                </div>
+                                            </div>
+                                            <div class="diag-sub-panel">
+                                                <div class="diag-sub-panel-title">🖥️ OBS 스튜디오 수신 실측</div>
+                                                <div class="diag-kv-list">
+                                                    <div class="diag-kv-row"><span>전송 경로</span><strong id="diagRxTransport">-</strong></div>
+                                                    <div class="diag-kv-row"><span>수신 해상도</span><strong id="diagRxRes">-</strong></div>
+                                                    <div class="diag-kv-row"><span>디코딩 / 렌더 FPS</span><strong id="diagRxFps">-</strong></div>
+                                                    <div class="diag-kv-row"><span>수신 속도</span><strong id="diagRxSpeed">-</strong></div>
+                                                    <div class="diag-kv-row"><span>누적 수신량</span><strong id="diagRxTotalMb">-</strong></div>
+                                                    <div class="diag-kv-row"><span>RTT · 지터 · 버퍼</span><strong id="diagRxRttJitter">-</strong></div>
+                                                    <div class="diag-kv-row"><span>패킷 손실</span><strong id="diagRxLoss">-</strong></div>
+                                                    <div class="diag-kv-row"><span>드롭 · 프리징</span><strong id="diagRxDropFreeze">-</strong></div>
+                                                    <div class="diag-kv-row"><span>디코드 · 구현체</span><strong id="diagRxCodecDec">-</strong></div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <div id="diagSec1Roll60" class="diag-roll60-bar">
+                                            <span id="diagRoll60Fps">60초 FPS: 대기</span>
+                                            <span id="diagRoll60Mbps">60초 속도: 대기</span>
+                                            <span id="diagRoll60Rtt">60초 RTT: 대기</span>
+                                        </div>
+                                    </div>
+
+                                    <!-- 구역 2: OBS 스튜디오 → 플랫폼 (유튜브 · 틱톡 · 인스타) -->
+                                    <div id="diagSecStudioToPlatforms" class="diag-two-zone-card">
+                                        <div class="card-header">
+                                            <span class="card-title">② 🖥️ OBS 스튜디오 → 📡 플랫폼 송출 (유튜브 · 틱톡 · 인스타)</span>
+                                            <span id="diagSec2ActiveBadge" class="summary-pill" style="background:#e2e8f0; color:#334155;">송출 대기</span>
+                                        </div>
+                                        <div id="diagSec2IngestRow" class="diag-ingest-strip">
+                                            <span>모드: <strong id="diagIngestMode">대기</strong></span>
+                                            <span>스튜디오→서버 FPS: <strong id="diagIngestUploadFps">0.0 FPS</strong></span>
+                                            <span>스튜디오→서버 속도: <strong id="diagIngestUploadSpeed">0.00 Mbps (0 KB/s)</strong></span>
+                                            <span>대기 요청: <strong id="diagIngestInFlight">0</strong></span>
+                                        </div>
+                                        <div class="diag-platform-grid">
+                                            <div id="diagPlatCardYt" class="diag-platform-card is-idle">
+                                                <div class="diag-plat-head"><strong>▶️ 유튜브</strong><span id="diagPlatYtStatus" class="summary-pill">⚪ 대기</span></div>
+                                                <div class="diag-kv-list">
+                                                    <div class="diag-kv-row"><span>해상도 · GOP</span><strong id="diagPlatYtRes">-</strong></div>
+                                                    <div class="diag-kv-row"><span>실측 / 목표 FPS</span><strong id="diagPlatYtFps">-</strong></div>
+                                                    <div class="diag-kv-row"><span>송출 속도 / 목표</span><strong id="diagPlatYtSpeed">-</strong></div>
+                                                    <div class="diag-kv-row"><span>배율 · 대기큐</span><strong id="diagPlatYtEnc">-</strong></div>
+                                                    <div class="diag-kv-row"><span>프레임 · 누적량</span><strong id="diagPlatYtTotal">-</strong></div>
+                                                    <div class="diag-kv-row"><span>RTMP 지연(평/최)</span><strong id="diagPlatYtSock">-</strong></div>
+                                                    <div class="diag-kv-row"><span>경과 · 서버버퍼</span><strong id="diagPlatYtExtra">-</strong></div>
+                                                </div>
+                                                <div id="diagPlatYtErr" class="diag-plat-err" style="display:none;"></div>
+                                            </div>
+                                            <div id="diagPlatCardTt" class="diag-platform-card is-idle">
+                                                <div class="diag-plat-head"><strong>🎵 틱톡</strong><span id="diagPlatTtStatus" class="summary-pill">⚪ 대기</span></div>
+                                                <div class="diag-kv-list">
+                                                    <div class="diag-kv-row"><span>해상도 · GOP</span><strong id="diagPlatTtRes">-</strong></div>
+                                                    <div class="diag-kv-row"><span>실측 / 목표 FPS</span><strong id="diagPlatTtFps">-</strong></div>
+                                                    <div class="diag-kv-row"><span>송출 속도 / 목표</span><strong id="diagPlatTtSpeed">-</strong></div>
+                                                    <div class="diag-kv-row"><span>배율 · 대기큐</span><strong id="diagPlatTtEnc">-</strong></div>
+                                                    <div class="diag-kv-row"><span>프레임 · 누적량</span><strong id="diagPlatTtTotal">-</strong></div>
+                                                    <div class="diag-kv-row"><span>RTMP 지연(평/최)</span><strong id="diagPlatTtSock">-</strong></div>
+                                                    <div class="diag-kv-row"><span>경과 시간</span><strong id="diagPlatTtExtra">-</strong></div>
+                                                </div>
+                                                <div id="diagPlatTtErr" class="diag-plat-err" style="display:none;"></div>
+                                            </div>
+                                            <div id="diagPlatCardIg" class="diag-platform-card is-idle">
+                                                <div class="diag-plat-head"><strong>📸 인스타</strong><span id="diagPlatIgStatus" class="summary-pill">⚪ 대기</span></div>
+                                                <div class="diag-kv-list">
+                                                    <div class="diag-kv-row"><span>해상도 · GOP</span><strong id="diagPlatIgRes">-</strong></div>
+                                                    <div class="diag-kv-row"><span>실측 / 목표 FPS</span><strong id="diagPlatIgFps">-</strong></div>
+                                                    <div class="diag-kv-row"><span>송출 속도 / 목표</span><strong id="diagPlatIgSpeed">-</strong></div>
+                                                    <div class="diag-kv-row"><span>배율 · 대기큐</span><strong id="diagPlatIgEnc">-</strong></div>
+                                                    <div class="diag-kv-row"><span>프레임 · 누적량</span><strong id="diagPlatIgTotal">-</strong></div>
+                                                    <div class="diag-kv-row"><span>RTMP 지연(평/최)</span><strong id="diagPlatIgSock">-</strong></div>
+                                                    <div class="diag-kv-row"><span>경과 시간</span><strong id="diagPlatIgExtra">-</strong></div>
+                                                </div>
+                                                <div id="diagPlatIgErr" class="diag-plat-err" style="display:none;"></div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
                                 <div class="pipeline-5stage-hud" id="ytPipeline5StageHud">
                                     <div class="pipeline-5stage-header">
                                         <div class="pipeline-5stage-title">
@@ -3032,7 +3160,7 @@
     <script src="/static/js/unified_studio_broadcast.js?v=20261230j"></script>
     <script src="/static/js/studio_beauty_filter.js?v=20261230h"></script>
     <script src="/static/js/studio_adaptive_encoder.js?v=20261230d"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261230l"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261230m"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

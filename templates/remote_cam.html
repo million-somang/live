@@ -190,7 +190,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=5"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=6"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
@@ -869,6 +869,7 @@
                 await reportClientState('streaming_started', `원격 네트워크 카메라 실시간 송출 시작${micTag}`);
                 startFrameUploadLoop();
                 startWebRtcOfferPolling();
+                startRemoteSenderTelemetryLoop();
             } catch (err) {
                 await reportClientState('permission_denied', err.message || '카메라 권한 거부');
                 alert('카메라 시작 실패: ' + (err.message || err));
@@ -877,6 +878,70 @@
 
         let frameLoopRunning = false;
         let webrtcPollRunning = false;
+
+        let remoteSenderTelemetryTimer = null;
+        let remoteSenderTelemetryInFlight = false;
+        let remoteSenderTelemetryPrev = { pcRef: null, bytesSent: 0, framesEncoded: 0, ts: 0 };
+        let remoteHttpUploadWin = [];
+
+        function recordRemoteHttpUpload(byteLen) {
+            const now = Date.now();
+            remoteHttpUploadWin.push({ ts: now, bytes: Number(byteLen || 0) });
+            const cutoff = now - 3000;
+            while (remoteHttpUploadWin.length > 0 && remoteHttpUploadWin[0].ts < cutoff) remoteHttpUploadWin.shift();
+        }
+
+        function getRemoteHttpUploadStats() {
+            const now = Date.now();
+            const cutoff = now - 3000;
+            while (remoteHttpUploadWin.length > 0 && remoteHttpUploadWin[0].ts < cutoff) remoteHttpUploadWin.shift();
+            if (remoteHttpUploadWin.length === 0) return { fps: 0, kbps: 0 };
+            const spanSec = Math.max(1.0, (now - remoteHttpUploadWin[0].ts) / 1000);
+            let totalBytes = 0;
+            for (let i = 0; i < remoteHttpUploadWin.length; i++) totalBytes += remoteHttpUploadWin[i].bytes;
+            return {
+                fps: Math.round((remoteHttpUploadWin.length / spanSec) * 10) / 10,
+                kbps: Math.round(((totalBytes * 8) / (spanSec * 1000)) * 10) / 10
+            };
+        }
+
+        function startRemoteSenderTelemetryLoop() {
+            if (remoteSenderTelemetryTimer) return;
+            const postOnce = async () => {
+                if (!isStreaming || !mediaStream || remoteSenderTelemetryInFlight) return;
+                if (!window.LiveBridgeWebRtcHelper || typeof window.LiveBridgeWebRtcHelper.collectOutboundTelemetry !== 'function') return;
+                remoteSenderTelemetryInFlight = true;
+                const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                const tId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 3000) : null;
+                try {
+                    const hs = getRemoteHttpUploadStats();
+                    const payload = await window.LiveBridgeWebRtcHelper.collectOutboundTelemetry(
+                        activePeers.values(),
+                        mediaStream,
+                        remoteSenderTelemetryPrev,
+                        {
+                            client_page: 'remote_cam',
+                            anti_blur_enabled: !!antiBlurEnabled,
+                            webrtc_peers: activePeers.size,
+                            http_upload_fps: hs.fps,
+                            http_upload_kbps: hs.kbps
+                        }
+                    );
+                    await fetch(buildApiUrl(`/api/camera/sender-telemetry?cam=${currentCamSlot}`), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        signal: ctrl ? ctrl.signal : undefined,
+                        body: JSON.stringify(Object.assign({ cam: currentCamSlot }, payload))
+                    });
+                } catch (e) {
+                } finally {
+                    if (tId) clearTimeout(tId);
+                    remoteSenderTelemetryInFlight = false;
+                }
+            };
+            setTimeout(postOnce, 700);
+            remoteSenderTelemetryTimer = setInterval(postOnce, 2500);
+        }
 
         // 1) 원격 프레임 30FPS 병렬 파이프라이닝 전송 루프 (모든 NAT/방화벽 통과 + RTT 지연 흡수)
         async function startFrameUploadLoop() {
@@ -913,7 +978,10 @@
                     headers: { 'Content-Type': 'image/jpeg' },
                     signal: controller ? controller.signal : undefined
                 }).then((res) => {
-                    if (res && res.ok) sentFramesInSec++;
+                    if (res && res.ok) {
+                        recordRemoteHttpUpload(blob.size || 0);
+                        sentFramesInSec++;
+                    }
                 }).catch(() => {
                 }).finally(() => {
                     if (abortTimer) clearTimeout(abortTimer);

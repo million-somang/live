@@ -336,7 +336,7 @@ if (!outHd.includes('x-google-min-bitrate=1500;x-google-start-bitrate=2500;x-goo
     # Verify inline JS syntax on all 3 mobile camera templates
     for rel in ("templates/host_mobile.html", "templates/mobile_cam.html", "templates/remote_cam.html"):
         html = _read(rel)
-        assert "webrtc_motion_helper.js?v=5" in html, rel
+        assert "webrtc_motion_helper.js?v=6" in html, rel
         assert "boostH264BitrateInSdp" in html, rel
         assert "1080" in html and "720" in html, rel
         scripts = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, flags=re.DOTALL | re.IGNORECASE)
@@ -359,8 +359,8 @@ if (!outHd.includes('x-google-min-bitrate=1500;x-google-start-bitrate=2500;x-goo
     studio_html = _read("templates/unified_studio.html")
     for tok in (
         "studio_adaptive_encoder.js?v=20261230d",
-        "unified_studio_obs.js?v=20261230l",
-        "webrtc_motion_helper.js?v=5",
+        "unified_studio_obs.js?v=20261230m",
+        "webrtc_motion_helper.js?v=6",
         'id="studioEncoderModeBadge"',
         'id="studioQualityProfileSelect"',
         'id="chkStudioSharpenEnable"',

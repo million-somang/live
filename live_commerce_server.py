@@ -839,7 +839,7 @@ def _studio_security_gateway():
             path == "/api/camera/renew-url"
             or (path in ("/api/camera/switcher", "/api/camera/color-profile") and request.method == "POST")
             or (
-                path == "/api/camera/anti-blur"
+                path in ("/api/camera/anti-blur", "/api/camera/sender-telemetry")
                 and not _has_valid_cam_access()
                 and not (request.args.get("cam_token") or request.headers.get("X-Cam-Token") or "").strip()
                 and get_current_studio_user()
@@ -7045,6 +7045,13 @@ def get_camera_channels_summary(now_ts=None):
             is_act = bool((has_f and ts > 0 and (now_ts - ts) < 15.0) or (has_f and is_streaming_state) or is_vdo_slot)
             iv = ch["intervals_ms"]
             fps_est = round(1000.0 / (sum(iv) / len(iv)), 1) if iv and sum(iv) > 0 else 0.0
+            raw_st = ch.get("sender_telemetry")
+            st_ts = float(raw_st.get("updated_at") or 0.0) if isinstance(raw_st, dict) else 0.0
+            st_fresh = bool(isinstance(raw_st, dict) and st_ts > 0 and (now_ts - st_ts) < 12.0)
+            st_summary = (
+                dict(raw_st, fresh=True, age_sec=round(max(0.0, now_ts - st_ts), 1))
+                if st_fresh else None
+            )
             out[str(cid)] = {
                 "cam_id": cid,
                 "active": is_act,
@@ -7058,6 +7065,7 @@ def get_camera_channels_summary(now_ts=None):
                 "client_state": ch.get("client_state", "idle") if c_recent else "idle",
                 "client_message": ch.get("client_message", "") if c_recent else "",
                 "client_ip": ch.get("client_ip", "") if c_recent else "",
+                "sender_telemetry": st_summary,
             }
     return out
 
@@ -15266,6 +15274,8 @@ class YouTubeDirectStreamer:
                 "ffmpeg_telemetry": dict(self._ffmpeg_telemetry),
                 "rtmp_uplink_kbps": self._rtmp_uplink_kbps,
                 "rtmp_send_block_avg_ms": self._rtmp_send_block_avg_ms,
+                "rtmp_send_block_max_ms": round(float(self._rtmp_send_block_max_ms or 0.0), 2),
+                "rtmp_bytes_sent_total_mb": round(self._rtmp_bytes_sent_total / (1024.0 * 1024.0), 2),
                 "yt_server_latency": dict(self._yt_manifest_cache),
                 "status_text": self.status_text,
                 "last_error": self.last_error
@@ -15926,6 +15936,8 @@ class _SecondaryPlatformDirectStreamer(YouTubeDirectStreamer):
                 "ffmpeg_telemetry": dict(self._ffmpeg_telemetry),
                 "rtmp_uplink_kbps": self._rtmp_uplink_kbps,
                 "rtmp_send_block_avg_ms": self._rtmp_send_block_avg_ms,
+                "rtmp_send_block_max_ms": round(float(self._rtmp_send_block_max_ms or 0.0), 2),
+                "rtmp_bytes_sent_total_mb": round(self._rtmp_bytes_sent_total / (1024.0 * 1024.0), 2),
                 "status_text": self.status_text,
                 "last_error": self.last_error,
             }
@@ -19263,6 +19275,109 @@ def api_camera_anti_blur():
         "cam": state["cam"],
         "enabled": state["enabled"],
         "rev": state["rev"],
+    }), 200
+
+
+def _clamp_tel_int(val, lo, hi):
+    try:
+        if val is None or val == "" or isinstance(val, bool):
+            return None
+        n = int(round(float(val)))
+        return max(lo, min(hi, n))
+    except (TypeError, ValueError):
+        return None
+
+
+def _clamp_tel_float(val, lo, hi, digits=1):
+    try:
+        if val is None or val == "" or isinstance(val, bool):
+            return None
+        f = float(val)
+        if not (f == f and abs(f) != float("inf")):
+            return None
+        return round(max(lo, min(hi, f)), digits)
+    except (TypeError, ValueError):
+        return None
+
+
+def _clamp_tel_str(val, max_len=32):
+    if val is None:
+        return ""
+    return str(val).strip()[:max_len]
+
+
+def save_camera_sender_telemetry(cam_arg, payload):
+    cid = _parse_cam_slot(cam_arg, 1)
+    src = payload if isinstance(payload, dict) else {}
+    now_t = time.time()
+    entry = {
+        "client_page": _clamp_tel_str(src.get("client_page"), 32),
+        "helper_version": _clamp_tel_str(src.get("helper_version"), 16),
+        "capture_width": _clamp_tel_int(src.get("capture_width"), 0, 7680) or 0,
+        "capture_height": _clamp_tel_int(src.get("capture_height"), 0, 4320) or 0,
+        "capture_fps": _clamp_tel_float(src.get("capture_fps"), 0.0, 240.0, 1),
+        "facing_mode": _clamp_tel_str(src.get("facing_mode"), 24),
+        "send_width": _clamp_tel_int(src.get("send_width"), 0, 7680) or 0,
+        "send_height": _clamp_tel_int(src.get("send_height"), 0, 4320) or 0,
+        "send_fps": _clamp_tel_float(src.get("send_fps"), 0.0, 240.0, 1),
+        "send_kbps": _clamp_tel_float(src.get("send_kbps"), 0.0, 100000.0, 1),
+        "target_max_kbps": _clamp_tel_float(src.get("target_max_kbps"), 0.0, 100000.0, 1),
+        "codec": _clamp_tel_str(src.get("codec"), 24),
+        "encoder_impl": _clamp_tel_str(src.get("encoder_impl"), 64),
+        "quality_limitation_reason": _clamp_tel_str(src.get("quality_limitation_reason"), 32),
+        "retransmitted_packets": _clamp_tel_int(src.get("retransmitted_packets"), 0, 10**9) or 0,
+        "frames_encoded": _clamp_tel_int(src.get("frames_encoded"), 0, 10**9) or 0,
+        "transport": _clamp_tel_str(src.get("transport"), 24),
+        "rtt_ms": _clamp_tel_float(src.get("rtt_ms"), 0.0, 30000.0, 1),
+        "anti_blur_enabled": bool(src.get("anti_blur_enabled", False)),
+        "webrtc_peers": _clamp_tel_int(src.get("webrtc_peers"), 0, 32) or 0,
+        "http_upload_fps": _clamp_tel_float(src.get("http_upload_fps"), 0.0, 240.0, 1),
+        "http_upload_kbps": _clamp_tel_float(src.get("http_upload_kbps"), 0.0, 100000.0, 1),
+        "updated_at": now_t,
+    }
+    with latest_camera_lock:
+        camera_channels[cid]["sender_telemetry"] = entry
+    return cid, entry
+
+
+def get_camera_sender_telemetry(cam_arg, now_ts=None):
+    cid = _parse_cam_slot(cam_arg, 1)
+    now_t = time.time() if now_ts is None else now_ts
+    with latest_camera_lock:
+        raw = camera_channels[cid].get("sender_telemetry")
+        if not isinstance(raw, dict):
+            return cid, False, None, None
+        entry = dict(raw)
+    upd = float(entry.get("updated_at") or 0.0)
+    age_sec = round(max(0.0, now_t - upd), 1) if upd > 0 else None
+    fresh = bool(upd > 0 and (now_t - upd) < 12.0)
+    return cid, fresh, age_sec, entry
+
+
+@app.route('/api/camera/sender-telemetry', methods=['GET', 'POST'])
+def api_camera_sender_telemetry():
+    """모바일 송신측(카메라 원본·인코딩·송신 Mbps·제한 사유·버전) 실시간 실측 텔레메트리 저장/조회 (테넌트 격리, cam=1|2)"""
+    if request.method == 'GET':
+        cid, fresh, age_sec, entry = get_camera_sender_telemetry(request.args.get("cam", 1))
+        return jsonify({
+            "status": "ok",
+            "cam": cid,
+            "fresh": fresh,
+            "age_sec": age_sec,
+            "telemetry": entry if fresh else None,
+        }), 200
+
+    data, err = studio_common.read_json_dict()
+    if err:
+        return err
+    cam_arg = data.get("cam") if "cam" in data else request.args.get("cam", 1)
+    cid, entry = save_camera_sender_telemetry(cam_arg, data)
+    return jsonify({
+        "status": "ok",
+        "cam": cid,
+        "fresh": True,
+        "age_sec": 0.0,
+        "telemetry": entry,
     }), 200
 
 

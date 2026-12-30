@@ -10,6 +10,162 @@
 (function (global) {
     'use strict';
 
+    const HELPER_VERSION = 'v6';
+
+    async function collectOutboundTelemetry(peersIterable, rawStream, prevState, meta) {
+        const prev = (prevState && typeof prevState === 'object') ? prevState : {};
+        const info = (meta && typeof meta === 'object') ? meta : {};
+        const out = {
+            client_page: String(info.client_page || ''),
+            helper_version: HELPER_VERSION,
+            capture_width: 0,
+            capture_height: 0,
+            capture_fps: null,
+            facing_mode: '',
+            send_width: 0,
+            send_height: 0,
+            send_fps: null,
+            send_kbps: null,
+            target_max_kbps: null,
+            codec: '',
+            encoder_impl: '',
+            quality_limitation_reason: '',
+            retransmitted_packets: 0,
+            frames_encoded: 0,
+            transport: '',
+            rtt_ms: null,
+            anti_blur_enabled: !!info.anti_blur_enabled,
+            webrtc_peers: Number(info.webrtc_peers || 0) || 0,
+            http_upload_fps: (typeof info.http_upload_fps === 'number' && Number.isFinite(info.http_upload_fps)) ? Math.round(info.http_upload_fps * 10) / 10 : null,
+            http_upload_kbps: (typeof info.http_upload_kbps === 'number' && Number.isFinite(info.http_upload_kbps)) ? Math.round(info.http_upload_kbps * 10) / 10 : null
+        };
+
+        try {
+            const rawTrack = rawStream && typeof rawStream.getVideoTracks === 'function' ? rawStream.getVideoTracks()[0] : null;
+            if (rawTrack && typeof rawTrack.getSettings === 'function') {
+                const st = rawTrack.getSettings() || {};
+                out.capture_width = Math.max(0, Math.round(Number(st.width || 0)));
+                out.capture_height = Math.max(0, Math.round(Number(st.height || 0)));
+                if (typeof st.frameRate === 'number' && Number.isFinite(st.frameRate) && st.frameRate > 0) {
+                    out.capture_fps = Math.round(st.frameRate * 10) / 10;
+                }
+                if (st.facingMode) out.facing_mode = String(st.facingMode);
+            }
+        } catch (e) {}
+
+        let activePc = null;
+        if (peersIterable) {
+            try {
+                for (const pc of peersIterable) {
+                    if (!pc || typeof pc.getStats !== 'function') continue;
+                    const cs = pc.connectionState || '';
+                    const ics = pc.iceConnectionState || '';
+                    if (cs === 'connected' || ics === 'connected' || ics === 'completed') {
+                        activePc = pc;
+                        break;
+                    }
+                    if (!activePc && cs !== 'closed' && cs !== 'failed') {
+                        activePc = pc;
+                    }
+                }
+            } catch (e) {}
+        }
+
+        if (!activePc) {
+            prev.pcRef = null;
+            prev.bytesSent = 0;
+            prev.framesEncoded = 0;
+            prev.ts = 0;
+            if (out.http_upload_fps && out.http_upload_fps > 0) out.transport = 'HTTP';
+            return out;
+        }
+
+        try {
+            const stats = await activePc.getStats();
+            if (!stats) return out;
+            let bytesSent = 0;
+            let framesEncoded = 0;
+            let fpsVal = null;
+            let codecId = '';
+            let selectedPairId = '';
+            let activePair = null;
+            let foundOutbound = false;
+
+            stats.forEach((rep) => {
+                if (!rep) return;
+                if (rep.type === 'transport' && rep.selectedCandidatePairId) {
+                    selectedPairId = rep.selectedCandidatePairId;
+                } else if (rep.type === 'candidate-pair' && (rep.nominated || rep.state === 'succeeded')) {
+                    if (!activePair || rep.nominated) activePair = rep;
+                }
+                if (rep.type !== 'outbound-rtp') return;
+                const kind = rep.kind || rep.mediaType || '';
+                if (kind !== 'video') return;
+                foundOutbound = true;
+                if (typeof rep.frameWidth === 'number' && rep.frameWidth > 0) out.send_width = Math.round(rep.frameWidth);
+                if (typeof rep.frameHeight === 'number' && rep.frameHeight > 0) out.send_height = Math.round(rep.frameHeight);
+                if (typeof rep.framesPerSecond === 'number' && Number.isFinite(rep.framesPerSecond) && rep.framesPerSecond >= 0) {
+                    fpsVal = rep.framesPerSecond;
+                }
+                if (typeof rep.bytesSent === 'number' && Number.isFinite(rep.bytesSent)) bytesSent = rep.bytesSent;
+                if (typeof rep.framesEncoded === 'number' && Number.isFinite(rep.framesEncoded)) framesEncoded = rep.framesEncoded;
+                if (typeof rep.targetBitrate === 'number' && Number.isFinite(rep.targetBitrate) && rep.targetBitrate > 0) {
+                    out.target_max_kbps = Math.round(rep.targetBitrate / 1000);
+                }
+                if (rep.qualityLimitationReason) out.quality_limitation_reason = String(rep.qualityLimitationReason);
+                if (rep.encoderImplementation) out.encoder_impl = String(rep.encoderImplementation);
+                if (typeof rep.retransmittedPacketsSent === 'number' && Number.isFinite(rep.retransmittedPacketsSent)) {
+                    out.retransmitted_packets = Math.round(rep.retransmittedPacketsSent);
+                }
+                if (rep.codecId) codecId = rep.codecId;
+            });
+
+            if (foundOutbound) {
+                const nowMs = Date.now();
+                const samePc = prev.pcRef === activePc && Number(prev.ts || 0) > 0;
+                const dtSec = samePc ? (nowMs - prev.ts) / 1000 : 0;
+                if (samePc && dtSec > 0.1 && bytesSent >= Number(prev.bytesSent || 0)) {
+                    out.send_kbps = Math.round(((bytesSent - Number(prev.bytesSent || 0)) * 8) / (dtSec * 1000) * 10) / 10;
+                }
+                if (fpsVal === null && samePc && dtSec > 0.1 && framesEncoded >= Number(prev.framesEncoded || 0)) {
+                    fpsVal = (framesEncoded - Number(prev.framesEncoded || 0)) / dtSec;
+                }
+                out.send_fps = fpsVal === null ? null : Math.round(Math.max(0, fpsVal) * 10) / 10;
+                out.frames_encoded = Math.round(framesEncoded);
+                prev.pcRef = activePc;
+                prev.bytesSent = bytesSent;
+                prev.framesEncoded = framesEncoded;
+                prev.ts = nowMs;
+
+                if (codecId && typeof stats.get === 'function') {
+                    const cRep = stats.get(codecId);
+                    if (cRep && cRep.mimeType) {
+                        out.codec = String(cRep.mimeType).replace(/^video\//i, '').toUpperCase();
+                    }
+                }
+            }
+
+            const pairRep = (selectedPairId && typeof stats.get === 'function' ? stats.get(selectedPairId) : null) || activePair;
+            if (pairRep) {
+                if (typeof pairRep.currentRoundTripTime === 'number' && Number.isFinite(pairRep.currentRoundTripTime) && pairRep.currentRoundTripTime >= 0) {
+                    out.rtt_ms = Math.round(pairRep.currentRoundTripTime * 10000) / 10;
+                }
+                if (pairRep.localCandidateId && typeof stats.get === 'function') {
+                    const lc = stats.get(pairRep.localCandidateId);
+                    if (lc) {
+                        if (lc.candidateType === 'relay') {
+                            const rp = String(lc.relayProtocol || lc.protocol || 'udp').toUpperCase();
+                            out.transport = rp === 'UDP' ? 'TURN-UDP' : 'TURN-TCP';
+                        } else {
+                            out.transport = 'P2P';
+                        }
+                    }
+                }
+            }
+        } catch (e) {}
+        return out;
+    }
+
     function applyMotionHint(stream) {
         if (!stream || typeof stream.getVideoTracks !== 'function') return;
         try {
@@ -232,12 +388,14 @@
     }
 
     global.LiveBridgeWebRtcHelper = {
+        version: HELPER_VERSION,
         applyMotionHint: applyMotionHint,
         preferH264OnPeer: preferH264OnPeer,
         applyAntiBlurSenderParams: applyAntiBlurSenderParams,
         boostH264BitrateInSdp: boostH264BitrateInSdp,
         applyAntiBlurCameraConstraints: applyAntiBlurCameraConstraints,
         isHighResTrack: isHighResTrack,
-        isUdpRelayCandidate: isUdpRelayCandidate
+        isUdpRelayCandidate: isUdpRelayCandidate,
+        collectOutboundTelemetry: collectOutboundTelemetry
     };
 })(typeof window !== 'undefined' ? window : globalThis);

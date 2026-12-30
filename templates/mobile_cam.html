@@ -289,7 +289,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=5"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=6"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
@@ -1642,6 +1642,7 @@
                 document.getElementById('statusDot').style.background = '#10b981';
                 updateStatusDisplay();
                 reportClientLog('streaming_started', `CAM ${currentCamId} 카메라 스트림 시작됨`);
+                startMobileSenderTelemetryLoop();
                 sendInitialConnectionFrame();
                 setTimeout(sendInitialConnectionFrame, 350);
                 return true;
@@ -1922,6 +1923,71 @@
         // - keepalive: true(64KB 브라우저 쿼터 제한으로 인한 1FPS 드롭 현상) 완전 제거
         // - 이중 공유기(192.168.0.x <-> 192.168.1.x) 환경에서도 항상 20~30FPS 초고속 전송 유지
         // ==========================================
+        let mobileSenderTelemetryTimer = null;
+        let mobileSenderTelemetryInFlight = false;
+        let mobileSenderTelemetryPrev = { pcRef: null, bytesSent: 0, framesEncoded: 0, ts: 0 };
+        let mobileHttpUploadWin = [];
+
+        function recordMobileHttpUpload(byteLen) {
+            const now = Date.now();
+            mobileHttpUploadWin.push({ ts: now, bytes: Number(byteLen || 0) });
+            const cutoff = now - 3000;
+            while (mobileHttpUploadWin.length > 0 && mobileHttpUploadWin[0].ts < cutoff) mobileHttpUploadWin.shift();
+        }
+
+        function getMobileHttpUploadStats() {
+            const now = Date.now();
+            const cutoff = now - 3000;
+            while (mobileHttpUploadWin.length > 0 && mobileHttpUploadWin[0].ts < cutoff) mobileHttpUploadWin.shift();
+            if (mobileHttpUploadWin.length === 0) return { fps: 0, kbps: 0 };
+            const spanSec = Math.max(1.0, (now - mobileHttpUploadWin[0].ts) / 1000);
+            let totalBytes = 0;
+            for (let i = 0; i < mobileHttpUploadWin.length; i++) totalBytes += mobileHttpUploadWin[i].bytes;
+            return {
+                fps: Math.round((mobileHttpUploadWin.length / spanSec) * 10) / 10,
+                kbps: Math.round(((totalBytes * 8) / (spanSec * 1000)) * 10) / 10
+            };
+        }
+
+        function startMobileSenderTelemetryLoop() {
+            if (mobileSenderTelemetryTimer) return;
+            const postOnce = async () => {
+                if (!isStreaming || !currentStream || mobileSenderTelemetryInFlight) return;
+                if (!window.LiveBridgeWebRtcHelper || typeof window.LiveBridgeWebRtcHelper.collectOutboundTelemetry !== 'function') return;
+                mobileSenderTelemetryInFlight = true;
+                const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+                const tId = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 3000) : null;
+                try {
+                    const hs = getMobileHttpUploadStats();
+                    const payload = await window.LiveBridgeWebRtcHelper.collectOutboundTelemetry(
+                        activePeers.values(),
+                        currentStream,
+                        mobileSenderTelemetryPrev,
+                        {
+                            client_page: 'mobile_cam',
+                            anti_blur_enabled: !!antiBlurEnabled,
+                            webrtc_peers: activePeers.size,
+                            http_upload_fps: hs.fps,
+                            http_upload_kbps: hs.kbps
+                        }
+                    );
+                    const tokQ = CAM_TOKEN ? `&cam_token=${encodeURIComponent(CAM_TOKEN)}` : '';
+                    await fetch(`/api/camera/sender-telemetry?cam=${currentCamId}${tokQ}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        signal: ctrl ? ctrl.signal : undefined,
+                        body: JSON.stringify(Object.assign({ cam: currentCamId }, payload))
+                    });
+                } catch (e) {
+                } finally {
+                    if (tId) clearTimeout(tId);
+                    mobileSenderTelemetryInFlight = false;
+                }
+            };
+            setTimeout(postOnce, 700);
+            mobileSenderTelemetryTimer = setInterval(postOnce, 2500);
+        }
+
         function startFrameLoop() {
             const video = document.getElementById('cameraVideo');
             const canvas = document.getElementById('captureCanvas');
@@ -1943,6 +2009,7 @@
                     clearTimeout(timeoutId);
                     if (res && res.ok) {
                         lastRttMs = Date.now() - sendStart;
+                        recordMobileHttpUpload(bodyPayload.size || bodyPayload.byteLength || 0);
                         sentFramesInSec++;
                         const tNow = Date.now();
                         if (tNow - lastFpsTime >= 1000) {

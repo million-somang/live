@@ -4928,3 +4928,320 @@ details.advanced-accordion > .advanced-accordion-body {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
+
+/* ==================================================================
+   송출 미리보기 하단 1줄 실시간 수신 수치 바 + 2구역 정밀 계측 대시보드
+   ================================================================== */
+.monitor-live-rx-strip {
+    height: 24px;
+    min-height: 24px;
+    flex-shrink: 0;
+    margin-top: 4px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: #0f172a;
+    border: 1px solid #334155;
+    color: #e2e8f0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.68rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.monitor-live-rx-strip:hover,
+.monitor-live-rx-strip:focus-visible {
+    border-color: #38bdf8;
+    background: #172554;
+    outline: none;
+}
+
+.monitor-live-rx-strip.is-ok {
+    border-color: #10b981;
+}
+
+.monitor-live-rx-strip.is-warn {
+    border-color: #f59e0b;
+}
+
+.monitor-live-rx-strip.is-bad {
+    border-color: #ef4444;
+}
+
+.rx-strip-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.rx-strip-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 0.64rem;
+    font-weight: 800;
+    background: rgba(148, 163, 184, 0.2);
+    color: #cbd5e1;
+    flex-shrink: 0;
+}
+
+.rx-strip-pill.is-ok {
+    background: rgba(16, 185, 129, 0.22);
+    color: #6ee7b7;
+}
+
+.rx-strip-pill.is-warn {
+    background: rgba(245, 158, 11, 0.24);
+    color: #fcd34d;
+}
+
+.rx-strip-pill.is-bad {
+    background: rgba(239, 68, 68, 0.24);
+    color: #fca5a5;
+}
+
+.rx-strip-item {
+    color: #cbd5e1;
+    flex-shrink: 0;
+}
+
+.rx-strip-item strong {
+    color: #f8fafc;
+    font-weight: 800;
+}
+
+.rx-strip-net {
+    color: #94a3b8;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex-shrink: 1;
+    min-width: 0;
+}
+
+.rx-strip-cta {
+    color: #38bdf8;
+    font-weight: 800;
+    flex-shrink: 0;
+}
+
+.diag-two-zone-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.diag-two-zone-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.diag-two-zone-title {
+    font-size: 0.82rem;
+    font-weight: 900;
+    color: #0f172a;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.diag-two-zone-card {
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.diag-verdict-banner {
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #334155;
+}
+
+.diag-verdict-banner.is-ok {
+    background: #ecfdf5;
+    border-color: #6ee7b7;
+    color: #065f46;
+}
+
+.diag-verdict-banner.is-warn {
+    background: #fffbeb;
+    border-color: #fcd34d;
+    color: #92400e;
+}
+
+.diag-verdict-banner.is-bad {
+    background: #fef2f2;
+    border-color: #fca5a5;
+    color: #991b1b;
+}
+
+.diag-compare-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.diag-sub-panel {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 8px 10px;
+    min-width: 0;
+}
+
+.diag-sub-panel-title {
+    font-size: 0.72rem;
+    font-weight: 900;
+    color: #1e293b;
+    padding-bottom: 5px;
+    margin-bottom: 5px;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.diag-kv-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-variant-numeric: tabular-nums;
+}
+
+.diag-kv-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 0.69rem;
+    line-height: 1.35;
+}
+
+.diag-kv-row > span {
+    color: #64748b;
+    white-space: nowrap;
+}
+
+.diag-kv-row > strong {
+    color: #0f172a;
+    font-weight: 800;
+    text-align: right;
+    word-break: break-word;
+}
+
+.diag-roll60-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 0.69rem;
+    font-weight: 800;
+    color: #1e3a8a;
+    font-variant-numeric: tabular-nums;
+}
+
+.diag-ingest-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    padding: 5px 10px;
+    font-size: 0.69rem;
+    color: #475569;
+    font-variant-numeric: tabular-nums;
+}
+
+.diag-ingest-strip strong {
+    color: #0f172a;
+    font-weight: 800;
+}
+
+.diag-platform-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.diag-platform-card {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 8px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+}
+
+.diag-platform-card.is-live {
+    border-color: #ef4444;
+    background: #fff7f7;
+}
+
+.diag-platform-card.is-sending {
+    border-color: #f59e0b;
+    background: #fffdf5;
+}
+
+.diag-platform-card.is-error {
+    border-color: #dc2626;
+    background: #fef2f2;
+}
+
+.diag-plat-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid #e2e8f0;
+    font-size: 0.72rem;
+}
+
+.diag-plat-err {
+    font-size: 0.66rem;
+    color: #b91c1c;
+    background: #fee2e2;
+    border-radius: 5px;
+    padding: 3px 6px;
+    word-break: break-word;
+}
+
+@media (max-width: 900px) {
+    .diag-compare-grid,
+    .diag-platform-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 1420px) {
+    .rx-strip-net {
+        display: none;
+    }
+}

@@ -1080,6 +1080,7 @@ def test_studio_viewport_fit_across_tablet_and_125pct_dpi_widths(isolated_server
                             const chatInput = document.getElementById('liveChatMessageInput');
                             const tabs = document.querySelector('#panelObsStudio .controls-pane .studio-tabs');
                             const badgeFull = document.querySelector('#btnLocalAgentZeroTrafficBadge .header-badge-text-full');
+                            const rxStrip = document.getElementById('monitorLiveRxStrip');
                             return {
                                 iw,
                                 ih,
@@ -1089,6 +1090,7 @@ def test_studio_viewport_fit_across_tablet_and_125pct_dpi_widths(isolated_server
                                 sceneRight: sceneBtn ? sceneBtn.getBoundingClientRect().right : -1,
                                 chatBottom: chatInput ? chatInput.getBoundingClientRect().bottom : -1,
                                 tabsBottom: tabs ? tabs.getBoundingClientRect().bottom : -1,
+                                rxStripBottom: rxStrip ? rxStrip.getBoundingClientRect().bottom : -1,
                                 badgeFullDisplay: badgeFull ? getComputedStyle(badgeFull).display : 'missing',
                             };
                         }"""
@@ -1099,9 +1101,186 @@ def test_studio_viewport_fit_across_tablet_and_125pct_dpi_widths(isolated_server
                     assert geom["sceneRight"] <= geom["iw"] + 1, f"{vw}x{vh}: {geom}"
                     assert geom["chatBottom"] <= geom["ih"] + 1, f"{vw}x{vh}: {geom}"
                     assert geom["tabsBottom"] <= geom["ih"] + 1, f"{vw}x{vh}: {geom}"
+                    assert geom["rxStripBottom"] > 0 and geom["rxStripBottom"] <= geom["ih"] + 1, f"{vw}x{vh}: {geom}"
                     if vw == 1536:
                         assert geom["badgeFullDisplay"] == "none", geom
                 finally:
                     context.close()
         finally:
+            browser.close()
+
+
+def test_sender_telemetry_auth_tenant_isolation_and_platform_metrics(isolated_server):
+    """Verify /api/camera/sender-telemetry auth, tenant isolation, host-info inclusion, and 3-platform get_state() metrics."""
+    _base_url, app = isolated_server
+    ext = {"REMOTE_ADDR": "203.0.113.55"}
+
+    anon = app.test_client()
+    assert anon.get("/api/camera/sender-telemetry?cam=1", environ_base=ext).status_code in (401, 403)
+    assert anon.post("/api/camera/sender-telemetry?cam=1", json={"helper_version": "v6"}, environ_base=ext).status_code in (401, 403)
+
+    cam_tok = live_commerce_server.get_studio_cam_token()
+    r_post = anon.post(
+        f"/api/camera/sender-telemetry?cam=1&cam_token={cam_tok}",
+        json={
+            "client_page": "mobile_cam",
+            "helper_version": "v6",
+            "capture_width": 1280,
+            "capture_height": 720,
+            "send_width": 1280,
+            "send_height": 720,
+            "send_fps": 29.5,
+            "send_kbps": 2450.2,
+            "codec": "H264",
+            "quality_limitation_reason": "none",
+            "transport": "TURN-UDP",
+            "rtt_ms": 28.4,
+            "anti_blur_enabled": True,
+        },
+        environ_base=ext,
+    )
+    assert r_post.status_code == 200, r_post.get_data(as_text=True)
+
+    r_get = anon.get(f"/api/camera/sender-telemetry?cam=1&cam_token={cam_tok}", environ_base=ext)
+    assert r_get.status_code == 200
+    d_root = r_get.get_json()
+    assert d_root["fresh"] is True
+    assert d_root["telemetry"]["helper_version"] == "v6"
+    assert d_root["telemetry"]["send_fps"] == 29.5
+    assert d_root["telemetry"]["transport"] == "TURN-UDP"
+
+    adm = app.test_client()
+    _login_admin(adm)
+    r_hi = adm.get("/api/camera/host-info")
+    assert r_hi.status_code == 200
+    hi_st = r_hi.get_json()["cameras"]["1"]["sender_telemetry"]
+    assert hi_st and hi_st["fresh"] is True and hi_st["helper_version"] == "v6"
+
+    t_res = database.create_studio_user(
+        username="tel_iso_guest",
+        email="tel_iso@example.com",
+        password="SellerPassword123!",
+        display_name="격리테스트",
+        phone="010-4444-5555",
+        tenant_slug="teliso",
+        require_slug=True,
+    )
+    assert t_res.get("ok"), t_res
+    t_uid = t_res.get("user_id") or (t_res.get("user") or {}).get("id")
+    assert tenant_provisioning.provision_tenant_for_user(t_uid, base_dir=tenant_provisioning.PROJECT_ROOT).get("ok")
+
+    t_client = app.test_client()
+    with t_client.session_transaction() as sess:
+        sess["studio_user_id"] = t_uid
+        sess["studio_role"] = "SELLER"
+        sess["studio_username"] = "tel_iso_guest"
+        sess["studio_tenant_slug"] = "teliso"
+        sess["_csrf_token"] = "csrf-tel-ok"
+
+    r_tget = t_client.get("/teliso/obs/api/camera/sender-telemetry?cam=1")
+    assert r_tget.status_code == 200
+    assert r_tget.get_json()["fresh"] is False
+    assert r_tget.get_json()["telemetry"] is None
+
+    for streamer in (
+        live_commerce_server.youtube_direct_streamer,
+        live_commerce_server.tiktok_direct_streamer,
+        live_commerce_server.instagram_direct_streamer,
+    ):
+        st = streamer.get_state()
+        assert "rtmp_bytes_sent_total_mb" in st
+        assert "rtmp_send_block_max_ms" in st
+        assert "ffmpeg_telemetry" in st
+        assert "rtmp_uplink_kbps" in st
+
+
+def test_studio_live_rx_strip_and_2zone_telemetry_e2e(isolated_server):
+    """Real Playwright E2E verifying:
+    - #monitorLiveRxStrip below #viewportBox shows real 1280x720, positive FPS, speed, and transport
+    - Clicking #monitorLiveRxStrip opens 방송진단 -> 영상지연진단
+    - Section 1 displays BOTH phone sender telemetry (host_mobile, v6, 1280x720) and Studio receiver metrics + 60s rollup
+    - Section 2 renders YouTube, TikTok, Instagram cards and copyVideoTelemetryReport() emits structured Korean text
+    """
+    base_url, _ = isolated_server
+    user_res = database.create_studio_user(
+        username="tel_e2e_owner",
+        email="tel_e2e@example.com",
+        password="SellerPassword123!",
+        display_name="계측 E2E",
+        phone="010-7777-8888",
+        tenant_slug="guest1",
+        require_slug=True,
+    )
+    assert user_res.get("ok"), user_res
+    uid = user_res.get("user_id") or (user_res.get("user") or {}).get("id")
+    assert tenant_provisioning.provision_tenant_for_user(uid, base_dir=tenant_provisioning.PROJECT_ROOT).get("ok")
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--autoplay-policy=no-user-gesture-required"])
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        studio_page = context.new_page()
+        mobile_page = context.new_page()
+        studio_errors, mobile_errors = [], []
+        studio_page.on("pageerror", lambda e: studio_errors.append(str(e)))
+        mobile_page.on("pageerror", lambda e: mobile_errors.append(str(e)))
+        try:
+            studio_page.goto(f"{base_url}/auth/login", wait_until="domcontentloaded")
+            studio_page.fill('input[name="login_id"], #login_id', "tel_e2e_owner")
+            studio_page.fill('input[name="password"], #password', "SellerPassword123!")
+            with studio_page.expect_navigation(wait_until="domcontentloaded"):
+                studio_page.click('button[type="submit"]')
+
+            studio_page.goto(f"{base_url}/guest1/obs/live-studio", wait_until="domcontentloaded")
+            studio_page.wait_for_selector("#monitorLiveRxStrip", timeout=10000)
+
+            mobile_page.add_init_script(_fake_landscape_hal_init_script())
+            mobile_page.goto(f"{base_url}/guest1/obs/host/mobile", wait_until="domcontentloaded")
+            mobile_page.wait_for_selector("#btnMobileHostCamToggle", timeout=10000)
+            mobile_page.click("#btnMobileHostCamToggle")
+
+            studio_page.wait_for_function(
+                """() => {
+                    const resEl = document.getElementById('rxStripResVal');
+                    const fpsEl = document.getElementById('rxStripFpsVal');
+                    const spdEl = document.getElementById('rxStripSpeedVal');
+                    const tel = window.__getStudioVideoTelemetry ? window.__getStudioVideoTelemetry() : null;
+                    const fpsM = fpsEl ? fpsEl.innerText.match(/([\\d.]+)\\s*FPS/) : null;
+                    return resEl && resEl.innerText === '1280×720'
+                        && fpsM && Number(fpsM[1]) > 5
+                        && spdEl && /Mbps|KB\\/s/.test(spdEl.innerText)
+                        && tel && tel.tx && tel.tx.fresh && tel.tx.helper_version === 'v6';
+                }""",
+                timeout=18000,
+            )
+
+            studio_page.click("#monitorLiveRxStrip")
+            studio_page.wait_for_selector("#diagSecMobileToStudio", state="visible", timeout=5000)
+            studio_page.wait_for_selector("#diagSecStudioToPlatforms", state="visible", timeout=5000)
+
+            diag_check = studio_page.evaluate(
+                """async () => {
+                    const txVer = document.getElementById('diagTxVersion')?.innerText || '';
+                    const txCap = document.getElementById('diagTxCaptureRes')?.innerText || '';
+                    const rxRes = document.getElementById('diagRxRes')?.innerText || '';
+                    const rxFps = document.getElementById('diagRxFps')?.innerText || '';
+                    const rollFps = document.getElementById('diagRoll60Fps')?.innerText || '';
+                    const ytCard = !!document.getElementById('diagPlatCardYt');
+                    const ttCard = !!document.getElementById('diagPlatCardTt');
+                    const igCard = !!document.getElementById('diagPlatCardIg');
+                    const report = await window.copyVideoTelemetryReport();
+                    return { txVer, txCap, rxRes, rxFps, rollFps, ytCard, ttCard, igCard, report };
+                }"""
+            )
+            assert "host_mobile" in diag_check["txVer"] and "v6" in diag_check["txVer"], diag_check
+            assert "1280×720" in diag_check["txCap"], diag_check
+            assert diag_check["rxRes"] == "1280×720", diag_check
+            assert "FPS" in diag_check["rxFps"], diag_check
+            assert "최저" in diag_check["rollFps"], diag_check
+            assert diag_check["ytCard"] and diag_check["ttCard"] and diag_check["igCard"], diag_check
+            assert "① 모바일 폰 → OBS 스튜디오" in diag_check["report"], diag_check
+            assert "② OBS 스튜디오 → 플랫폼" in diag_check["report"], diag_check
+            assert studio_errors == [], f"studio pageerrors: {studio_errors}"
+            assert mobile_errors == [], f"mobile pageerrors: {mobile_errors}"
+        finally:
+            context.close()
             browser.close()
