@@ -992,3 +992,87 @@ def test_mobile_cam_and_remote_cam_unified_plan_portrait_webrtc_e2e(isolated_ser
         finally:
             context.close()
             browser.close()
+
+
+def test_studio_viewport_fit_across_tablet_and_125pct_dpi_widths(isolated_server):
+    """Verify 100dvh, mid-width compact header (1421px-1680px), non-1920px .monitor-iframe,
+    and 0px horizontal/vertical clipping across tablet & 125% DPI desktop viewports."""
+    css_path = os.path.join(ROOT_DIR, "static", "css", "unified_studio.css")
+    with open(css_path, "r", encoding="utf-8") as fp:
+        css_text = fp.read()
+    assert "height: 100dvh;" in css_text
+    assert "@media (min-width: 1421px) and (max-width: 1680px)" in css_text
+    iframe_block = re.search(r"\.monitor-iframe\s*\{[^}]+\}", css_text)
+    assert iframe_block and "1920px" not in iframe_block.group(0), iframe_block.group(0) if iframe_block else None
+
+    base_url, _ = isolated_server
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            for vw, vh in [(1280, 653), (1440, 740), (1536, 740)]:
+                context = browser.new_context(
+                    viewport={"width": vw, "height": vh},
+                    device_scale_factor=1.25,
+                    is_mobile=True,
+                    has_touch=True,
+                )
+                page = context.new_page()
+                try:
+                    _login_admin(page, base_url)
+                    page.goto(f"{base_url}/live-studio", wait_until="domcontentloaded")
+                    page.wait_for_selector("#unifiedWorkspace", timeout=10000)
+                    page.wait_for_timeout(300)
+                    page.evaluate(
+                        """() => {
+                            const la = document.getElementById('btnLocalAgentZeroTrafficBadge');
+                            if (la) {
+                                la.style.display = 'inline-flex';
+                                la.innerHTML = '<span class="agent-badge-short">🚀 로컬 에이전트</span><span class="header-badge-text-full"> 실행 (트래픽 0원)</span>';
+                            }
+                            const hc = document.getElementById('historyCountBadge');
+                            if (hc) hc.innerText = '16';
+                            const pl = document.getElementById('quickSelectedProductLabel');
+                            if (pl) pl.innerText = '#2 히말라야 핑크 솔트';
+                            const sc = document.getElementById('activeSceneBadge');
+                            if (sc) sc.innerText = '상품 소개';
+                            const bg = document.getElementById('currentBgModeLabel');
+                            if (bg) bg.innerText = '배경: 카메라/화면';
+                        }"""
+                    )
+                    page.wait_for_timeout(150)
+                    geom = page.evaluate(
+                        """() => {
+                            const iw = window.innerWidth;
+                            const ih = window.innerHeight;
+                            const docSw = document.documentElement.scrollWidth;
+                            const moreBtn = document.getElementById('btnHeaderMoreMenu');
+                            const reloadBtn = document.querySelector('#panelObsStudio .monitor-top-bar button');
+                            const sceneBtn = document.getElementById('btnScenePresetPopover');
+                            const chatInput = document.getElementById('liveChatMessageInput');
+                            const tabs = document.querySelector('#panelObsStudio .controls-pane .studio-tabs');
+                            const badgeFull = document.querySelector('#btnLocalAgentZeroTrafficBadge .header-badge-text-full');
+                            return {
+                                iw,
+                                ih,
+                                docSw,
+                                moreRight: moreBtn ? moreBtn.getBoundingClientRect().right : -1,
+                                reloadRight: reloadBtn ? reloadBtn.getBoundingClientRect().right : -1,
+                                sceneRight: sceneBtn ? sceneBtn.getBoundingClientRect().right : -1,
+                                chatBottom: chatInput ? chatInput.getBoundingClientRect().bottom : -1,
+                                tabsBottom: tabs ? tabs.getBoundingClientRect().bottom : -1,
+                                badgeFullDisplay: badgeFull ? getComputedStyle(badgeFull).display : 'missing',
+                            };
+                        }"""
+                    )
+                    assert geom["docSw"] <= geom["iw"], f"{vw}x{vh}: {geom}"
+                    assert geom["moreRight"] <= geom["iw"] + 1, f"{vw}x{vh}: {geom}"
+                    assert geom["reloadRight"] <= geom["iw"] + 1, f"{vw}x{vh}: {geom}"
+                    assert geom["sceneRight"] <= geom["iw"] + 1, f"{vw}x{vh}: {geom}"
+                    assert geom["chatBottom"] <= geom["ih"] + 1, f"{vw}x{vh}: {geom}"
+                    assert geom["tabsBottom"] <= geom["ih"] + 1, f"{vw}x{vh}: {geom}"
+                    if vw == 1536:
+                        assert geom["badgeFullDisplay"] == "none", geom
+                finally:
+                    context.close()
+        finally:
+            browser.close()
