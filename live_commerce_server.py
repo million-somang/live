@@ -8872,10 +8872,13 @@ def api_camera_webrtc_offer():
     if not offer:
         return jsonify({"status": "error", "message": "offer missing"}), 400
     try:
+        client_ip = str(request.remote_addr or "")
+        is_private_lan = client_ip.startswith(("192.168.", "10.", "172.", "127.0.0.1"))
         pc_lan_ip = get_local_ip()
         raw_sdp = str(offer.get("sdp") or "")
-        if pc_lan_ip and pc_lan_ip != "127.0.0.1" and raw_sdp:
-            # 서로 다른 공유기 서브넷(192.168.0.x <-> 192.168.1.x)에서 해석 불가능한 Chrome mDNS(.local) 후보를 PC 실제 IP로 치환
+        if is_private_lan and pc_lan_ip and pc_lan_ip != "127.0.0.1" and raw_sdp:
+            # 동일 사설 LAN 환경에서만 Chrome mDNS(.local) 후보를 PC 실제 LAN IP로 치환
+            # (클라우드 공인 인터넷 접속 시 사설 VPC IP 치환은 coturn denied-peer-ip 차단 유발!)
             raw_sdp = re.sub(r'[a-fA-F0-9\-]{8,}\.local', pc_lan_ip, raw_sdp)
             offer["sdp"] = raw_sdp
     except Exception:

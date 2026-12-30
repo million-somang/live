@@ -2542,6 +2542,9 @@
                 pc.onconnectionstatechange = () => cleanupHostWebRtcPeers();
                 pc.oniceconnectionstatechange = () => cleanupHostWebRtcPeers();
 
+                // Unified Plan: setRemoteDescription FIRST before addTrack/preferH264 so transceivers match cleanly
+                await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
+
                 let hasHighResVideo = false;
                 localMediaStream.getVideoTracks().forEach((track) => {
                     const sender = pc.addTrack(track, localMediaStream);
@@ -2567,20 +2570,40 @@
                     window.LiveBridgeWebRtcHelper.preferH264OnPeer(pc);
                 }
 
-                await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
-                const answer = await pc.createAnswer();
-                if (answer && answer.sdp && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp === 'function') {
-                    answer.sdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(answer.sdp, { highRes: hasHighResVideo });
+                const rawAnswer = await pc.createAnswer();
+                let finalAnswer = rawAnswer;
+                if (rawAnswer && rawAnswer.sdp && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp === 'function') {
+                    const boostedSdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(rawAnswer.sdp, { highRes: hasHighResVideo });
+                    finalAnswer = { type: rawAnswer.type, sdp: boostedSdp };
                 }
-                await pc.setLocalDescription(answer);
+                try {
+                    await pc.setLocalDescription(finalAnswer);
+                } catch (sdpErr) {
+                    await pc.setLocalDescription(rawAnswer);
+                }
                 await new Promise((resolve) => {
                     if (pc.iceGatheringState === 'complete') return resolve();
-                    const timer = setTimeout(resolve, 2500);
-                    pc.onicegatheringstatechange = () => {
-                        if (pc.iceGatheringState === 'complete') {
-                            clearTimeout(timer);
-                            resolve();
+                    let done = false;
+                    let relayTimer = null;
+                    const finish = () => {
+                        if (done) return;
+                        done = true;
+                        clearTimeout(timer);
+                        if (relayTimer) clearTimeout(relayTimer);
+                        resolve();
+                    };
+                    const timer = setTimeout(finish, 3500);
+                    pc.onicecandidate = (ev) => {
+                        if (!ev || !ev.candidate) {
+                            finish();
+                            return;
                         }
+                        if (ev.candidate.type === 'relay' || String(ev.candidate.candidate || '').includes(' typ relay')) {
+                            if (!relayTimer) relayTimer = setTimeout(finish, 400);
+                        }
+                    };
+                    pc.onicegatheringstatechange = () => {
+                        if (pc.iceGatheringState === 'complete') finish();
                     };
                 });
                 if (!isLocalCameraActive || isPageUnloading || hostWebRtcPeers.get(peerId) !== pc) return;
@@ -2680,13 +2703,10 @@
                 scheduleCameraFrameUpload();
                 return;
             }
-            if (hostWebRtcConnectedCount === 0 && Date.now() < hostWebRtcNegotiatingUntil) {
-                scheduleCameraFrameUpload();
-                return;
-            }
+            const isNegotiating = (hostWebRtcConnectedCount === 0 && Date.now() < hostWebRtcNegotiatingUntil);
             const targetIntervalMs = hostWebRtcConnectedCount > 0
                 ? HOST_WEBRTC_KEEPALIVE_INTERVAL_MS
-                : (document.visibilityState === 'visible' ? HOST_FALLBACK_FRAME_INTERVAL_MS : 250);
+                : (isNegotiating ? 250 : (document.visibilityState === 'visible' ? HOST_FALLBACK_FRAME_INTERVAL_MS : 250));
             const nowMs = (typeof performance !== 'undefined' && typeof performance.now === 'function')
                 ? performance.now()
                 : Date.now();

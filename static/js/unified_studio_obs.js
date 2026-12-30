@@ -643,12 +643,27 @@
             await pc.setLocalDescription(offer);
             await new Promise((resolve) => {
                 if (pc.iceGatheringState === 'complete') return resolve();
-                const timer = setTimeout(resolve, 2500);
-                pc.onicegatheringstatechange = () => {
-                    if (pc.iceGatheringState === 'complete') {
-                        clearTimeout(timer);
-                        resolve();
+                let done = false;
+                let relayTimer = null;
+                const finish = () => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(timer);
+                    if (relayTimer) clearTimeout(relayTimer);
+                    resolve();
+                };
+                const timer = setTimeout(finish, 3500);
+                pc.onicecandidate = (ev) => {
+                    if (!ev || !ev.candidate) {
+                        finish();
+                        return;
                     }
+                    if (ev.candidate.type === 'relay' || String(ev.candidate.candidate || '').includes(' typ relay')) {
+                        if (!relayTimer) relayTimer = setTimeout(finish, 500);
+                    }
+                };
+                pc.onicegatheringstatechange = () => {
+                    if (pc.iceGatheringState === 'complete') finish();
                 };
             });
 
@@ -678,9 +693,15 @@
                     return;
                 }
                 try {
-                    const { ok, data } = await safeFetchJson(resolveCameraUrl('/api/camera/webrtc/answer/' + peerId));
+                    const { ok, data } = await safeFetchJson(resolveCameraUrl('/api/camera/webrtc/answer/' + peerId, activeMainCam));
                     if (ok && data.status === 'answered' && data.sdp) {
-                        await pc.setRemoteDescription(new RTCSessionDescription({ type: data.type || 'answer', sdp: data.sdp }));
+                        try {
+                            await pc.setRemoteDescription(new RTCSessionDescription({ type: data.type || 'answer', sdp: data.sdp }));
+                        } catch (sdpErr) {
+                            console.warn('[WebRTC] setRemoteDescription failed:', sdpErr);
+                            stopStudioMobileWebRtc();
+                            return;
+                        }
                         setTimeout(() => {
                             activateStudioWebRtcVideoIfReady();
                             if (studioWebRtcPc === pc && !connected) {
@@ -1248,8 +1269,28 @@
             const tick = () => {
                 cleanupDeadLocalWebcamStreams();
                 const localWc = camSlot === 1 ? cam1LocalWebcamStream : cam2LocalWebcamStream;
-                if (!localWc && !loading && document.visibilityState !== 'hidden') {
+                const activeCamNow = Number(camSwitcherState.active_main_cam || 1);
+                const isMainCam = camSlot === activeCamNow;
+                const mainVideoEl = document.getElementById('monitorVideo');
+                const mainHasLiveWebRtc = Boolean(
+                    isMainCam
+                    && mainVideoEl
+                    && mainVideoEl.srcObject
+                    && mainVideoEl.style.display !== 'none'
+                    && mainVideoEl.readyState >= 2
+                    && mainVideoEl.videoWidth > 0
+                    && _isMediaStreamLive(mainVideoEl.srcObject)
+                );
+                if (!localWc && !loading && !mainHasLiveWebRtc && document.visibilityState !== 'hidden') {
                     loading = true;
+                    let settled = false;
+                    const done = () => {
+                        if (settled) return;
+                        settled = true;
+                        clearTimeout(watchdogId);
+                        loading = false;
+                    };
+                    const watchdogId = setTimeout(done, 3000);
                     const rawUrl = `/api/camera/latest-frame?cam=${camSlot}&t=${Date.now()}`;
                     const nextUrl = typeof global.resolveStudioCameraUrl === 'function' ? global.resolveStudioCameraUrl(rawUrl, camSlot) : rawUrl;
                     const pre = new Image();
@@ -1285,12 +1326,12 @@
                                 }
                             }
                         } catch (err) {}
-                        loading = false;
+                        done();
                     };
-                    pre.onerror = () => { loading = false; };
+                    pre.onerror = done;
                     pre.src = nextUrl;
                 }
-                setTimeout(tick, 120);
+                setTimeout(tick, isMainCam ? 45 : 250);
             };
             tick();
         }

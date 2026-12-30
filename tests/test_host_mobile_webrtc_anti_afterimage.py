@@ -85,7 +85,7 @@ def test_studio_auto_webrtc_retry_and_cache_buster():
     assert proc.returncode == 0, f"JS syntax error in unified_studio_obs.js: {proc.stderr}"
 
     studio_html = _read(STUDIO_HTML_PATH)
-    assert "unified_studio_obs.js?v=20261230e" in studio_html
+    assert "unified_studio_obs.js?v=20261230f" in studio_html
 
 
 def test_nonblocking_ssl_server_avoids_accept_thread_blocking():
@@ -94,3 +94,18 @@ def test_nonblocking_ssl_server_avoids_accept_thread_blocking():
     assert "do_handshake_on_connect=False" in srv_src
     assert "request.do_handshake()" in srv_src
     assert "request_queue_size = 128" in srv_src
+
+
+def test_zero_fps_freeze_guards_present():
+    beauty_js = _read(os.path.join(ROOT_DIR, "static", "js", "studio_beauty_filter.js"))
+    assert "aiCanvas" in beauty_js
+    assert "imgSrcKey" in beauty_js
+    assert "slowInferStreak" in beauty_js
+
+    obs_js = _read(STUDIO_JS_PATH)
+    assert "let settled = false;" in obs_js
+    assert "isMainCam ? 45 : 250" in obs_js
+
+    hm_html = _read(HOST_MOBILE_PATH)
+    assert "isNegotiating ? 250" in hm_html
+    assert hm_html.index("pc.setRemoteDescription(new RTCSessionDescription(offerSdp))") < hm_html.index("pc.addTrack(track, localMediaStream)")

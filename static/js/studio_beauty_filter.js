@@ -189,15 +189,22 @@
         let segmenter = null;
         let segInitStarted = false;
         let offlineFallback = false;
-        let inferIntervalMs = (typeof navigator !== 'undefined' && (Number(navigator.hardwareConcurrency) || 4) < 4) ? 66 : 33;
-        let lastInferTs = 0;
+        let aiAutoPaused = false;
+        let slowInferStreak = 0;
+        let faceIntervalMs = 100;
+        let bodyIntervalMs = 260;
+        let lastFaceInferTs = 0;
+        let lastBodyInferTs = 0;
+        let lastVideoTs = 0;
+        let aiCanvas = null;
+        let aiCtx = null;
         let smoothedFace = null;
         let smoothedBody = null;
         let personMaskBytes = null;
         let personMaskW = 0;
         let personMaskH = 0;
         let personMaskVersion = 0;
-        let status = 'idle'; // 'idle' | 'loading' | 'active_face' | 'active_all' | 'offline_fallback'
+        let status = 'idle'; // 'idle' | 'loading' | 'active_face' | 'active_all' | 'gpu_light_mode' | 'offline_fallback'
 
         async function loadVisionModule() {
             if (offlineFallback) return null;
@@ -304,22 +311,47 @@
             const wantFace = hasFaceWarp(profile);
             const wantBody = hasBodyWarp(profile);
             if (!wantFace && !wantBody) return;
+            if (offlineFallback || aiAutoPaused) return;
             if (wantFace && !faceLandmarker && !faceInitStarted && !offlineFallback) ensureFaceLoaded();
             if (wantBody && (!poseLandmarker || !segmenter) && !offlineFallback) ensureBodyLoaded();
-            if (offlineFallback) return;
-            if ((nowMs - lastInferTs) < inferIntervalMs) return;
             if (!sourceEl) return;
             const sw = sourceEl.videoWidth || sourceEl.naturalWidth || sourceEl.width || 0;
             const sh = sourceEl.videoHeight || sourceEl.naturalHeight || sourceEl.height || 0;
             if (sw < 64 || sh < 64) return;
 
-            lastInferTs = nowMs;
+            const runFace = Boolean(wantFace && faceLandmarker && (nowMs - lastFaceInferTs) >= faceIntervalMs);
+            const runBody = Boolean(!runFace && wantBody && (poseLandmarker || segmenter) && (nowMs - lastBodyInferTs) >= bodyIntervalMs);
+            if (!runFace && !runBody) return;
+
+            // Downsample to compact offscreen canvas (~12x fewer pixels than 540x960)
+            const isPortrait = sh >= sw;
+            const aw = isPortrait ? 160 : 284;
+            const ah = isPortrait ? 284 : 160;
+            if (!aiCanvas && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+                aiCanvas = document.createElement('canvas');
+                aiCtx = aiCanvas.getContext('2d', { alpha: false });
+            }
+            let inferInput = sourceEl;
+            if (aiCanvas && aiCtx) {
+                if (aiCanvas.width !== aw || aiCanvas.height !== ah) {
+                    aiCanvas.width = aw;
+                    aiCanvas.height = ah;
+                }
+                aiCtx.drawImage(sourceEl, 0, 0, aw, ah);
+                inferInput = aiCanvas;
+            }
+
+            const tsInt = Math.max(lastVideoTs + 1, Math.floor(nowMs));
+            lastVideoTs = tsInt;
+            if (runFace) lastFaceInferTs = nowMs;
+            if (runBody) lastBodyInferTs = nowMs;
+
             const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : nowMs;
             const alpha = 0.42;
 
             try {
-                if (wantFace && faceLandmarker) {
-                    const res = faceLandmarker.detectForVideo(sourceEl, nowMs);
+                if (runFace && faceLandmarker) {
+                    const res = faceLandmarker.detectForVideo(inferInput, tsInt);
                     const lm = res && res.faceLandmarks && res.faceLandmarks[0];
                     if (lm && lm.length >= 460) {
                         const center = lm[4] || lm[1];
@@ -364,8 +396,8 @@
                     }
                 }
 
-                if (wantBody && poseLandmarker) {
-                    const pRes = poseLandmarker.detectForVideo(sourceEl, nowMs);
+                if (runBody && poseLandmarker) {
+                    const pRes = poseLandmarker.detectForVideo(inferInput, tsInt);
                     const plm = pRes && pRes.landmarks && pRes.landmarks[0];
                     if (plm && plm.length >= 25) {
                         const shL = plm[11], shR = plm[12], hpL = plm[23], hpR = plm[24];
@@ -385,8 +417,8 @@
                     }
                 }
 
-                if (wantBody && segmenter) {
-                    const sRes = segmenter.segmentForVideo(sourceEl, nowMs);
+                if (runBody && segmenter) {
+                    const sRes = segmenter.segmentForVideo(inferInput, tsInt);
                     const mask = sRes && sRes.confidenceMasks && sRes.confidenceMasks[0];
                     if (mask && typeof mask.getAsFloat32Array === 'function') {
                         const mw = mask.width || 0;
@@ -419,9 +451,19 @@
 
             const t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : nowMs;
             const inferMs = t1 - t0;
-            if (inferMs > 30) inferIntervalMs = 100;
-            else if (inferMs > 18) inferIntervalMs = 66;
-            else inferIntervalMs = 33;
+            if (inferMs > 45) {
+                slowInferStreak += 1;
+                faceIntervalMs = 200;
+                bodyIntervalMs = 500;
+                if (slowInferStreak >= 3) {
+                    aiAutoPaused = true;
+                    status = 'gpu_light_mode';
+                }
+            } else {
+                slowInferStreak = Math.max(0, slowInferStreak - 1);
+                faceIntervalMs = inferMs > 25 ? 140 : 100;
+                bodyIntervalMs = inferMs > 25 ? 360 : 260;
+            }
         }
 
         function getFaceState(nowMs) {
@@ -905,21 +947,22 @@
             const sharpen = Number(o.sharpenStrength || 0);
             const bypass = Boolean(o.bypass);
             const videoTime = (typeof sourceEl.currentTime === 'number' && Number.isFinite(sourceEl.currentTime)) ? sourceEl.currentTime : -1;
+            const imgSrcKey = (videoTime < 0 && typeof sourceEl.src === 'string') ? (sourceEl.currentSrc || sourceEl.src || '') : '';
 
-            // Single-pass frame cache: skip redundant GPU re-render for same video frame within 40ms
+            // Single-pass frame cache: skip redundant GPU/AI re-render for same video or <img> frame
+            const sameFrame = (videoTime >= 0 && lastRenderMeta && lastRenderMeta.videoTime === videoTime && (nowMs - lastRenderMeta.ts) < 40)
+                || Boolean(imgSrcKey && lastRenderMeta && lastRenderMeta.imgSrcKey === imgSrcKey);
             if (
                 !bypass
                 && lastRenderMeta
                 && lastRenderMeta.srcEl === sourceEl
-                && videoTime >= 0
-                && lastRenderMeta.videoTime === videoTime
+                && sameFrame
                 && lastRenderMeta.w === targetW
                 && lastRenderMeta.h === targetH
                 && lastRenderMeta.rev === profile.rev
                 && lastRenderMeta.mirror === mirror
                 && lastRenderMeta.sharpen === sharpen
                 && lastRenderMeta.bypass === bypass
-                && (nowMs - lastRenderMeta.ts) < 40
             ) {
                 return glCanvas;
             }
@@ -1068,6 +1111,7 @@
                 lastRenderMeta = {
                     srcEl: sourceEl,
                     videoTime: videoTime,
+                    imgSrcKey: imgSrcKey,
                     w: targetW,
                     h: targetH,
                     rev: profile.rev,

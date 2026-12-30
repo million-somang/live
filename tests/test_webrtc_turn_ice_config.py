@@ -133,7 +133,8 @@ def test_all_four_webrtc_clients_wired_with_ice_config_and_keepalive():
         obs_js = fp.read()
     assert "/api/camera/webrtc/ice-config" in obs_js
     assert "const MAX_STUDIO_WEBRTC_ATTEMPTS = 4;" in obs_js
-    assert "setTimeout(resolve, 2500);" in obs_js
+    assert "setTimeout(finish, 3500);" in obs_js
+    assert "typ relay" in obs_js
     assert "TURN 릴레이" in obs_js
 
     with open(os.path.join(ROOT_DIR, "templates", "mobile_cam.html"), "r", encoding="utf-8") as fp:
