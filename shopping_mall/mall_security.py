@@ -13,6 +13,7 @@ import html as _html
 from html.parser import HTMLParser
 import base64
 import hashlib
+import ipaddress
 import secrets
 from threading import RLock
 from typing import Any, Optional
@@ -311,12 +312,122 @@ class SlidingWindowRateLimiter:
 rate_limiter = SlidingWindowRateLimiter()
 
 
-def apply_security_headers(response, allow_framing: bool = False):
+def _is_loopback_or_private_ip(ip_str: str) -> bool:
+    s = str(ip_str or "").strip().strip("[]").lower()
+    if not s:
+        return False
+    if s == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(s)
+        return bool(addr.is_loopback or addr.is_private)
+    except ValueError:
+        return False
+
+
+def _origin_from_url(url_str: str) -> str:
+    s = str(url_str or "").strip()
+    if not s:
+        return ""
+    try:
+        parsed = urlparse(s)
+    except Exception:
+        return ""
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return f"{scheme}://{parsed.netloc.lower()}"
+
+
+def is_trusted_cors_origin(origin: str, request_host_url: str = "", extra_origins=None) -> bool:
+    norm_origin = _origin_from_url(origin)
+    if not norm_origin:
+        return False
+    parsed = urlparse(norm_origin)
+    scheme = (parsed.scheme or "").lower()
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        return False
+
+    req_origin = _origin_from_url(request_host_url)
+    if req_origin and norm_origin == req_origin:
+        return True
+
+    if _is_loopback_or_private_ip(hostname):
+        return True
+
+    if scheme == "https" and (hostname.endswith(".lhr.life") or hostname.endswith(".localhost.run")):
+        return True
+
+    allowed_set = set()
+    for env_key in ("STUDIO_PUBLIC_URL", "MALL_PUBLIC_URL", "PLATFORM_PUBLIC_URL"):
+        env_orig = _origin_from_url(os.getenv(env_key, ""))
+        if env_orig:
+            allowed_set.add(env_orig)
+    raw_extra = (os.getenv("CORS_ALLOWED_ORIGINS") or "").split(",")
+    for item in raw_extra:
+        env_orig = _origin_from_url(item)
+        if env_orig:
+            allowed_set.add(env_orig)
+    if extra_origins:
+        for item in extra_origins:
+            ex_orig = _origin_from_url(item)
+            if ex_orig:
+                allowed_set.add(ex_orig)
+
+    return norm_origin in allowed_set
+
+
+def get_trusted_client_ip(req_obj) -> str:
+    remote = str(getattr(req_obj, "remote_addr", "") or "").strip()
+    trust_proxy = str(os.getenv("TRUST_PROXY_HEADERS") or "").strip().lower() in ("1", "true", "yes", "on")
+    if trust_proxy and _is_loopback_or_private_ip(remote):
+        headers = getattr(req_obj, "headers", None)
+        if headers is not None:
+            xff = str(headers.get("X-Forwarded-For") or "").strip()
+            if xff:
+                first = xff.split(",")[0].strip()
+                if first:
+                    return first
+            real_ip = str(headers.get("X-Real-IP") or "").strip()
+            if real_ip:
+                return real_ip
+    return remote or "unknown"
+
+
+def apply_security_headers(
+    response,
+    allow_framing: bool = False,
+    is_sensitive: bool = False,
+    allow_media_devices: bool = False,
+):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("X-XSS-Protection", "1; mode=block")
+    if allow_media_devices:
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(self), microphone=(self), geolocation=(), payment=(), usb=()",
+        )
+    else:
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        )
     if not allow_framing:
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "base-uri 'self'; object-src 'none'; frame-ancestors 'self'",
+        )
+    else:
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "base-uri 'self'; object-src 'none'",
+        )
+    if is_sensitive:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+        response.headers["Pragma"] = "no-cache"
     return response
 
 

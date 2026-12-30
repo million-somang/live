@@ -155,7 +155,7 @@ def admin_login():
             return redirect(url_for("admin_bp.admin_dashboard"))
         return render_template("admin/login.html", error=None)
 
-    ip_addr = str(request.remote_addr or "unknown")
+    ip_addr = security_core.get_trusted_client_ip(request)
     allowed, retry_sec = security_core.rate_limiter.check("admin_login", ip_addr, max_requests=10, window_sec=60.0)
     if not allowed:
         msg = f"로그인 시도가 너무 많습니다. {retry_sec}초 후 다시 시도해 주세요."
@@ -303,7 +303,7 @@ def admin_api_user_status():
     raw_role = data.get("role")
     new_role = str(raw_role).strip() if isinstance(raw_role, str) and raw_role.strip() else None
     actor = admin_user.get("username", "admin")
-    ip_addr = str(request.remote_addr or "")
+    ip_addr = security_core.get_trusted_client_ip(request)
 
     if new_status == "APPROVED":
         target_user = database.get_studio_user_by_id(uid)

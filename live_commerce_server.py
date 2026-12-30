@@ -78,9 +78,10 @@ app.secret_key = security_core.load_or_create_secret_key(
 app.config["SESSION_COOKIE_NAME"] = "studio_sid"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = str(os.getenv("COOKIE_SECURE") or "").strip().lower() in ("1", "true", "yes", "on")
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=12)
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
-CORS(app)  # 브라우저 확장 프로그램(Social Stream Ninja) 및 외부 CSR 대시보드에서의 로컬 에이전트 전송 허용
+# 전역 와일드카드 CORS(app) 제거: _add_private_network_cors_headers()에서 신뢰 출처 화이트리스트 및 루프백 PNA만 허용
 app.register_blueprint(admin_bp)
 
 MAX_IMAGE_UPLOAD_BYTES = 16 * 1024 * 1024
@@ -356,6 +357,78 @@ def _is_studio_user_authorized_for_req_slug(u, req_slug: str) -> bool:
     return is_admin or (not u_slug)
 
 
+_HOT_MEDIA_PATHS = frozenset({
+    "/api/camera/frame",
+    "/api/camera/audio",
+    "/api/camera/stream",
+    "/api/camera/latest-frame",
+    "/api/camera/audio/pull",
+    "/api/remote-cam/frame",
+    "/api/remote-cam/audio",
+    "/api/remote-cam/latest-frame",
+    "/api/remote-cam/signal",
+})
+_tenant_cam_secret_cache_lock = threading.RLock()
+_tenant_cam_secret_cache = {}  # slug -> (secret_str, epoch_int, cached_at_float)
+_TENANT_CAM_SECRET_CACHE_TTL = 10.0
+
+
+def _get_tenant_cam_secret_cached(slug: str) -> str:
+    """미디어 핫패스(30fps 영상/12.5Hz 음성)에서 DB I/O를 제거하는 짧은 TTL 인메모리 캐시 (epoch 변경 시 즉시 무효화)."""
+    norm_slug = tenant_core.normalize_tenant_slug(slug)
+    if not norm_slug:
+        return ""
+    cur_epoch = tenant_runtime.get_tenant_token_epoch(norm_slug)
+    now_t = time.time()
+    g_tenant = getattr(g, "tenant", None) if has_request_context() else None
+    if g_tenant and tenant_core.normalize_tenant_slug(g_tenant.get("tenant_slug") or g_tenant.get("slug") or "") == norm_slug:
+        sec_from_g = str(g_tenant.get("cam_secret") or "").strip()
+        if sec_from_g:
+            with _tenant_cam_secret_cache_lock:
+                _tenant_cam_secret_cache[norm_slug] = (sec_from_g, cur_epoch, now_t)
+            return sec_from_g
+    with _tenant_cam_secret_cache_lock:
+        entry = _tenant_cam_secret_cache.get(norm_slug)
+        if entry and entry[1] == cur_epoch and (now_t - entry[2]) < _TENANT_CAM_SECRET_CACHE_TTL:
+            return entry[0]
+    t_row = database.get_tenant_by_slug(norm_slug)
+    sec_val = str((t_row or {}).get("cam_secret") or "").strip()
+    if sec_val:
+        with _tenant_cam_secret_cache_lock:
+            _tenant_cam_secret_cache[norm_slug] = (sec_val, cur_epoch, now_t)
+    else:
+        with _tenant_cam_secret_cache_lock:
+            _tenant_cam_secret_cache.pop(norm_slug, None)
+    return sec_val
+
+
+def _has_valid_agent_bridge_auth() -> bool:
+    """POST /api/agent/bridge-sync 전용 인증: 루프백, 공유 시크릿 상수 시간 비교, 또는 유효한 서명 cam_token."""
+    if _is_direct_loopback_request():
+        return True
+    req_sec = (
+        request.headers.get("X-Agent-Bridge-Secret")
+        or request.headers.get("X-Mall-Sync-Secret")
+        or request.headers.get("X-Webhook-Secret")
+        or ""
+    ).strip()
+    if req_sec:
+        candidates = [
+            (os.getenv("AGENT_BRIDGE_SECRET") or "").strip(),
+            (os.getenv("MALL_SYNC_SECRET") or "").strip(),
+            (os.getenv("WEBHOOK_SECRET") or "").strip(),
+        ]
+        t_row = getattr(g, "tenant", None) if has_request_context() else None
+        if t_row and t_row.get("sync_secret"):
+            candidates.append(str(t_row.get("sync_secret") or "").strip())
+        for cand in candidates:
+            if cand and security_core.constant_time_equals(cand, req_sec):
+                return True
+    if _has_valid_cam_access():
+        return True
+    return False
+
+
 def _has_valid_cam_access() -> bool:
     req_slug = _current_tenant_slug()
 
@@ -389,8 +462,7 @@ def _has_valid_cam_access() -> bool:
 
     if tok:
         if req_slug:
-            t_row = getattr(g, "tenant", None) or database.get_tenant_by_slug(req_slug)
-            cam_sec = str((t_row or {}).get("cam_secret") or "").strip()
+            cam_sec = _get_tenant_cam_secret_cached(req_slug)
             payload = security_core.verify_signed_token(cam_sec, "cam_pair", tok) if cam_sec else None
         else:
             payload = security_core.verify_signed_token(app.secret_key, "cam_pair", tok)
@@ -689,8 +761,13 @@ def _studio_security_gateway():
         if path == "/api/agent/health":
             return None
     if path == "/api/agent/bridge-sync" and request.method == "POST":
-        if request.headers.get("X-Local-Agent-Bridge") == "1" or request.args.get("agent_bridge") == "1":
-            return None
+        if not _has_valid_agent_bridge_auth():
+            return jsonify({
+                "status": "error",
+                "code": "AGENT_BRIDGE_FORBIDDEN",
+                "message": "로컬 에이전트 브릿지 인증이 필요합니다.",
+            }), 403
+        return None
 
     # 3-2. 클라우드 CSR 스튜디오 ↔ 로컬 PC 에이전트(127.0.0.1) 직결 브릿지 요청 허용 (서버 영상 트래픽 0바이트 모드)
     if _is_direct_loopback_request() and (
@@ -926,23 +1003,83 @@ def _teardown_obs_tenant_context(exc=None):
 
 @app.after_request
 def _add_private_network_cors_headers(response):
-    """보안 응답 헤더, CSRF 스크립트 자동 주입 및 Private Network Access(PNA) / CORS 허용"""
-    response.headers["Access-Control-Allow-Private-Network"] = "true"
-    origin = request.headers.get("Origin")
-    if origin:
+    """보안 응답 헤더, 화이트리스트 CORS, 루프백 PNA 및 CSRF 스크립트 자동 주입"""
+    path = request.path or ""
+    origin = (request.headers.get("Origin") or "").strip()
+    _is_pna_bridge_path = any(
+        path.startswith(p)
+        for p in (
+            "/api/agent/",
+            "/api/camera/",
+            "/api/audio/",
+            "/api/youtube/",
+            "/api/tiktok/",
+            "/api/instagram/",
+            "/api/overlay/",
+            "/api/broadcast/",
+        )
+    )
+    _req_pna = (
+        request.headers.get("Access-Control-Request-Private-Network") == "true"
+        or request.headers.get("X-Local-Agent-Bridge") == "1"
+        or request.args.get("agent_bridge") == "1"
+    )
+    _is_loopback_pna = _is_direct_loopback_request() and _is_pna_bridge_path and _req_pna
+    trusted_origin = bool(origin) and security_core.is_trusted_cors_origin(origin, request.host_url)
+
+    if trusted_origin:
         response.headers["Access-Control-Allow-Origin"] = origin
         response.headers["Access-Control-Allow-Credentials"] = "true"
         response.headers["Vary"] = "Origin"
-    elif "Access-Control-Allow-Origin" not in response.headers:
-        response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, PATCH, OPTIONS"
-    response.headers["Access-Control-Allow-Headers"] = (
-        "Content-Type, Authorization, X-CSRF-Token, X-Requested-With, "
-        "X-Local-Agent-Bridge, X-Broadcast-Slot, X-Studio-Client-Id, X-Overlay-Rev, X-Overlay-Force, X-Cam-Token, X-Overlay-Token, If-None-Match"
-    )
+    elif _is_loopback_pna and origin:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers.pop("Access-Control-Allow-Credentials", None)
+        response.headers["Vary"] = "Origin"
+    elif origin:
+        response.headers.pop("Access-Control-Allow-Origin", None)
+        response.headers.pop("Access-Control-Allow-Credentials", None)
 
-    allow_frame = request.path.startswith("/overlay/") or request.path.startswith("/cam")
-    security_core.apply_security_headers(response, allow_framing=allow_frame)
+    if _is_loopback_pna or (trusted_origin and request.headers.get("Access-Control-Request-Private-Network") == "true"):
+        response.headers["Access-Control-Allow-Private-Network"] = "true"
+    if trusted_origin or _is_loopback_pna:
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, PATCH, OPTIONS"
+        response.headers["Access-Control-Allow-Headers"] = (
+            "Content-Type, Authorization, X-CSRF-Token, X-Requested-With, "
+            "X-Local-Agent-Bridge, X-Agent-Bridge-Secret, X-Broadcast-Slot, X-Studio-Client-Id, "
+            "X-Overlay-Rev, X-Overlay-Force, X-Cam-Token, X-Overlay-Token, If-None-Match"
+        )
+
+    allow_frame = path.startswith("/overlay/") or path.startswith("/cam") or path.startswith("/remote-cam")
+    allow_media = any(
+        path.startswith(p)
+        for p in (
+            "/overlay/studio",
+            "/obs-studio",
+            "/studio",
+            "/live-studio",
+            "/broadcast",
+            "/cam",
+            "/remote-cam",
+            "/host",
+            "/api/camera",
+            "/api/remote-cam",
+        )
+    )
+    is_sensitive = (
+        path in ("/admin", "/auth/login", "/auth/register")
+        or any(
+            path.startswith(p)
+            for p in ("/admin/", "/api/admin/", "/api/orders", "/api/broadcast/", "/api/agent/cloud-config")
+        )
+    )
+    security_core.apply_security_headers(
+        response,
+        allow_framing=allow_frame,
+        is_sensitive=is_sensitive,
+        allow_media_devices=allow_media,
+    )
+    if path in _HOT_MEDIA_PATHS:
+        return response
     if not request.path.startswith("/api/") and not request.path.startswith("/admin/api/"):
         csrf_val = ""
         if request.path == "/admin" or request.path.startswith("/admin/"):
@@ -1012,8 +1149,7 @@ def _add_private_network_cors_headers(response):
                 except Exception:
                     tx_len = 0
         tx_b = int(tx_len or 0) + 160
-        fwd_ip = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
-        c_ip = fwd_ip or str(request.remote_addr or "unknown")
+        c_ip = security_core.get_trusted_client_ip(request)
         ua = request.headers.get("User-Agent") or ""
         security_core.traffic_monitor.record_request(
             method=request.method,
@@ -2673,7 +2809,7 @@ def studio_auth_login():
             return redirect(url_for("studio_auth_pending"))
         return render_template("studio_auth.html", mode="login", next_url=explicit_next or "/portal")
 
-    ip_addr = str(request.remote_addr or "unknown")
+    ip_addr = security_core.get_trusted_client_ip(request)
     allowed, retry_sec = security_core.rate_limiter.check("studio_login", ip_addr, max_requests=10, window_sec=60.0)
     if not allowed:
         return render_template(
@@ -2731,7 +2867,7 @@ def studio_auth_register():
     if request.method == 'GET':
         return render_template("studio_auth.html", mode="register", form_data={})
 
-    ip_addr = str(request.remote_addr or "unknown")
+    ip_addr = security_core.get_trusted_client_ip(request)
     allowed, retry_sec = security_core.rate_limiter.check("studio_register", ip_addr, max_requests=8, window_sec=60.0)
     if not allowed:
         return render_template(
@@ -3120,10 +3256,7 @@ def _has_local_gui_display() -> bool:
 
 def _extract_outbound_client_ip() -> str:
     try:
-        xff = str(request.headers.get("X-Forwarded-For") or "").strip()
-        if xff:
-            return xff.split(",")[0].strip()
-        return str(request.remote_addr or "").strip()
+        return security_core.get_trusted_client_ip(request)
     except Exception:
         return ""
 
@@ -7390,6 +7523,15 @@ def api_agent_bridge_sync():
         return err
     rep_local_ip = str(data.get("local_ip") or "").strip()
     rep_pc_ip = str(data.get("pc_ip") or rep_local_ip).strip()
+    import ipaddress as _ipaddr
+    for _lbl, _ip_val in (("local_ip", rep_local_ip), ("pc_ip", rep_pc_ip)):
+        if _ip_val:
+            try:
+                _parsed_ip = _ipaddr.ip_address(_ip_val)
+                if _parsed_ip.version != 4:
+                    return jsonify({"status": "error", "message": f"{_lbl} 값은 유효한 IPv4 주소여야 합니다."}), 400
+            except ValueError:
+                return jsonify({"status": "error", "message": f"{_lbl} 값은 유효한 IPv4 주소여야 합니다."}), 400
     self_ip = get_local_ip()
     is_test_sync = (request.headers.get("X-Test-Bridge-Sync") == "1")
 
@@ -20523,15 +20665,24 @@ def run_local_to_cloud_camera_bridge():
                 }).encode("utf-8")
                 try:
                     c = get_conn()
+                    _bridge_hdrs = {
+                        "Content-Type": "application/json",
+                        "X-Local-Agent-Bridge": "1",
+                        "Connection": "keep-alive",
+                    }
+                    _bridge_sec = (
+                        os.getenv("AGENT_BRIDGE_SECRET")
+                        or os.getenv("MALL_SYNC_SECRET")
+                        or os.getenv("WEBHOOK_SECRET")
+                        or ""
+                    ).strip()
+                    if _bridge_sec:
+                        _bridge_hdrs["X-Agent-Bridge-Secret"] = _bridge_sec
                     c.request(
                         "POST",
                         "/api/agent/bridge-sync?agent_bridge=1",
                         body=payload,
-                        headers={
-                            "Content-Type": "application/json",
-                            "X-Local-Agent-Bridge": "1",
-                            "Connection": "keep-alive",
-                        },
+                        headers=_bridge_hdrs,
                     )
                     resp = c.getresponse()
                     raw = resp.read()

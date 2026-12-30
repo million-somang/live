@@ -220,6 +220,14 @@ def maybe_start_mall_scheduler() -> bool:
     return True
 
 
+def _is_direct_loopback_request() -> bool:
+    if not has_request_context():
+        return False
+    remote = str(request.remote_addr or "").strip()
+    forwarded = request.headers.get("X-Forwarded-For") or request.headers.get("X-Real-IP")
+    return remote in ("127.0.0.1", "::1") and not forwarded
+
+
 def _verify_sync_secret(data=None):
     sec = _get_sync_secret()
     if not sec:
@@ -227,7 +235,7 @@ def _verify_sync_secret(data=None):
             return False
         if os.getenv("MALL_MODE", "").strip().lower() == "cloud":
             return False
-        return True
+        return _is_direct_loopback_request()
     req_sec = (
         request.headers.get("X-Mall-Sync-Secret", "")
         or ((data or {}).get("secret", "") if isinstance(data, dict) else "")
@@ -249,7 +257,9 @@ app.secret_key = mall_security.load_or_create_secret_key(
 app.config["SESSION_COOKIE_NAME"] = "mall_sid"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = str(os.getenv("COOKIE_SECURE") or "").strip().lower() in ("1", "true", "yes", "on")
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=12)
+app.config["MAX_CONTENT_LENGTH"] = int(os.getenv("MALL_MAX_CONTENT_LENGTH", str(25 * 1024 * 1024)))
 
 
 class _TenantScopedSessionInterface(SecureCookieSessionInterface):
@@ -263,7 +273,6 @@ class _TenantScopedSessionInterface(SecureCookieSessionInterface):
 
 
 app.session_interface = _TenantScopedSessionInterface()
-CORS(app)
 
 mall_database.init_mall_db()
 app.config["MALL_RESOLVE_PUBLIC_URL"] = resolve_mall_public_url
@@ -600,9 +609,37 @@ def _mall_security_after_request(response):
             )
             if not already_prefixed:
                 response.headers["Location"] = f"{mall_base}{loc}"
-    mall_security.apply_security_headers(response, allow_framing=False)
+    origin = (request.headers.get("Origin") or "").strip()
+    path = request.path or ""
+    if origin and mall_security.is_trusted_cors_origin(origin, request.host_url):
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Vary"] = "Origin"
+    elif origin:
+        response.headers.pop("Access-Control-Allow-Origin", None)
+        response.headers.pop("Access-Control-Allow-Credentials", None)
+    is_sensitive = (
+        path in ("/admin", "/orders", "/mypage")
+        or any(
+            path.startswith(p)
+            for p in ("/admin/", "/api/admin/", "/auth/", "/orders/", "/mypage/", "/api/orders", "/api/member")
+        )
+    )
+    mall_security.apply_security_headers(
+        response,
+        allow_framing=False,
+        is_sensitive=is_sensitive,
+        allow_media_devices=False,
+    )
     mall_security.inject_csrf_into_html_response(response, mall_security.get_csrf_token(session))
     return response
+
+
+@app.errorhandler(413)
+def _mall_handle_413(err):
+    if (request.path or "").startswith("/api/"):
+        return jsonify({"status": "error", "ok": False, "message": "요청 데이터 크기가 허용 한도를 초과했습니다."}), 413
+    return "요청 데이터 크기가 허용 한도를 초과했습니다.", 413
 
 
 @app.errorhandler(404)
@@ -1101,7 +1138,7 @@ def mall_auth_login():
         live_state = mall_database.get_full_live_state()
         return render_template("auth_login.html", live_state=live_state, next_url=next_url)
 
-    ip_addr = str(request.remote_addr or "unknown")
+    ip_addr = mall_security.get_trusted_client_ip(request)
     allowed, retry_sec = mall_security.rate_limiter.check("mall_login", ip_addr, max_requests=10, window_sec=60.0)
     if not allowed:
         live_state = mall_database.get_full_live_state()
@@ -1170,7 +1207,7 @@ def mall_auth_register():
         live_state = mall_database.get_full_live_state()
         return render_template("auth_register.html", live_state=live_state, next_url=next_url, prefill=prefill)
 
-    ip_addr = str(request.remote_addr or "unknown")
+    ip_addr = mall_security.get_trusted_client_ip(request)
     allowed, retry_sec = mall_security.rate_limiter.check("mall_register", ip_addr, max_requests=8, window_sec=60.0)
     if not allowed:
         live_state = mall_database.get_full_live_state()
@@ -1326,7 +1363,7 @@ def mall_orders_view():
     lookup_error = ""
 
     if order_code or buyer_phone or guest_password:
-        ip_addr = str(request.remote_addr or "unknown")
+        ip_addr = mall_security.get_trusted_client_ip(request)
         allowed, retry_sec = mall_security.rate_limiter.check("guest_order_lookup", ip_addr, max_requests=10, window_sec=60.0)
         if not allowed:
             lookup_error = f"조회 시도가 너무 많습니다. {retry_sec}초 후 다시 시도해 주세요."
@@ -2227,7 +2264,7 @@ def api_mall_orders_lookup():
     guest_password = str(req_data.get("guest_password") or request.values.get("guest_password") or "").strip()
 
     if order_code or buyer_phone or guest_password:
-        ip_addr = str(request.remote_addr or "unknown")
+        ip_addr = mall_security.get_trusted_client_ip(request)
         allowed, retry_sec = mall_security.rate_limiter.check("api_guest_lookup", ip_addr, max_requests=10, window_sec=60.0)
         if not allowed:
             return jsonify({"status": "error", "message": f"조회 시도가 너무 많습니다. {retry_sec}초 후 다시 시도해 주세요.", "orders": [], "count": 0}), 429
@@ -2461,7 +2498,7 @@ def _authorize_customer_order_mutation(data: dict):
             return None, (jsonify({"status": "error", "code": "CSRF_INVALID", "message": "CSRF 보안 토큰 검증에 실패했습니다."}), 403)
 
     if not user or has_full_3factor:
-        ip_addr = str(request.remote_addr or "unknown")
+        ip_addr = mall_security.get_trusted_client_ip(request)
         allowed, retry_sec = mall_security.rate_limiter.check("guest_order_mutation", ip_addr, max_requests=20, window_sec=60.0)
         if not allowed:
             return None, (jsonify({"status": "error", "message": f"요청이 너무 많습니다. {retry_sec}초 후 다시 시도해 주세요."}), 429)
