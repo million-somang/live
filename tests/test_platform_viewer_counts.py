@@ -224,7 +224,7 @@ def test_static_contracts_and_prompter_pin():
     assert "webrtc_motion_helper.js?v=11" not in pr
 
     st = (ROOT / "templates/unified_studio.html").read_text(encoding="utf-8")
-    assert "unified_studio_broadcast.js?v=20270101a" in st
+    assert "unified_studio_broadcast.js?v=20270102a" in st
 
     srv = (ROOT / "live_commerce_server.py").read_text(encoding="utf-8")
     assert '[class*=" ViewerCount"]' not in srv

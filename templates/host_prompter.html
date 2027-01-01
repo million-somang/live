@@ -1274,14 +1274,18 @@
     </div>
 
     <!-- 2-2. ⭐ PD 픽업 추천 질문 바 (헤더 바로 밑, 헤더와 동일한 가로폭/높이 규격) -->
-    <section class="pinned-question-box" id="pinnedQuestionBox" style="display:none;">
-        <div class="pinned-q-left">
-            <span class="pinned-q-badge">⭐ 호스트 전달 질문</span>
+    <section class="pinned-question-box" id="pinnedQuestionBox" style="display:none; flex-wrap:wrap;">
+        <div class="pinned-q-left" style="flex:1; min-width:240px;">
+            <span class="pinned-q-badge" id="pinnedQBadge">⭐ 호스트 전달 질문</span>
             <span class="pinned-q-user" id="pinnedQUser"></span>
             <div class="pinned-q-message" id="pinnedQMessage"></div>
         </div>
         <div class="pd-cue-right">
             <button type="button" class="btn-cue-ack" onclick="dismissPinnedQuestion()">✕ 닫기</button>
+        </div>
+        <div id="pinnedQAnswerWrap" style="display:none; width:100%; margin-top:6px; padding:7px 12px; border-radius:8px; background:#eff6ff; border:1px solid #93c5fd; color:#0f172a; font-size:0.9rem; font-weight:800; align-items:center; gap:10px; flex-wrap:wrap;">
+            <span id="pinnedQProductSummary" style="display:none; background:#1d4ed8; color:#ffffff; padding:2px 8px; border-radius:999px; font-size:0.75rem; font-weight:900;"></span>
+            <span id="pinnedQAnswerGuide" style="flex:1; min-width:200px; line-height:1.35;"></span>
         </div>
     </section>
 
@@ -1769,8 +1773,36 @@
             }
 
             box.style.display = 'flex';
+            const badgeEl = document.getElementById('pinnedQBadge');
+            if (badgeEl) {
+                badgeEl.innerText = q.source === 'AUTO_PRODUCT_QA' ? '🤖 제품 문의 답변 가이드' : '⭐ 호스트 전달 질문';
+            }
             document.getElementById('pinnedQUser').innerText = `[${q.platform || 'LIVE'}] @${q.user || '시청자'}`;
             document.getElementById('pinnedQMessage').innerHTML = `"${renderChatHtml(q.question)}"`;
+
+            const ansWrap = document.getElementById('pinnedQAnswerWrap');
+            const prodSumEl = document.getElementById('pinnedQProductSummary');
+            const ansGuideEl = document.getElementById('pinnedQAnswerGuide');
+            if (ansWrap && ansGuideEl) {
+                const guideTxt = String(q.answer_guide || '').trim();
+                const sumTxt = String(q.product_summary || '').trim();
+                if (guideTxt) {
+                    ansWrap.style.display = 'flex';
+                    ansGuideEl.innerText = `💡 답변: ${guideTxt}`;
+                    if (prodSumEl) {
+                        if (sumTxt) {
+                            prodSumEl.style.display = 'inline-block';
+                            prodSumEl.innerText = sumTxt;
+                        } else {
+                            prodSumEl.style.display = 'none';
+                        }
+                    }
+                } else {
+                    ansWrap.style.display = 'none';
+                    ansGuideEl.innerText = '';
+                    if (prodSumEl) prodSumEl.style.display = 'none';
+                }
+            }
 
             if (q.pinned_at !== lastPinnedQuestionAt) {
                 lastPinnedQuestionAt = q.pinned_at;

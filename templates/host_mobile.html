@@ -1173,6 +1173,10 @@
                 </div>
                 <div id="mobilePromptQuestionUser"></div>
                 <div id="mobilePromptQuestionText">전달된 시청자 질문이 없습니다.</div>
+                <div id="mobilePromptAnswerWrap" style="display:none; margin-top:6px; padding:7px 9px; border-radius:8px; background:#eff6ff; border:1px solid #93c5fd; color:#0f172a; font-size:0.8rem; font-weight:700; line-height:1.35;">
+                    <div id="mobilePromptProductSummary" style="display:none; font-size:0.72rem; font-weight:900; color:#1d4ed8; margin-bottom:2px;"></div>
+                    <div id="mobilePromptAnswerGuide"></div>
+                </div>
             </div>
 
             <div id="mobilePromptTimerBox" class="mh-prompt-box">
@@ -1620,14 +1624,41 @@
             if (!latestQuestionData) {
                 userEl.textContent = '';
                 textEl.textContent = '전달된 시청자 질문이 없습니다.';
+                const ansWrap = document.getElementById('mobilePromptAnswerWrap');
+                if (ansWrap) ansWrap.style.display = 'none';
                 if (btnClearQuestionEl) btnClearQuestionEl.style.display = 'none';
                 return;
             }
 
             const platform = String(latestQuestionData.platform || 'LIVE');
             const user = String(latestQuestionData.user || '시청자').replace(/^@+/, '');
-            userEl.textContent = `[${platform}] @${user}`;
+            userEl.textContent = latestQuestionData.source === 'AUTO_PRODUCT_QA'
+                ? `🤖 제품문의 [${platform}] @${user}`
+                : `[${platform}] @${user}`;
             textEl.textContent = String(latestQuestionData.question || '');
+            const ansWrap = document.getElementById('mobilePromptAnswerWrap');
+            const prodSumEl = document.getElementById('mobilePromptProductSummary');
+            const ansGuideEl = document.getElementById('mobilePromptAnswerGuide');
+            if (ansWrap && ansGuideEl) {
+                const guideTxt = String(latestQuestionData.answer_guide || '').trim();
+                const sumTxt = String(latestQuestionData.product_summary || '').trim();
+                if (guideTxt) {
+                    ansWrap.style.display = 'block';
+                    ansGuideEl.textContent = `💡 답변: ${guideTxt}`;
+                    if (prodSumEl) {
+                        if (sumTxt) {
+                            prodSumEl.style.display = 'block';
+                            prodSumEl.textContent = sumTxt;
+                        } else {
+                            prodSumEl.style.display = 'none';
+                        }
+                    }
+                } else {
+                    ansWrap.style.display = 'none';
+                    ansGuideEl.textContent = '';
+                    if (prodSumEl) prodSumEl.style.display = 'none';
+                }
+            }
             if (btnClearQuestionEl) btnClearQuestionEl.style.display = 'inline-block';
         }
 

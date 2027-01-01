@@ -19,6 +19,18 @@ DEFAULT_AUTO_REPLY_CONFIG: Dict[str, Any] = {
     "enable_question": True,
     "enable_order": True,
     "enable_greeting": False,
+    "enable_new_user_welcome": True,
+    "welcome_message_template": "{user}님, 어서오세요! 오늘 라이브 편하게 구경하시고 궁금한 점은 언제든 채팅 남겨주세요 😊",
+    "enable_purchase_reply": True,
+    "purchase_link_url": "",
+    "purchase_reply_template": "{user}님, 아래 링크에서 바로 구매하실 수 있어요! 👉 {purchase_link}",
+    "product_reply_target": "PROMPTER",  # "PROMPTER" | "BOTH" | "CHAT"
+    "enable_policy_faq": True,
+    "shipping_policy_reply": "",
+    "exchange_policy_reply": "",
+    "enable_praise_reply": True,
+    "praise_reply_template": "{user}님, 따뜻한 응원 정말 감사합니다! 오늘도 좋은 혜택으로 보답할게요 💖",
+    "praise_cooldown_sec": 25,
     "default_cooldown_sec": 15,
     "user_cooldown_sec": 10,
     "context_memory_sec": 60,
@@ -27,6 +39,7 @@ DEFAULT_AUTO_REPLY_CONFIG: Dict[str, Any] = {
 
 TEMPLATE_VARIABLES: List[Dict[str, str]] = [
     {"key": "user", "label": "시청자 닉네임", "example": "민지"},
+    {"key": "purchase_link", "label": "대표 구매 링크", "example": "https://example.com/mall"},
     {"key": "product", "label": "해석된 상품명", "example": "1번 기모 후드"},
     {"key": "product_num", "label": "상품 번호", "example": "1"},
     {"key": "price", "label": "일반 판매가", "example": "49,000원"},
@@ -207,10 +220,34 @@ _KEYWORD_STOPWORDS = {
     "궁금해요", "궁금합니다", "확인", "문의", "입니다", "이에요", "예요", "있어요",
 }
 
+_PURCHASE_INQUIRY_KEYWORDS = (
+    "구매링크", "주문링크", "구매방법", "주문방법", "어떻게주문", "주문어떻게",
+    "어떻게사", "어디서사", "어디로", "쇼핑몰", "결제방법", "입금", "계좌",
+    "링크주", "링크알려", "링크어디", "사고싶", "구매하고싶", "살수있",
+)
+_SHIPPING_KEYWORDS = (
+    "배송", "출고", "발송", "택배", "언제와", "언제오", "언제도착",
+    "무료배송", "배송비", "무배", "합배송", "당일출고",
+)
+_EXCHANGE_KEYWORDS = (
+    "교환", "반품", "환불", "취소", "수선", "as", "a/s", "불량",
+)
+_PRAISE_KEYWORDS = (
+    "예뻐요", "이뻐요", "예쁘", "이쁘", "잘받았", "재구매", "또샀", "또살",
+    "최고", "좋아요", "응원", "기대돼", "기대되", "감사합니다", "고마워요",
+    "대박", "맘에들", "마음에들", "짱이에요", "멋져요",
+)
+_PRAISE_EXCLUDES = (
+    "?", "얼마", "가격", "배송", "교환", "반품", "환불", "불량",
+    "취소", "품절", "재고", "링크", "주문",
+)
+
 _runtime_lock = RLock()
 _user_context_memory: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
 _rule_cooldowns: Dict[Tuple[str, int], float] = {}
 _user_cooldowns: Dict[Tuple[str, str, str], float] = {}
+_greeted_users = set()
+_praise_cooldowns: Dict[str, float] = {}
 
 
 def _tenant_scope_key() -> str:
@@ -221,16 +258,31 @@ def _tenant_scope_key() -> str:
 
 
 def clear_runtime_state(scope_key: Optional[str] = None) -> None:
-    """런타임 문맥 기억 및 쿨다운 상태를 초기화합니다."""
+    """런타임 문맥 기억, 쿨다운, 신규 유저 환영 이력을 초기화합니다."""
     with _runtime_lock:
         if scope_key is None:
             _user_context_memory.clear()
             _rule_cooldowns.clear()
             _user_cooldowns.clear()
+            _greeted_users.clear()
+            _praise_cooldowns.clear()
             return
         for store in (_user_context_memory, _rule_cooldowns, _user_cooldowns):
             for k in [key for key in list(store.keys()) if key[0] == scope_key]:
                 store.pop(k, None)
+        for k in [key for key in list(_greeted_users) if key[0] == scope_key]:
+            _greeted_users.discard(k)
+        _praise_cooldowns.pop(scope_key, None)
+
+
+def _is_official_or_system_sender(user: str) -> bool:
+    u = str(user or "").strip()
+    if not u:
+        return True
+    if u.startswith(("📢", "🎤", "👑")):
+        return True
+    u_low = u.lstrip("@").strip().lower()
+    return u_low in ("", "-", "system", "관리자", "호스트", "admin", "host", "livebridge", "pd")
 
 
 def _norm_compact(text: str) -> str:
@@ -248,6 +300,10 @@ def _clamp_int(val: Any, default: int, min_val: int, max_val: int) -> int:
         return default
 
 
+def _clean_str_cfg(val: Any, max_len: int = 400) -> str:
+    return str(val or "").strip()[:max_len]
+
+
 def get_auto_reply_config() -> Dict[str, Any]:
     """현재 테넌트의 자동 답변 글로벌 설정을 조회합니다."""
     raw = database.get_overlay_state("auto_reply_config", None)
@@ -256,12 +312,35 @@ def get_auto_reply_config() -> Dict[str, Any]:
         mode = str(raw.get("mode") or cfg["mode"]).strip().upper()
         if mode in ("OFF", "ASSIST", "AUTO"):
             cfg["mode"] = mode
-        for bkey in ("enable_question", "enable_order", "enable_greeting", "sync_obs_ticker"):
+        target = str(raw.get("product_reply_target") or cfg["product_reply_target"]).strip().upper()
+        if target in ("PROMPTER", "BOTH", "CHAT"):
+            cfg["product_reply_target"] = target
+        for bkey in (
+            "enable_question",
+            "enable_order",
+            "enable_greeting",
+            "enable_new_user_welcome",
+            "enable_purchase_reply",
+            "enable_policy_faq",
+            "enable_praise_reply",
+            "sync_obs_ticker",
+        ):
             if bkey in raw:
                 cfg[bkey] = bool(raw[bkey])
+        for skey in (
+            "welcome_message_template",
+            "purchase_link_url",
+            "purchase_reply_template",
+            "shipping_policy_reply",
+            "exchange_policy_reply",
+            "praise_reply_template",
+        ):
+            if skey in raw and raw[skey] is not None:
+                cfg[skey] = _clean_str_cfg(raw[skey], 400)
         cfg["default_cooldown_sec"] = _clamp_int(raw.get("default_cooldown_sec"), cfg["default_cooldown_sec"], 0, 600)
         cfg["user_cooldown_sec"] = _clamp_int(raw.get("user_cooldown_sec"), cfg["user_cooldown_sec"], 0, 600)
         cfg["context_memory_sec"] = _clamp_int(raw.get("context_memory_sec"), cfg["context_memory_sec"], 0, 600)
+        cfg["praise_cooldown_sec"] = _clamp_int(raw.get("praise_cooldown_sec"), cfg["praise_cooldown_sec"], 0, 600)
     return cfg
 
 
@@ -273,17 +352,81 @@ def save_auto_reply_config(updates: Dict[str, Any]) -> Dict[str, Any]:
             mode = str(updates.get("mode") or "").strip().upper()
             if mode in ("OFF", "ASSIST", "AUTO"):
                 cfg["mode"] = mode
-        for bkey in ("enable_question", "enable_order", "enable_greeting", "sync_obs_ticker"):
+        if "product_reply_target" in updates:
+            target = str(updates.get("product_reply_target") or "").strip().upper()
+            if target in ("PROMPTER", "BOTH", "CHAT"):
+                cfg["product_reply_target"] = target
+        for bkey in (
+            "enable_question",
+            "enable_order",
+            "enable_greeting",
+            "enable_new_user_welcome",
+            "enable_purchase_reply",
+            "enable_policy_faq",
+            "enable_praise_reply",
+            "sync_obs_ticker",
+        ):
             if bkey in updates:
                 cfg[bkey] = bool(updates[bkey])
+        for skey in (
+            "welcome_message_template",
+            "purchase_link_url",
+            "purchase_reply_template",
+            "shipping_policy_reply",
+            "exchange_policy_reply",
+            "praise_reply_template",
+        ):
+            if skey in updates and updates[skey] is not None:
+                cfg[skey] = _clean_str_cfg(updates[skey], 400)
         if "default_cooldown_sec" in updates:
             cfg["default_cooldown_sec"] = _clamp_int(updates.get("default_cooldown_sec"), cfg["default_cooldown_sec"], 0, 600)
         if "user_cooldown_sec" in updates:
             cfg["user_cooldown_sec"] = _clamp_int(updates.get("user_cooldown_sec"), cfg["user_cooldown_sec"], 0, 600)
         if "context_memory_sec" in updates:
             cfg["context_memory_sec"] = _clamp_int(updates.get("context_memory_sec"), cfg["context_memory_sec"], 0, 600)
+        if "praise_cooldown_sec" in updates:
+            cfg["praise_cooldown_sec"] = _clamp_int(updates.get("praise_cooldown_sec"), cfg["praise_cooldown_sec"], 0, 600)
     database.set_overlay_state("auto_reply_config", cfg)
     return cfg
+
+
+def check_and_build_welcome_reply(
+    platform: str,
+    user: str,
+    broadcast_title: str = "",
+    purchase_link: str = "",
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """방송 세션 내 최초 등장 아이디(신규 입장/첫 채팅)에게 1회 환영 인사를 생성합니다."""
+    cfg = get_auto_reply_config()
+    eff_mode = str(cfg.get("mode") or "AUTO").strip().upper()
+    if eff_mode == "OFF" or not cfg.get("enable_new_user_welcome", True):
+        return {"should_welcome": False, "reply": "", "auto_reply_mode": eff_mode}
+    if _is_official_or_system_sender(user):
+        return {"should_welcome": False, "reply": "", "auto_reply_mode": eff_mode}
+    tpl = str(cfg.get("welcome_message_template") or DEFAULT_AUTO_REPLY_CONFIG["welcome_message_template"]).strip()
+    if not tpl:
+        return {"should_welcome": False, "reply": "", "auto_reply_mode": eff_mode}
+    scope = _tenant_scope_key()
+    plat_up = str(platform or "YOUTUBE").strip().upper()
+    u_key = _norm_compact(str(user or "").lstrip("@"))
+    if not u_key:
+        return {"should_welcome": False, "reply": "", "auto_reply_mode": eff_mode}
+    g_key = (scope, plat_up, u_key)
+    with _runtime_lock:
+        if g_key in _greeted_users:
+            return {"should_welcome": False, "reply": "", "auto_reply_mode": eff_mode}
+        if not dry_run:
+            _greeted_users.add(g_key)
+    eff_link = (cfg.get("purchase_link_url") or "").strip() or str(purchase_link or "").strip() or "하단 쇼핑몰 링크"
+    mapping = {
+        "user": str(user or "시청자").strip().lstrip("@"),
+        "platform": plat_up,
+        "broadcast_title": str(broadcast_title or "라이브 방송").strip(),
+        "purchase_link": eff_link,
+    }
+    rendered = _TEMPLATE_VAR_RE.sub(lambda m: mapping.get(m.group(1), m.group(0)), tpl).strip()
+    return {"should_welcome": bool(rendered), "reply": rendered, "auto_reply_mode": eff_mode}
 
 
 def ensure_preset_rules_seeded() -> List[Dict[str, Any]]:
@@ -681,6 +824,7 @@ def render_reply_template(
     platform: str,
     ctx: Dict[str, Any],
     broadcast_title: str = "",
+    purchase_link: str = "",
 ) -> Tuple[str, bool]:
     """
     템플릿 변수를 안전하게 치환합니다.
@@ -741,6 +885,7 @@ def render_reply_template(
         "exchange_info": str(ctx.get("exchange_info") or ""),
         "non_returnable_info": str(ctx.get("non_returnable_info") or ""),
         "as_info": str(ctx.get("as_info") or ""),
+        "purchase_link": str(purchase_link or "방송 화면 하단 쇼핑몰 링크").strip(),
     }
 
     rendered = _TEMPLATE_VAR_RE.sub(lambda m: mapping.get(m.group(1), m.group(0)), tpl)
@@ -827,6 +972,7 @@ def evaluate_chat_message(
     dry_run: bool = False,
     override_product_num: Any = None,
     override_mode: Optional[str] = None,
+    default_purchase_link: str = "",
 ) -> Dict[str, Any]:
     """
     채팅 메시지를 비용 0원 오프라인 문맥·규칙 엔진으로 평가합니다.
@@ -855,6 +1001,22 @@ def evaluate_chat_message(
     category = intent  # "ORDER" | "QUESTION" | "CHAT"
 
     prod = ctx.get("product")
+    product_summary = ""
+    if prod:
+        p_num = str(prod.get("num") or "").strip()
+        p_name = str(prod.get("name") or "").strip()
+        p_lbl = f"{p_num}번 {p_name}".strip() if p_num else p_name
+        reg_p = int(prod.get("price") or 0)
+        live_p = int(prod.get("live_price") or 0) or reg_p
+        stock_txt = str(ctx.get("option_stock_text") or f"재고 {int(ctx.get('total_stock') or 0)}개")
+        product_summary = f"{p_lbl} · 특가 {live_p:,}원 · {stock_txt}" if live_p > 0 else f"{p_lbl} · {stock_txt}"
+
+    eff_purchase_link = (
+        str(config.get("purchase_link_url") or "").strip()
+        or str(default_purchase_link or "").strip()
+        or "방송 화면 하단 쇼핑몰 링크"
+    )
+
     resolved_summary = {
         "product_num": prod.get("num") if prod else None,
         "product_name": prod.get("name") if prod else None,
@@ -877,6 +1039,9 @@ def evaluate_chat_message(
         "suggested_reply": "",
         "reply_status": "",
         "reply_by": "",
+        "delivery_target": "CHAT",
+        "prompter_reply": "",
+        "product_summary": product_summary,
         "matched_rule_id": None,
         "matched_rule_name": "",
         "matched_keywords": [],
@@ -892,8 +1057,167 @@ def evaluate_chat_message(
     if eff_mode == "OFF":
         return base_result
 
+    plain_msg = _clean_plain(message)
+    compact_msg = _norm_compact(plain_msg)
+    is_purchase_inq = (
+        intent != "ORDER"
+        and bool(config.get("enable_purchase_reply", True))
+        and any(kw in compact_msg for kw in _PURCHASE_INQUIRY_KEYWORDS)
+    )
+    is_shipping_inq = (
+        intent != "ORDER"
+        and any(kw in compact_msg for kw in _SHIPPING_KEYWORDS)
+    )
+    is_exchange_inq = (
+        intent != "ORDER"
+        and any(kw in compact_msg for kw in _EXCHANGE_KEYWORDS)
+    )
+
     match = match_auto_reply_rule(message, intent, ctx, rules, config)
+
+    # 1) 구매 링크·방법 문의 전용 처리 (별도 등록된 대표 구매 링크 자동 치환 -> 채팅창 발송)
+    if is_purchase_inq:
+        p_tpl = str(config.get("purchase_reply_template") or DEFAULT_AUTO_REPLY_CONFIG["purchase_reply_template"]).strip()
+        rendered, used_fallback = render_reply_template(
+            template=p_tpl,
+            fallback_reply=p_tpl,
+            user=user,
+            platform=platform,
+            ctx=ctx,
+            broadcast_title=broadcast_title,
+            purchase_link=eff_purchase_link,
+        )
+        base_result["category"] = "QUESTION"
+        base_result["matched_rule_id"] = int(match["rule"]["id"]) if match else None
+        base_result["matched_rule_name"] = "구매 링크·방법 안내"
+        base_result["delivery_target"] = "CHAT"
+        base_result["used_fallback"] = used_fallback
+        if eff_mode == "ASSIST":
+            base_result["suggested_reply"] = rendered
+            base_result["reply_status"] = "SUGGESTED"
+            return base_result
+        cd_sec = int(config.get("default_cooldown_sec", 15))
+        skipped, reason = _check_and_mark_cooldown(
+            scope=_tenant_scope_key(),
+            rule_id=base_result["matched_rule_id"] or -101,
+            rule_cooldown_sec=cd_sec,
+            platform=platform,
+            user=user,
+            user_cooldown_sec=int(config.get("user_cooldown_sec", 10)),
+            intent="QUESTION",
+            dry_run=dry_run,
+        )
+        if skipped:
+            base_result["cooldown_skipped"] = True
+            base_result["cooldown_reason"] = reason
+            base_result["suggested_reply"] = rendered
+            base_result["reply_status"] = "SUGGESTED"
+            return base_result
+        base_result["reply"] = rendered
+        base_result["reply_status"] = "AUTO_SENT"
+        base_result["reply_by"] = "AUTO"
+        if not dry_run and base_result["matched_rule_id"]:
+            database.increment_auto_reply_rule_hit(base_result["matched_rule_id"])
+        return base_result
+
+    # 2) 미리 정한 배송 / 교환·반품 정책 FAQ 처리 (사용자 입력 문구 우선 -> 채팅창 발송)
+    if config.get("enable_policy_faq", True) and (is_shipping_inq or is_exchange_inq):
+        custom_policy_tpl = ""
+        if is_exchange_inq and str(config.get("exchange_policy_reply") or "").strip():
+            custom_policy_tpl = str(config["exchange_policy_reply"]).strip()
+            policy_label = "교환·반품 정책 안내"
+            synth_rule_id = -103
+        elif is_shipping_inq and str(config.get("shipping_policy_reply") or "").strip():
+            custom_policy_tpl = str(config["shipping_policy_reply"]).strip()
+            policy_label = "배송 정책 안내"
+            synth_rule_id = -102
+        else:
+            policy_label = ""
+            synth_rule_id = 0
+        if custom_policy_tpl:
+            rendered, used_fallback = render_reply_template(
+                template=custom_policy_tpl,
+                fallback_reply=custom_policy_tpl,
+                user=user,
+                platform=platform,
+                ctx=ctx,
+                broadcast_title=broadcast_title,
+                purchase_link=eff_purchase_link,
+            )
+            base_result["category"] = "QUESTION"
+            base_result["matched_rule_id"] = int(match["rule"]["id"]) if match else None
+            base_result["matched_rule_name"] = policy_label
+            base_result["delivery_target"] = "CHAT"
+            base_result["used_fallback"] = used_fallback
+            if eff_mode == "ASSIST":
+                base_result["suggested_reply"] = rendered
+                base_result["reply_status"] = "SUGGESTED"
+                return base_result
+            skipped, reason = _check_and_mark_cooldown(
+                scope=_tenant_scope_key(),
+                rule_id=base_result["matched_rule_id"] or synth_rule_id,
+                rule_cooldown_sec=int(config.get("default_cooldown_sec", 15)),
+                platform=platform,
+                user=user,
+                user_cooldown_sec=int(config.get("user_cooldown_sec", 10)),
+                intent="QUESTION",
+                dry_run=dry_run,
+            )
+            if skipped:
+                base_result["cooldown_skipped"] = True
+                base_result["cooldown_reason"] = reason
+                base_result["suggested_reply"] = rendered
+                base_result["reply_status"] = "SUGGESTED"
+                return base_result
+            base_result["reply"] = rendered
+            base_result["reply_status"] = "AUTO_SENT"
+            base_result["reply_by"] = "AUTO"
+            if not dry_run and base_result["matched_rule_id"]:
+                database.increment_auto_reply_rule_hit(base_result["matched_rule_id"])
+            return base_result
+
+    # 3) 기존 규칙 매칭이 없는 경우 -> 칭찬·응원·재구매 감사 자동 회신
     if not match:
+        if (
+            category == "CHAT"
+            and config.get("enable_praise_reply", True)
+            and not _is_official_or_system_sender(user)
+            and any(kw in compact_msg for kw in _PRAISE_KEYWORDS)
+            and not any(ex in compact_msg for ex in _PRAISE_EXCLUDES)
+        ):
+            pz_tpl = str(config.get("praise_reply_template") or DEFAULT_AUTO_REPLY_CONFIG["praise_reply_template"]).strip()
+            if pz_tpl:
+                rendered, _ = render_reply_template(
+                    template=pz_tpl,
+                    fallback_reply=pz_tpl,
+                    user=user,
+                    platform=platform,
+                    ctx=ctx,
+                    broadcast_title=broadcast_title,
+                    purchase_link=eff_purchase_link,
+                )
+                base_result["matched_rule_name"] = "칭찬·응원 감사 회신"
+                base_result["delivery_target"] = "CHAT"
+                if eff_mode == "ASSIST":
+                    base_result["suggested_reply"] = rendered
+                    base_result["reply_status"] = "SUGGESTED"
+                    return base_result
+                now_ts = time.time()
+                scope = _tenant_scope_key()
+                pz_cd = int(config.get("praise_cooldown_sec", 25))
+                with _runtime_lock:
+                    last_pz = _praise_cooldowns.get(scope)
+                    if pz_cd > 0 and last_pz is not None and (now_ts - last_pz) < pz_cd:
+                        base_result["cooldown_skipped"] = True
+                        base_result["cooldown_reason"] = f"칭찬 회신 쿨다운 중 ({int(max(1, round(pz_cd - (now_ts - last_pz))))}초 남음)"
+                        base_result["suggested_reply"] = rendered
+                        base_result["reply_status"] = "SUGGESTED"
+                        return base_result
+                    if not dry_run:
+                        _praise_cooldowns[scope] = now_ts
+                base_result["reply"] = rendered
+                base_result["reply_status"] = "AUTO_SENT"
+                base_result["reply_by"] = "AUTO"
         return base_result
 
     rule = match["rule"]
@@ -911,9 +1235,28 @@ def evaluate_chat_message(
         platform=platform,
         ctx=ctx,
         broadcast_title=broadcast_title,
+        purchase_link=eff_purchase_link,
     )
     if not rendered:
         return base_result
+
+    # 정책(배송/교환/주문방법)과 주문(ORDER)은 채팅창으로, 나머지 제품 문의(가격·재고·사이즈·스펙 등)는 호스트 프롬프트 설정을 따름
+    is_policy_or_order_rule = (
+        rule_cat == "ORDER"
+        or rule_cat == "GREETING"
+        or is_shipping_inq
+        or is_exchange_inq
+        or any(k in rule_name for k in ("배송", "교환", "반품", "주문 방법", "주문 접수", "인사"))
+    )
+    if rule_cat == "QUESTION" and not is_policy_or_order_rule:
+        eff_target = str(config.get("product_reply_target") or "PROMPTER").strip().upper()
+        if eff_target not in ("PROMPTER", "BOTH", "CHAT"):
+            eff_target = "PROMPTER"
+        base_result["delivery_target"] = eff_target
+        if eff_target in ("PROMPTER", "BOTH"):
+            base_result["prompter_reply"] = rendered
+    else:
+        base_result["delivery_target"] = "CHAT"
 
     base_result["matched_rule_id"] = rule_id
     base_result["matched_rule_name"] = rule_name

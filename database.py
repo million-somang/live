@@ -2223,13 +2223,18 @@ def get_all_overlay_states():
 # 📱 쇼호스트 전용 텔레프롬프터 & 디렉팅 확장 API
 # ==========================================
 
-def pin_host_question(user, question, platform="LIVE"):
-    """쇼호스트 화면에 특정 시청자 질문을 픽업하여 대형 카드로 고정합니다."""
+def pin_host_question(user, question, platform="LIVE", answer_guide="", product_summary="", source="PD_MANUAL"):
+    """쇼호스트 화면에 특정 시청자 질문(및 제품 문의 자동 답변 가이드)을 픽업하여 대형 카드로 고정합니다."""
+    import time as _time
     data = {
         "user": user,
         "question": question,
         "platform": platform,
-        "pinned_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        "answer_guide": str(answer_guide or "").strip(),
+        "product_summary": str(product_summary or "").strip(),
+        "source": str(source or "PD_MANUAL").strip(),
+        "pinned_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "pinned_ts": _time.time(),
     }
     return set_overlay_state("host_pinned_question", data)
 

@@ -3383,18 +3383,27 @@
 
     function syncAutoReplyConfigFormUI() {
         syncAutoReplyModeButtonsUI(autoReplyConfigCache.mode);
-        const qEl = document.getElementById('arCfgQuestion');
-        const oEl = document.getElementById('arCfgOrder');
-        const gEl = document.getElementById('arCfgGreeting');
-        const cdEl = document.getElementById('arCfgCooldown');
-        const ucdEl = document.getElementById('arCfgUserCooldown');
-        const memEl = document.getElementById('arCfgMemorySec');
-        if (qEl) qEl.checked = !!autoReplyConfigCache.enable_question;
-        if (oEl) oEl.checked = !!autoReplyConfigCache.enable_order;
-        if (gEl) gEl.checked = !!autoReplyConfigCache.enable_greeting;
-        if (cdEl) cdEl.value = autoReplyConfigCache.default_cooldown_sec ?? 15;
-        if (ucdEl) ucdEl.value = autoReplyConfigCache.user_cooldown_sec ?? 10;
-        if (memEl) memEl.value = autoReplyConfigCache.context_memory_sec ?? 60;
+        const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+        const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = (v === undefined || v === null) ? '' : v; };
+        setChk('arCfgQuestion', autoReplyConfigCache.enable_question);
+        setChk('arCfgOrder', autoReplyConfigCache.enable_order);
+        setChk('arCfgGreeting', autoReplyConfigCache.enable_greeting);
+        setVal('arCfgCooldown', autoReplyConfigCache.default_cooldown_sec ?? 15);
+        setVal('arCfgUserCooldown', autoReplyConfigCache.user_cooldown_sec ?? 10);
+        setVal('arCfgMemorySec', autoReplyConfigCache.context_memory_sec ?? 60);
+
+        setChk('arCfgNewUserWelcome', autoReplyConfigCache.enable_new_user_welcome !== false);
+        setVal('arCfgWelcomeTemplate', autoReplyConfigCache.welcome_message_template || '');
+        setChk('arCfgPurchaseReply', autoReplyConfigCache.enable_purchase_reply !== false);
+        setVal('arCfgPurchaseLink', autoReplyConfigCache.purchase_link_url || '');
+        setVal('arCfgPurchaseTemplate', autoReplyConfigCache.purchase_reply_template || '');
+        setVal('arCfgProductTarget', autoReplyConfigCache.product_reply_target || 'PROMPTER');
+        setChk('arCfgPolicyFaq', autoReplyConfigCache.enable_policy_faq !== false);
+        setVal('arCfgShippingPolicyReply', autoReplyConfigCache.shipping_policy_reply || '');
+        setVal('arCfgExchangePolicyReply', autoReplyConfigCache.exchange_policy_reply || '');
+        setChk('arCfgPraiseReply', autoReplyConfigCache.enable_praise_reply !== false);
+        setVal('arCfgPraiseTemplate', autoReplyConfigCache.praise_reply_template || '');
+        setVal('arCfgPraiseCooldown', autoReplyConfigCache.praise_cooldown_sec ?? 25);
     }
 
     function renderAutoReplyVarChips() {
@@ -3454,14 +3463,28 @@
         } catch (e) {}
     }
 
-    async function saveAutoReplyQuickConfig() {
+    async function saveAutoReplyQuickConfig(explicitSave = false) {
+        const getChk = (id, fb) => { const el = document.getElementById(id); return el ? !!el.checked : fb; };
+        const getStr = (id) => { const el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
         const payload = {
-            enable_question: !!document.getElementById('arCfgQuestion')?.checked,
-            enable_order: !!document.getElementById('arCfgOrder')?.checked,
-            enable_greeting: !!document.getElementById('arCfgGreeting')?.checked,
+            enable_question: getChk('arCfgQuestion', true),
+            enable_order: getChk('arCfgOrder', true),
+            enable_greeting: getChk('arCfgGreeting', false),
             default_cooldown_sec: Number(document.getElementById('arCfgCooldown')?.value || 15),
             user_cooldown_sec: Number(document.getElementById('arCfgUserCooldown')?.value || 10),
             context_memory_sec: Number(document.getElementById('arCfgMemorySec')?.value || 60),
+            enable_new_user_welcome: getChk('arCfgNewUserWelcome', true),
+            welcome_message_template: getStr('arCfgWelcomeTemplate'),
+            enable_purchase_reply: getChk('arCfgPurchaseReply', true),
+            purchase_link_url: getStr('arCfgPurchaseLink'),
+            purchase_reply_template: getStr('arCfgPurchaseTemplate'),
+            product_reply_target: getStr('arCfgProductTarget') || 'PROMPTER',
+            enable_policy_faq: getChk('arCfgPolicyFaq', true),
+            shipping_policy_reply: getStr('arCfgShippingPolicyReply'),
+            exchange_policy_reply: getStr('arCfgExchangePolicyReply'),
+            enable_praise_reply: getChk('arCfgPraiseReply', true),
+            praise_reply_template: getStr('arCfgPraiseTemplate'),
+            praise_cooldown_sec: Number(document.getElementById('arCfgPraiseCooldown')?.value ?? 25),
         };
         try {
             const { ok, data } = await safeFetchJson('/api/auto-reply/config', {
@@ -3471,20 +3494,28 @@
             });
             if (ok && data.status === 'ok') {
                 autoReplyConfigCache = data.config;
-                if (typeof toast === 'function') toast('⚙️ 자동 답변 설정이 저장되었습니다.');
+                if (typeof toast === 'function') {
+                    toast(explicitSave ? '💾 핵심 자동 답변 설정이 저장되었습니다.' : '⚙️ 자동 답변 설정이 저장되었습니다.');
+                }
             }
         } catch (e) {}
     }
 
     function openAutoReplyQuickModal() {
         const modal = document.getElementById('autoReplyQuickModal');
-        if (modal) modal.classList.add('open');
+        if (modal) {
+            modal.classList.add('open');
+            modal.style.display = 'flex';
+        }
         loadAutoReplyState();
     }
 
     function closeAutoReplyQuickModal() {
         const modal = document.getElementById('autoReplyQuickModal');
-        if (modal) modal.classList.remove('open');
+        if (modal) {
+            modal.classList.remove('open');
+            modal.style.display = 'none';
+        }
     }
 
     function renderAutoReplyQuickRulesList() {

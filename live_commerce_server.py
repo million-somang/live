@@ -2277,6 +2277,24 @@ def mock_ai_analysis(platform, user, message):
     return analyze_chat_with_ai(platform, user, message)
 
 
+def _resolve_default_purchase_link() -> str:
+    """별도 구매 링크 미등록 시 현재 테넌트의 자사 쇼핑몰 URL을 기본값으로 반환합니다."""
+    slug = _current_runtime_slug()
+    mall_path = f"/{slug}/mall" if slug else "/mall"
+    try:
+        from flask import has_request_context
+        if has_request_context():
+            base = str(request.host_url or "").rstrip("/")
+            if base:
+                return f"{base}{mall_path}"
+    except Exception:
+        pass
+    saved = str(database.get_overlay_state("mall_public_url", "") or "").strip()
+    if saved:
+        return saved
+    return mall_path
+
+
 def analyze_chat_with_ai(platform, user, message):
     """
     비용 0원 오프라인 문맥·규칙 기반 자동 답변 엔진(chat_auto_reply)으로
@@ -2295,6 +2313,7 @@ def analyze_chat_with_ai(platform, user, message):
         policy_defaults=policy_defaults,
         broadcast_title=broadcast_title,
         dry_run=False,
+        default_purchase_link=_resolve_default_purchase_link(),
     )
 
 
@@ -4084,11 +4103,27 @@ def process_chat_payload(data):
     matched_rule_name = ""
     auto_reply_mode = "AUTO"
     sync_obs_ticker = False
+    delivery_target = "CHAT"
+    prompter_reply = ""
+    product_summary = ""
+    welcome_reply = ""
     result = {"category": "CHAT", "item_name": "-", "color": "-", "size": "-", "quantity": 0, "reply": ""}
     order_id = None
     order_status = None
 
     try:
+        b_title = str(database.get_overlay_state("simulcast_unified_title", "") or "").strip()
+        def_link = _resolve_default_purchase_link()
+        w_res = chat_auto_reply.check_and_build_welcome_reply(
+            platform=platform,
+            user=user,
+            broadcast_title=b_title,
+            purchase_link=def_link,
+            dry_run=False,
+        )
+        if w_res.get("should_welcome") and w_res.get("reply"):
+            welcome_reply = str(w_res["reply"])
+
         result = analyze_chat_with_ai(platform, user, message) or result
         category = result.get("category", "CHAT")
         reply = result.get("reply", "") or ""
@@ -4099,6 +4134,9 @@ def process_chat_payload(data):
         matched_rule_name = result.get("matched_rule_name", "") or ""
         auto_reply_mode = result.get("auto_reply_mode", "AUTO")
         sync_obs_ticker = bool(result.get("sync_obs_ticker", False))
+        delivery_target = str(result.get("delivery_target") or "CHAT").upper()
+        prompter_reply = str(result.get("prompter_reply") or "").strip()
+        product_summary = str(result.get("product_summary") or "").strip()
 
         # 1. 주문(ORDER)인 경우 -> DB 주문 원장에 'PENDING(확인 대기)'로 저장 (관리자 확인 시에만 차감!)
         if category == "ORDER":
@@ -4153,18 +4191,50 @@ def process_chat_payload(data):
             reply_status=reply_status,
         )
 
-        # 3. 자동 답변 로그, 자체 CDP 원본 SNS 자동 발송 및 선택적 방송 화면 티커 연동 (기본 sync_obs_ticker=False)
+        # 3. 제품 문의 호스트 프롬프트 자동 가이드 고정 + 채팅 자동 답변/신규 유저 환영 인사 라우팅
+        if reply_status == "AUTO_SENT" and delivery_target in ("PROMPTER", "BOTH") and prompter_reply:
+            try:
+                cur_pinned = database.get_host_pinned_question()
+                is_fresh_manual = bool(
+                    isinstance(cur_pinned, dict)
+                    and cur_pinned.get("source") == "PD_MANUAL"
+                    and (time.time() - float(cur_pinned.get("pinned_ts") or 0.0)) < 15.0
+                )
+                if not is_fresh_manual:
+                    database.pin_host_question(
+                        user=user,
+                        question=message,
+                        platform=platform,
+                        answer_guide=prompter_reply,
+                        product_summary=product_summary,
+                        source="AUTO_PRODUCT_QA",
+                    )
+                    print(f"🎤 [프롬프트 자동 가이드 · {matched_rule_name}] {user}: {prompter_reply}", flush=True)
+            except Exception as pin_err:
+                print(f"⚠️ [프롬프트 자동 고정 오류] {pin_err}", flush=True)
+
         outbound_result = {"target_platforms": [], "outbound_status": {}, "queued": [], "unconnected": []}
-        if reply_status == "AUTO_SENT" and reply:
+        chat_reply_dispatched = False
+        if reply_status == "AUTO_SENT" and reply and delivery_target in ("CHAT", "BOTH"):
             print(f"⚡ [자동 답변 · {matched_rule_name}] {reply}", flush=True)
             if not is_simulator and platform in _OUTBOUND_SNS_PLATFORMS:
                 outbound_result = _safe_dispatch_outbound_chat(
                     [platform], reply, chat_id=db_chat_id, source="AUTO_REPLY"
                 )
+                chat_reply_dispatched = True
             if sync_obs_ticker:
                 set_custom_live_ticker_message(reply)
         elif reply_status == "SUGGESTED" and suggested_reply:
             print(f"💡 [추천 초안 · {matched_rule_name}] {suggested_reply}", flush=True)
+
+        if welcome_reply and auto_reply_mode == "AUTO" and not chat_reply_dispatched:
+            print(f"👋 [신규 유저 환영 인사] {welcome_reply}", flush=True)
+            if not is_simulator and platform in _OUTBOUND_SNS_PLATFORMS:
+                w_out = _safe_dispatch_outbound_chat(
+                    [platform], welcome_reply, chat_id=db_chat_id, source="AUTO_WELCOME"
+                )
+                if not outbound_result.get("target_platforms"):
+                    outbound_result = w_out
 
         return {
             "status": "ok",
@@ -4175,6 +4245,9 @@ def process_chat_payload(data):
             "suggested_reply": suggested_reply,
             "reply_status": reply_status,
             "reply_by": reply_by,
+            "delivery_target": delivery_target,
+            "prompter_reply": prompter_reply,
+            "welcome_reply": welcome_reply,
             "matched_rule_id": matched_rule_id,
             "matched_rule_name": matched_rule_name,
             "auto_reply_mode": auto_reply_mode,
@@ -4763,6 +4836,7 @@ def api_auto_reply_simulate():
         dry_run=True,
         override_product_num=override_prod,
         override_mode=override_mode,
+        default_purchase_link=_resolve_default_purchase_link(),
     )
     return jsonify({"status": "ok", "result": sim_result}), 200
 
@@ -6079,6 +6153,7 @@ def finalize_and_archive_broadcast_session(title=None, save_empty=True, force_sa
 
     # 메모리 상의 채팅 트래커 및 중복 방지 큐 초기화 (등록된 상품 데이터는 절대 건드리지 않음)
     platform_tracker.clear_all()
+    chat_auto_reply.clear_runtime_state(chat_auto_reply._tenant_scope_key())
     with _dedup_lock:
         _recent_chat_fingerprints.clear()
     with file_lock:
@@ -15836,6 +15911,19 @@ class TikTokDirectChatPoller(BaseDirectChatPoller):
                                         channel_id=u_name,
                                         increment_chat=False
                                     )
+                                    if not is_first_batch:
+                                        try:
+                                            w_res = chat_auto_reply.check_and_build_welcome_reply(
+                                                platform="TIKTOK",
+                                                user=u_name,
+                                                broadcast_title=title,
+                                                purchase_link=_resolve_default_purchase_link(),
+                                                dry_run=False,
+                                            )
+                                            if w_res.get("should_welcome") and w_res.get("auto_reply_mode") == "AUTO" and w_res.get("reply"):
+                                                _safe_dispatch_outbound_chat(["TIKTOK"], w_res["reply"], source="AUTO_WELCOME")
+                                        except Exception:
+                                            pass
 
                             if is_first_batch:
                                 is_first_batch = False
