@@ -10,7 +10,7 @@
 (function (global) {
     'use strict';
 
-    const HELPER_VERSION = 'v9';
+    const HELPER_VERSION = 'v10';
 
     function applyLowLatencyReceiverHints(receiver) {
         if (!receiver || typeof receiver !== 'object') {
@@ -40,8 +40,82 @@
     function profileToScaleDownBy(profile) {
         const p = String(profile || 'hd720').trim().toLowerCase();
         if (p === 'fps30_540p') return 1.333;
-        if (p === 'fps30_480p') return 1.5;
+        if (p === 'fps30_480p' || p === 'ultra_low_latency') return 1.5;
         return 1.0;
+    }
+
+    function getVideoProfileConfig(profile, highRes, antiBlurEnabled) {
+        const p = String(profile || 'hd720').trim().toLowerCase();
+        const enabled = !!antiBlurEnabled;
+        if (p === 'ultra_low_latency') {
+            return {
+                scaleDownBy: 1.5,
+                maxBitrate: 1200000,
+                maxFramerate: 30,
+                degradationPreference: 'maintain-framerate',
+                priority: 'high',
+                networkPriority: 'high',
+                captureLongSide: 854
+            };
+        }
+        if (p === 'fps30_480p') {
+            return {
+                scaleDownBy: 1.5,
+                maxBitrate: 1350000,
+                maxFramerate: 30,
+                degradationPreference: 'maintain-framerate',
+                priority: 'high',
+                networkPriority: 'high',
+                captureLongSide: 0
+            };
+        }
+        if (p === 'fps30_540p') {
+            return {
+                scaleDownBy: 1.333,
+                maxBitrate: 1650000,
+                maxFramerate: 30,
+                degradationPreference: 'maintain-framerate',
+                priority: 'high',
+                networkPriority: 'high',
+                captureLongSide: 0
+            };
+        }
+        return {
+            scaleDownBy: 1.0,
+            maxBitrate: highRes
+                ? (enabled ? 4500000 : 3800000)
+                : (enabled ? 3500000 : 2800000),
+            maxFramerate: 30,
+            degradationPreference: 'maintain-resolution',
+            priority: 'high',
+            networkPriority: 'high',
+            captureLongSide: 0
+        };
+    }
+
+    async function applyVideoProfileCaptureConstraints(track, videoProfile) {
+        if (!track || typeof track.applyConstraints !== 'function') return false;
+        const p = String(videoProfile || 'hd720').trim().toLowerCase();
+        let st = {};
+        try {
+            if (typeof track.getSettings === 'function') st = track.getSettings() || {};
+        } catch (e) {}
+        const curW = Number(st.width || 0);
+        const curH = Number(st.height || 0);
+        const isLandscape = (curW > 0 && curH > 0) ? (curW > curH) : false;
+        const targetConstraints = (p === 'ultra_low_latency')
+            ? (isLandscape
+                ? { width: { ideal: 854 }, height: { ideal: 480 }, frameRate: { ideal: 30, max: 30 } }
+                : { width: { ideal: 480 }, height: { ideal: 854 }, frameRate: { ideal: 30, max: 30 } })
+            : (isLandscape
+                ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } }
+                : { width: { ideal: 720 }, height: { ideal: 1280 }, frameRate: { ideal: 30, max: 30 } });
+        try {
+            await track.applyConstraints(targetConstraints);
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
 
     async function collectOutboundTelemetry(peersIterable, rawStream, prevState, meta) {
@@ -344,19 +418,47 @@
             const enabled = !!antiBlurEnabled;
             const opts = options && typeof options === 'object' ? options : {};
             const highRes = (typeof opts.highRes === 'boolean') ? opts.highRes : isHighResTrack(sender.track);
-            const scaleVal = (typeof opts.scaleDownBy === 'number' && Number.isFinite(opts.scaleDownBy) && opts.scaleDownBy >= 1)
+            const profKey = String(opts.videoProfile || 'hd720').trim().toLowerCase();
+            const cfg = getVideoProfileConfig(profKey, highRes, enabled);
+            let scaleVal = (typeof opts.scaleDownBy === 'number' && Number.isFinite(opts.scaleDownBy) && opts.scaleDownBy >= 1)
                 ? Math.min(4, Math.max(1, opts.scaleDownBy))
-                : (opts.videoProfile ? profileToScaleDownBy(opts.videoProfile) : 1.0);
+                : cfg.scaleDownBy;
+            // Avoid double downscaling when camera track is already natively constrained for ultra_low_latency
+            if (profKey === 'ultra_low_latency' && sender.track && typeof sender.track.getSettings === 'function') {
+                try {
+                    const st = sender.track.getSettings() || {};
+                    const longSide = Math.max(Number(st.width || 0), Number(st.height || 0));
+                    if (longSide > 0 && longSide <= 860) {
+                        scaleVal = 1.0;
+                    }
+                } catch (e) {}
+            }
             const params = sender.getParameters() || {};
             if (Array.isArray(params.encodings) && params.encodings.length > 0) {
-                params.encodings[0].maxBitrate = highRes
-                    ? (enabled ? 4500000 : 3800000)
-                    : (enabled ? 3500000 : 2800000);
-                params.encodings[0].maxFramerate = 30;
+                params.encodings[0].maxBitrate = cfg.maxBitrate;
+                params.encodings[0].maxFramerate = cfg.maxFramerate;
                 params.encodings[0].scaleResolutionDownBy = scaleVal;
+                params.encodings[0].priority = cfg.priority;
+                params.encodings[0].networkPriority = cfg.networkPriority;
             }
-            params.degradationPreference = 'maintain-resolution';
-            return Promise.resolve(sender.setParameters(params)).then(() => true).catch(() => false);
+            params.degradationPreference = cfg.degradationPreference;
+            return Promise.resolve(sender.setParameters(params)).then(() => true).catch(() => {
+                // Retry once without priority/networkPriority for browsers that reject those fields
+                try {
+                    const retryParams = sender.getParameters() || {};
+                    if (Array.isArray(retryParams.encodings) && retryParams.encodings.length > 0) {
+                        retryParams.encodings[0].maxBitrate = cfg.maxBitrate;
+                        retryParams.encodings[0].maxFramerate = cfg.maxFramerate;
+                        retryParams.encodings[0].scaleResolutionDownBy = scaleVal;
+                        delete retryParams.encodings[0].priority;
+                        delete retryParams.encodings[0].networkPriority;
+                    }
+                    retryParams.degradationPreference = cfg.degradationPreference;
+                    return Promise.resolve(sender.setParameters(retryParams)).then(() => true).catch(() => false);
+                } catch (e2) {
+                    return false;
+                }
+            });
         } catch (e) {
             return Promise.resolve(false);
         }
@@ -495,6 +597,8 @@
         isHighResTrack: isHighResTrack,
         isUdpRelayCandidate: isUdpRelayCandidate,
         profileToScaleDownBy: profileToScaleDownBy,
+        getVideoProfileConfig: getVideoProfileConfig,
+        applyVideoProfileCaptureConstraints: applyVideoProfileCaptureConstraints,
         applyLowLatencyReceiverHints: applyLowLatencyReceiverHints,
         collectOutboundTelemetry: collectOutboundTelemetry
     };

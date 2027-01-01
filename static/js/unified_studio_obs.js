@@ -545,7 +545,7 @@
     }
     function _normalizeStudioVideoProfile(val) {
         const v = String(val || '').trim().toLowerCase();
-        return (v === 'fps30_540p' || v === 'fps30_480p' || v === 'hd720') ? v : 'hd720';
+        return (v === 'ultra_low_latency' || v === 'fps30_540p' || v === 'fps30_480p' || v === 'hd720') ? v : 'hd720';
     }
     const studioVideoProfileByCam = { 1: 'hd720', 2: 'hd720' };
     let studioWebRtcCodecPref = 'vp8';
@@ -606,7 +606,7 @@
         const p = String(targetProfile || 'hd720').trim().toLowerCase();
         if (p === 'hd720') return longSide >= 1100;
         if (p === 'fps30_540p') return longSide >= 880 && longSide <= 1050;
-        if (p === 'fps30_480p') return longSide <= 880;
+        if (p === 'fps30_480p' || p === 'ultra_low_latency') return longSide <= 880;
         return false;
     }
 
@@ -1032,9 +1032,9 @@
                     if (!frameW && videoEl && videoEl.videoWidth > 0) frameW = videoEl.videoWidth;
                     if (!frameH && videoEl && videoEl.videoHeight > 0) frameH = videoEl.videoHeight;
                     const jbAvgMs = jbEmitted > 0 ? Math.round((jbDelaySec / jbEmitted) * 10000) / 10 : null;
-                    if (typeof jbAvgMs === 'number' && jbAvgMs > 300) {
+                    if (typeof jbAvgMs === 'number' && jbAvgMs > 120) {
                         studioWebRtcHighJbStreak += 1;
-                        if (studioWebRtcHighJbStreak >= 3 && typeof pc.getReceivers === 'function') {
+                        if (studioWebRtcHighJbStreak >= 2 && typeof pc.getReceivers === 'function') {
                             try {
                                 let resetAny = false;
                                 for (const r of (pc.getReceivers() || [])) {
@@ -1156,6 +1156,16 @@
                 if (video.videoWidth > 0 && video.readyState >= 2) {
                     connected = true;
                     studioWebRtcAttempts = 0;
+                    if (typeof pc.getReceivers === 'function') {
+                        try {
+                            for (const r of (pc.getReceivers() || [])) {
+                                if (r && r.track && r.track.kind === 'video') {
+                                    const ll = _applyStudioLowLatencyReceiver(r);
+                                    if (ll && ll.applied) studioWebRtcLowLatencyMeta = Object.assign({}, studioWebRtcLowLatencyMeta, ll);
+                                }
+                            }
+                        } catch (e) {}
+                    }
                     studioWebRtcStream = video.srcObject || studioWebRtcStream;
                     studioWebRtcCamSlot = activeMainCam;
                     video.style.objectFit = 'cover';
@@ -6980,7 +6990,7 @@
         if (!tx || !tx.fresh) {
             return { level: 'warn', text: '⚠️ 모바일 폰 송신 텔레메트리 미수신 — 모바일 페이지를 새로고침하면 구버전 캐시가 해제되어 양방향 대조가 표시됩니다.' };
         }
-        if (tx.helper_version && tx.helper_version !== 'v9') {
+        if (tx.helper_version && tx.helper_version !== 'v10') {
             return { level: 'warn', text: `⚠️ 모바일 폰이 구버전(${tx.helper_version})입니다. 모바일 브라우저를 강제 새로고침하세요.` };
         }
         if (Number(tx.webrtc_peers || 0) >= 2) {
@@ -7121,6 +7131,11 @@
         setTxt('rxStripResVal', (rx.width > 0 && rx.height > 0) ? `${rx.width}×${rx.height}` : '-');
         setTxt('rxStripFpsVal', rx.fps !== null ? `${rx.fps.toFixed(1)} FPS` : '0.0 FPS');
         setTxt('rxStripSpeedVal', rx.kbps !== null ? _fmtMbpsAndKb(rx.kbps) : (rx.mode === 'webcam' ? '로컬 직결' : '0.00 Mbps'));
+        const hasLatParts = rx.mode === 'webrtc' && (rx.rttMs !== null || rx.jitterBufferDelayMs !== null || rx.decodeTimeMs !== null);
+        const estLatencyMs = hasLatParts
+            ? Math.round((rx.rttMs ? rx.rttMs * 0.5 : 0) + (rx.jitterBufferDelayMs || 0) + (rx.decodeTimeMs || 0))
+            : null;
+        setTxt('rxStripLatencyVal', estLatencyMs !== null ? `~${estLatencyMs}ms` : '-');
         const netParts = [];
         if (rx.rttMs !== null) netParts.push(`RTT ${Math.round(rx.rttMs)}ms`);
         else netParts.push('RTT -');
@@ -7255,7 +7270,7 @@
             `[LiveBridge 영상 전송 실측 리포트] ${new Date().toLocaleString('ko-KR')}`,
             `① 모바일 폰 → OBS 스튜디오 (CAM ${rx.slot})`,
             `- 폰 송신: ${tx && tx.fresh ? `${tx.client_page}/${tx.helper_version} | 원본 ${tx.capture_width}×${tx.capture_height} | 송신 ${tx.send_width}×${tx.send_height} | ${tx.send_fps ?? '-'} FPS | ${tx.send_kbps ?? '-'} kbps | 피어:${tx.webrtc_peers ?? '-'}개 | 제한:${tx.quality_limitation_reason || '없음'} | ${tx.codec || '-'}` : '미수신'}`,
-            `- OBS 수신: ${rx.transport} | ${rx.width}×${rx.height} | 디코딩 ${rx.fps ?? '-'} / 렌더 ${rx.renderedFps ?? '-'} FPS | ${rx.kbps !== null ? _fmtMbpsAndKb(rx.kbps) : '-'} | RTT ${rx.rttMs ?? '-'}ms | 손실 ${rx.packetLossPct ?? '-'}% | 드롭 ${rx.framesDropped ?? '-'}f | 프리징 ${rx.freezeCount ?? '-'}회 | 저지연힌트:${studioWebRtcLowLatencyMeta.applied ? `0ms(리셋${studioWebRtcLowLatencyMeta.resets || 0})` : '기본'}`,
+            `- OBS 수신: ${rx.transport} | ${rx.width}×${rx.height} | 디코딩 ${rx.fps ?? '-'} / 렌더 ${rx.renderedFps ?? '-'} FPS | ${rx.kbps !== null ? _fmtMbpsAndKb(rx.kbps) : '-'} | RTT ${rx.rttMs ?? '-'}ms | 추정지연 ${rx.mode === 'webrtc' ? `~${Math.round((rx.rttMs ? rx.rttMs * 0.5 : 0) + (rx.jitterBufferDelayMs || 0) + (rx.decodeTimeMs || 0))}ms` : '-'} | 손실 ${rx.packetLossPct ?? '-'}% | 드롭 ${rx.framesDropped ?? '-'}f | 프리징 ${rx.freezeCount ?? '-'}회 | 저지연힌트:${studioWebRtcLowLatencyMeta.applied ? `0ms(리셋${studioWebRtcLowLatencyMeta.resets || 0})` : '기본'}`,
             `- 60초 통계: FPS ${roll.fps ? `${roll.fps.min}/${roll.fps.avg}/${roll.fps.max}` : '-'} | Mbps ${roll.mbps ? `${roll.mbps.min}/${roll.mbps.avg}/${roll.mbps.max}` : '-'} | RTT ${roll.rttMs ? `${roll.rttMs.avg}/${roll.rttMs.max}` : '-'}ms`,
             `② OBS 스튜디오 → 플랫폼 (업로드 ${up.fps.toFixed(1)} FPS / ${_fmtMbpsAndKb(up.kbps)})`,
             platLine('유튜브', studioPlatformRtmpStates.youtube),
@@ -7329,6 +7344,7 @@
         studioRxRoll60 = [];
         studioLastRollSampleTs = 0;
         const labelMap = {
+            ultra_low_latency: '초저지연 (0.2초 · 480p)',
             hd720: '720p 선명 (1.0x)',
             fps30_540p: '30FPS 부드러움 (540p)',
             fps30_480p: '30FPS 초고속 (480p)'

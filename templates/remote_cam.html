@@ -190,7 +190,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=9"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=10"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
@@ -955,7 +955,13 @@
                     if (telRes && telRes.ok) {
                         const telJson = await telRes.json().catch(() => null);
                         if (telJson && typeof telJson.video_profile === 'string' && telJson.video_profile !== remoteVideoProfile) {
+                            const prevRemProf = remoteVideoProfile;
                             remoteVideoProfile = telJson.video_profile;
+                            const needCapToggle = (prevRemProf === 'ultra_low_latency' || remoteVideoProfile === 'ultra_low_latency');
+                            const vt = mediaStream && typeof mediaStream.getVideoTracks === 'function' ? mediaStream.getVideoTracks()[0] : null;
+                            if (needCapToggle && vt && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyVideoProfileCaptureConstraints === 'function') {
+                                await window.LiveBridgeWebRtcHelper.applyVideoProfileCaptureConstraints(vt, remoteVideoProfile);
+                            }
                             applyRemoteVideoProfileToAllSenders();
                         }
                     }
@@ -1017,8 +1023,12 @@
 
             function loopTick() {
                 const now = Date.now();
-                // WebRTC(P2P/TURN) 활성 중에는 중복 HTTP JPEG 업로드를 0.5FPS(2000ms) keepalive로 줄여 대역폭 100% 집중
-                const effectiveIntervalMs = hasActiveRemoteWebRtcPeer() ? 2000 : minIntervalMs;
+                // WebRTC(P2P/TURN) 활성 중에는 HTTP JPEG 인코딩/업로드를 완전 중단하고 1.5s 감시로 대역폭 100% 집중
+                if (hasActiveRemoteWebRtcPeer()) {
+                    setTimeout(loopTick, 1500);
+                    return;
+                }
+                const effectiveIntervalMs = minIntervalMs;
                 if (
                     isStreaming &&
                     !encodingInProgress &&

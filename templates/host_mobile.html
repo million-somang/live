@@ -1037,7 +1037,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=9"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=10"></script>
     <script src="{{ obs_base_url or '' }}/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
@@ -2815,6 +2815,19 @@
 
         function scheduleCameraFrameUpload() {
             if (isPageUnloading || !isLocalCameraActive) return;
+            // WebRTC 연결 중에는 60Hz rAF 체크 및 5초 JPEG 스파이크를 중단하고 저부하 1.5s 감시로 전환
+            if (hostWebRtcConnectedCount > 0) {
+                if (cameraUploadRafId !== null && typeof cancelAnimationFrame === 'function') {
+                    try { cancelAnimationFrame(cameraUploadRafId); } catch (e) {}
+                    cameraUploadRafId = null;
+                }
+                if (cameraUploadTimer) return;
+                cameraUploadTimer = setTimeout(() => {
+                    cameraUploadTimer = null;
+                    uploadLocalCameraFrameOnce();
+                }, 1500);
+                return;
+            }
             if (document.visibilityState === 'visible' && typeof requestAnimationFrame === 'function') {
                 if (cameraUploadRafId !== null) return;
                 cameraUploadRafId = requestAnimationFrame(() => {
@@ -2832,6 +2845,10 @@
 
         function uploadLocalCameraFrameOnce() {
             if (isPageUnloading || !isLocalCameraActive) return;
+            if (hostWebRtcConnectedCount > 0) {
+                scheduleCameraFrameUpload();
+                return;
+            }
             if (!camVideoEl || !captureCanvasEl || !camVideoEl.videoWidth || !camVideoEl.videoHeight) {
                 scheduleCameraFrameUpload();
                 return;
@@ -3040,7 +3057,13 @@
                 if (telRes && telRes.ok) {
                     const telJson = await telRes.json().catch(() => null);
                     if (telJson && typeof telJson.video_profile === 'string' && telJson.video_profile !== hostVideoProfile) {
+                        const prevHostProf = hostVideoProfile;
                         hostVideoProfile = telJson.video_profile;
+                        const needCaptureToggle = (prevHostProf === 'ultra_low_latency' || hostVideoProfile === 'ultra_low_latency');
+                        const vt = localMediaStream && typeof localMediaStream.getVideoTracks === 'function' ? localMediaStream.getVideoTracks()[0] : null;
+                        if (needCaptureToggle && vt && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.applyVideoProfileCaptureConstraints === 'function') {
+                            await window.LiveBridgeWebRtcHelper.applyVideoProfileCaptureConstraints(vt, hostVideoProfile);
+                        }
                         applyHostAntiBlurToAllSenders();
                     }
                 }

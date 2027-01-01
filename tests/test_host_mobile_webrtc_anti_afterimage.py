@@ -87,14 +87,18 @@ def test_studio_auto_webrtc_retry_and_cache_buster():
     assert proc.returncode == 0, f"JS syntax error in unified_studio_obs.js: {proc.stderr}"
 
     studio_html = _read(STUDIO_HTML_PATH)
-    assert "unified_studio_obs.js?v=20261230r" in studio_html
+    assert "unified_studio_obs.js?v=20261230s" in studio_html
+    assert 'id="rxStripLatencyVal"' in studio_html
+    assert 'value="ultra_low_latency"' in studio_html
     assert 'id="diagTxPeers"' in studio_html
     assert 'id="diagRxLowLatency"' in studio_html
     assert "applyLowLatencyReceiverHints" in studio_js
     assert "studioWebRtcHighJbStreak" in studio_js
     host_html = _read(os.path.join(ROOT_DIR, "templates", "host_mobile.html"))
     assert "isSameRoleReplace" in host_html
-    assert "webrtc_motion_helper.js?v=9" in host_html
+    assert "webrtc_motion_helper.js?v=10" in host_html
+    assert "if (hostWebRtcConnectedCount > 0)" in host_html
+    assert "applyVideoProfileCaptureConstraints" in host_html
     prompter_html = _read(os.path.join(ROOT_DIR, "templates", "host_prompter.html"))
     assert "webrtc_motion_helper.js?v=1" in prompter_html
 

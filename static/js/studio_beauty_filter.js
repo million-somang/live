@@ -670,14 +670,17 @@
                     glCanvas = document.createElement('canvas');
                     usingExternalCanvas = false;
                 }
-                gl = glCanvas.getContext('webgl', {
+                const glBaseOpts = {
                     alpha: false,
                     antialias: false,
                     depth: false,
                     stencil: false,
                     premultipliedAlpha: false,
                     preserveDrawingBuffer: true
-                }) || glCanvas.getContext('experimental-webgl');
+                };
+                gl = glCanvas.getContext('webgl', Object.assign({ desynchronized: true }, glBaseOpts))
+                    || glCanvas.getContext('webgl', glBaseOpts)
+                    || glCanvas.getContext('experimental-webgl');
                 if (!gl) return false;
 
                 glCanvas.addEventListener('webglcontextlost', (ev) => {

@@ -14,7 +14,7 @@
     <script src="/static/js/studio_common.js?v=20261230j"></script>
     <script src="/static/js/local_agent_bridge.js?v=20261230j"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=9"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=10"></script>
 </head>
 <body class="font-regular">
     <div id="unifiedStudioShell" class="unified-studio-shell" data-entry-mode="{{ entry_mode|default('unified') }}">
@@ -839,6 +839,7 @@
                                     <span class="rx-strip-item" title="현재 수신 동영상 해상도">📐 <strong id="rxStripResVal">-</strong></span>
                                     <span class="rx-strip-item" title="실측 초당 수신 프레임 수">🎞️ <strong id="rxStripFpsVal">0.0 FPS</strong></span>
                                     <span class="rx-strip-item" title="실측 수신 전송 속도 (Mbps · KB/s)">🚀 <strong id="rxStripSpeedVal">0.00 Mbps</strong></span>
+                                    <span class="rx-strip-item" title="실측 추정 영상 지연 (RTT/2 + 지터버퍼 + 디코드)">⏱️ <strong id="rxStripLatencyVal">-</strong></span>
                                     <span class="rx-strip-item rx-strip-net" title="왕복 지연(RTT) 및 패킷 손실률"><span id="rxStripNetVal">RTT - · 손실 -</span></span>
                                 </div>
                                 <span class="rx-strip-cta">📊 상세 ➔</span>
@@ -2098,6 +2099,7 @@
                                                     <option value="auto">🔄 자동 (기본)</option>
                                                 </select>
                                                 <select id="studioWebRtcProfileSelect" onchange="setStudioWebRtcVideoProfile(this.value)" style="font-size:0.68rem; font-weight:800; padding:2px 6px; border-radius:6px; border:1px solid #cbd5e1; background:#ffffff; color:#0f172a; cursor:pointer;" title="송신 해상도·30FPS 프리셋 (2.5초 내 무중단 반영)">
+                                                    <option value="ultra_low_latency">⚡ 초저지연 (0.2초 · 480p)</option>
                                                     <option value="hd720">🎬 720p 선명 (1.0x)</option>
                                                     <option value="fps30_540p">⚡ 30FPS 부드러움 (540p)</option>
                                                     <option value="fps30_480p">🚀 30FPS 초고속 (480p)</option>
@@ -3224,9 +3226,9 @@
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
     <script src="/static/js/unified_studio_broadcast.js?v=20261230j"></script>
-    <script src="/static/js/studio_beauty_filter.js?v=20261230j"></script>
+    <script src="/static/js/studio_beauty_filter.js?v=20261230k"></script>
     <script src="/static/js/studio_adaptive_encoder.js?v=20261230d"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261230r"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261230s"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

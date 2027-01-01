@@ -55,8 +55,11 @@ def test_mobile_and_remote_cam_pipelining_quality_and_webrtc_bitrate():
     assert "enabled ? 3500000 : 2800000" in helper_js
     assert "enabled ? 4500000 : 3800000" in helper_js
     assert "minBitrate =" not in helper_js
-    assert "maxFramerate = 30;" in helper_js
-    assert "degradationPreference = 'maintain-resolution';" in helper_js
+    assert "maxFramerate: 30" in helper_js
+    assert "params.encodings[0].maxFramerate = cfg.maxFramerate;" in helper_js
+    assert "degradationPreference: 'maintain-resolution'" in helper_js
+    assert "degradationPreference: 'maintain-framerate'" in helper_js
+    assert "params.degradationPreference = cfg.degradationPreference;" in helper_js
 
     with open(os.path.join(ROOT_DIR, "templates", "remote_cam.html"), "r", encoding="utf-8") as fp:
         rc = fp.read()
@@ -64,7 +67,8 @@ def test_mobile_and_remote_cam_pipelining_quality_and_webrtc_bitrate():
     assert "const minIntervalMs = 33;" in rc
     assert "const maxDim = isHighQuality ? 1280 : 854;" in rc
     assert "const quality = isHighQuality ? 0.86 : 0.80;" in rc
-    assert "webrtc_motion_helper.js?v=9" in rc
+    assert "webrtc_motion_helper.js?v=10" in rc
+    assert "applyVideoProfileCaptureConstraints" in rc
     assert "isSameRoleReplace" in rc
     assert "LiveBridgeWebRtcHelper.applyAntiBlurSenderParams" in rc
     assert "frameRate: { min: 24, ideal: 30, max: 30 }" in rc
@@ -75,7 +79,8 @@ def test_mobile_and_remote_cam_pipelining_quality_and_webrtc_bitrate():
         mc = fp.read()
     assert "const MAX_IN_FLIGHT = 3;" in mc
     assert "IS_TUNNEL_HOST ? 0.74 : 0.86" in mc
-    assert "webrtc_motion_helper.js?v=9" in mc
+    assert "webrtc_motion_helper.js?v=10" in mc
+    assert "applyVideoProfileCaptureConstraints" in mc
     assert "isSingleRolePrefix" in mc
     assert "LiveBridgeWebRtcHelper.applyAntiBlurSenderParams" in mc
     assert "prism_white_balance.js?v=2" in mc

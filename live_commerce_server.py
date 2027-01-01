@@ -19387,6 +19387,10 @@ def save_camera_sender_telemetry(cam_arg, payload):
     }
     with latest_camera_lock:
         camera_channels[cid]["sender_telemetry"] = entry
+        if entry.get("webrtc_peers", 0) > 0 or bool(entry.get("transport")):
+            if not _current_runtime_slug():
+                globals()["latest_webrtc_heartbeat"] = now_t
+            camera_channels[cid]["webrtc_heartbeat"] = now_t
     return cid, entry
 
 
@@ -19406,7 +19410,7 @@ def get_camera_sender_telemetry(cam_arg, now_ts=None):
 
 def _normalize_camera_video_profile(val):
     v = str(val or "hd720").strip().lower()
-    if v in ("fps30_540p", "fps30_480p", "hd720"):
+    if v in ("ultra_low_latency", "fps30_540p", "fps30_480p", "hd720"):
         return v
     return "hd720"
 
@@ -19428,7 +19432,7 @@ def save_camera_video_profile(cam_arg, profile):
 
 @app.route('/api/camera/video-profile', methods=['GET', 'POST'])
 def api_camera_video_profile():
-    """모바일 카메라 송신 해상도·30FPS 프리셋(hd720|fps30_540p|fps30_480p) 조회/설정 (테넌트 격리, cam=1|2)"""
+    """모바일 카메라 송신 해상도·30FPS 프리셋(hd720|fps30_540p|fps30_480p|ultra_low_latency) 조회/설정 (테넌트 격리, cam=1|2)"""
     if request.method == 'GET':
         cid = _parse_cam_slot(request.args.get("cam", 1), 1)
         return jsonify({
