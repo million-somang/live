@@ -403,10 +403,10 @@
         setTextIfChanged('statTotalChats', '0');
         setTextIfChanged('statTotalOrders', '0');
         setTextIfChanged('statTotalQuestions', '0');
-        setTextIfChanged('statYoutubeMembers', '0명');
-        setTextIfChanged('statYoutubeConcurrent', '시청 0');
-        setTextIfChanged('statTiktokMembersBadge', '틱톡 0');
-        setTextIfChanged('statInstagramMembersBadge', '인스타 0');
+        setTextIfChanged('statYoutubeMembers', '-');
+        setTextIfChanged('statYoutubeConcurrent', '유튜브 -');
+        setTextIfChanged('statTiktokMembersBadge', '틱톡 -');
+        setTextIfChanged('statInstagramMembersBadge', '인스타 -');
         setTextIfChanged('badgeAll', '0');
         setTextIfChanged('badgeOrder', '0');
         setTextIfChanged('badgeQuestion', '0');
@@ -416,9 +416,9 @@
         if (userFilterBadge) userFilterBadge.style.display = 'none';
 
         renderBroadcastYoutubeViewers(
-            { concurrent_viewers: 0, connected_member_count: 0, active_member_count: 0, members: [] },
-            { concurrent_viewers: 0, connected_member_count: 0, active_member_count: 0, members: [] },
-            { concurrent_viewers: 0, connected_member_count: 0, active_member_count: 0, members: [] }
+            { is_connected: false, concurrent_viewers: 0, display_viewer_count: 0, connected_member_count: 0, online_member_count: 0, active_member_count: 0, viewer_source: '미연결', members: [] },
+            { is_connected: false, concurrent_viewers: 0, display_viewer_count: 0, connected_member_count: 0, online_member_count: 0, active_member_count: 0, viewer_source: '미연결', members: [] },
+            { is_connected: false, concurrent_viewers: 0, display_viewer_count: 0, connected_member_count: 0, online_member_count: 0, active_member_count: 0, viewer_source: '미연결', members: [] }
         );
 
         const listEl = document.getElementById('chatStreamList');
@@ -473,31 +473,58 @@
         const igMembers = (Array.isArray(igObj.members) ? igObj.members : []).map((m) => ({ ...m, _platform: 'INSTAGRAM' }));
         const members = [...ytMembers, ...ttMembers, ...igMembers].sort((a, b) => (Number(b.last_seen_ts || 0) - Number(a.last_seen_ts || 0)));
 
-        const ytMemberCount = Number(ytObj.online_member_count ?? ytObj.connected_member_count ?? 0);
-        const ttMemberCount = Number(ttObj.online_member_count ?? ttObj.connected_member_count ?? 0);
-        const igMemberCount = Number(igObj.online_member_count ?? igObj.connected_member_count ?? 0);
-        const totalMemberCount = ytMemberCount + ttMemberCount + igMemberCount;
+        const _platMetrics = (obj) => {
+            const p = obj || {};
+            const isConn = Boolean(p.is_connected || p.is_live || p.poller_active);
+            const chatCount = isConn ? Number(p.online_member_count ?? p.connected_member_count ?? 0) : 0;
+            const conc = isConn ? Number(p.concurrent_viewers ?? 0) : 0;
+            const disp = isConn
+                ? Number(p.display_viewer_count ?? p.effective_viewer_count ?? Math.max(conc, chatCount))
+                : 0;
+            const src = isConn ? String(p.viewer_source || (chatCount > conc ? '채팅보정' : '라이브')) : '미연결';
+            return { isConn, chatCount, conc, disp, src, updatedAt: String(p.updated_at || '') };
+        };
+        const ytM = _platMetrics(ytObj);
+        const ttM = _platMetrics(ttObj);
+        const igM = _platMetrics(igObj);
+        const anyConnected = ytM.isConn || ttM.isConn || igM.isConn;
+        const totalDisplay = ytM.disp + ttM.disp + igM.disp;
+        const totalChat = ytM.chatCount + ttM.chatCount + igM.chatCount;
 
-        const ytConcurrent = Number(ytObj.concurrent_viewers ?? 0);
-        const ttConcurrent = Number(ttObj.concurrent_viewers ?? 0);
-        const igConcurrent = Number(igObj.concurrent_viewers ?? 0);
-        const effectiveViewers = ytConcurrent + ttConcurrent + igConcurrent;
+        setTextIfChanged('statYoutubeMembers', anyConnected ? `${totalDisplay}명` : '-');
+        const mainNumEl = document.getElementById('statYoutubeMembers');
+        if (mainNumEl) mainNumEl.style.color = anyConnected ? '#dc2626' : '#94a3b8';
 
-        setTextIfChanged('statYoutubeMembers', `${totalMemberCount}명`);
-        setTextIfChanged('statYoutubeConcurrent', `시청 ${effectiveViewers}`);
-        setTextIfChanged('statTiktokMembersBadge', `틱톡 ${ttMemberCount}`);
-        setTextIfChanged('statInstagramMembersBadge', `인스타 ${igMemberCount}`);
+        setTextIfChanged('statYoutubeConcurrent', ytM.isConn ? `유튜브 ${ytM.disp}` : '유튜브 -');
+        const ytBadgeEl = document.getElementById('statYoutubeConcurrent');
+        if (ytBadgeEl) ytBadgeEl.style.color = ytM.isConn ? '#b91c1c' : '#94a3b8';
+
+        setTextIfChanged('statTiktokMembersBadge', ttM.isConn ? `틱톡 ${ttM.disp}` : '틱톡 -');
+        const ttBadgeEl = document.getElementById('statTiktokMembersBadge');
+        if (ttBadgeEl) ttBadgeEl.style.color = ttM.isConn ? '#0e7490' : '#94a3b8';
+
+        setTextIfChanged('statInstagramMembersBadge', igM.isConn ? `인스타 ${igM.disp}` : '인스타 -');
+        const igBadgeEl = document.getElementById('statInstagramMembersBadge');
+        if (igBadgeEl) igBadgeEl.style.color = igM.isConn ? '#be185d' : '#94a3b8';
+
+        const cardEl = mainNumEl ? mainNumEl.closest('.stat-card') : null;
+        if (cardEl) {
+            const fmtTip = (name, m) => m.isConn
+                ? `${name}: ${m.disp}명 (실시간 시청 ${m.conc} · 최근3분 채팅ID ${m.chatCount} · ${m.src}${m.updatedAt ? ` · ${m.updatedAt}` : ''})`
+                : `${name}: 미연결`;
+            cardEl.title = [fmtTip('유튜브', ytM), fmtTip('틱톡', ttM), fmtTip('인스타', igM)].join('\n');
+        }
 
         // 제거된 broadcastYtMembersBar 관련 ID는 Null-Safe 처리
-        setTextIfChanged('bcBarMemberCount', `유튜브 ${ytMemberCount}명`);
-        setTextIfChanged('bcBarTtMemberCount', `틱톡 ${ttMemberCount}명`);
-        setTextIfChanged('bcBarIgMemberCount', `인스타 ${igMemberCount}명`);
-        setTextIfChanged('bcBarConcurrentCount', `시청 ${effectiveViewers}명`);
+        setTextIfChanged('bcBarMemberCount', ytM.isConn ? `유튜브 ${ytM.disp}명` : '유튜브 -');
+        setTextIfChanged('bcBarTtMemberCount', ttM.isConn ? `틱톡 ${ttM.disp}명` : '틱톡 -');
+        setTextIfChanged('bcBarIgMemberCount', igM.isConn ? `인스타 ${igM.disp}명` : '인스타 -');
+        setTextIfChanged('bcBarConcurrentCount', anyConnected ? `합계 ${totalDisplay}명` : '합계 -');
 
-        setTextIfChanged('sideYtMemberBadge', `유튜브 ${ytMemberCount}명`);
-        setTextIfChanged('sideTtMemberBadge', `틱톡 ${ttMemberCount}명`);
-        setTextIfChanged('sideIgMemberBadge', `인스타 ${igMemberCount}명`);
-        setTextIfChanged('sideYtConcurrentBadge', `시청 ${effectiveViewers}명`);
+        setTextIfChanged('sideYtMemberBadge', ytM.isConn ? `유튜브 ${ytM.disp}명` : '유튜브 -');
+        setTextIfChanged('sideTtMemberBadge', ttM.isConn ? `틱톡 ${ttM.disp}명` : '틱톡 -');
+        setTextIfChanged('sideIgMemberBadge', igM.isConn ? `인스타 ${igM.disp}명` : '인스타 -');
+        setTextIfChanged('sideYtConcurrentBadge', anyConnected ? `합계 ${totalDisplay}명 (채팅ID ${totalChat})` : '방송 대기');
 
         const chipWrap = document.getElementById('bcBarMemberChips');
         if (chipWrap) {
@@ -615,15 +642,37 @@
         const igMembers = (Array.isArray(igData.members) ? igData.members : []).map((m) => ({ ...m, _platform: 'INSTAGRAM' }));
         const members = [...ytMembers, ...ttMembers, ...igMembers].sort((a, b) => (Number(b.last_seen_ts || 0) - Number(a.last_seen_ts || 0)));
 
-        const ytMemberCount = Number(ytData.online_member_count ?? ytData.connected_member_count ?? 0);
-        const ttMemberCount = Number(ttData.online_member_count ?? ttData.connected_member_count ?? 0);
-        const igMemberCount = Number(igData.online_member_count ?? igData.connected_member_count ?? 0);
-        const effectiveViewers = Number(ytData.concurrent_viewers ?? 0) + Number(ttData.concurrent_viewers ?? 0) + Number(igData.concurrent_viewers ?? 0);
+        const _mInfo = (obj) => {
+            const p = obj || {};
+            const isConn = Boolean(p.is_connected || p.is_live || p.poller_active);
+            const chat = isConn ? Number(p.online_member_count ?? p.connected_member_count ?? 0) : 0;
+            const conc = isConn ? Number(p.concurrent_viewers ?? 0) : 0;
+            const disp = isConn
+                ? Number(p.display_viewer_count ?? p.effective_viewer_count ?? Math.max(conc, chat))
+                : 0;
+            const src = isConn ? String(p.viewer_source || (chat > conc ? '채팅보정' : '라이브')) : '미연결';
+            return { isConn, chat, conc, disp, src };
+        };
+        const ytM = _mInfo(ytData);
+        const ttM = _mInfo(ttData);
+        const igM = _mInfo(igData);
+        const anyConn = ytM.isConn || ttM.isConn || igM.isConn;
+        const totalDisp = ytM.disp + ttM.disp + igM.disp;
+        const totalChat = ytM.chat + ttM.chat + igM.chat;
 
-        setTextIfChanged('bcModalMemberCount', `유튜브 ${ytMemberCount}명`);
-        setTextIfChanged('bcModalTtMemberCount', `틱톡 ${ttMemberCount}명`);
-        setTextIfChanged('bcModalIgMemberCount', `인스타 ${igMemberCount}명`);
-        setTextIfChanged('bcModalConcurrentCount', `시청 ${effectiveViewers}명`);
+        setTextIfChanged('bcModalMemberCount', ytM.isConn ? `유튜브 ${ytM.disp}명 (시청 ${ytM.conc}·채팅 ${ytM.chat}·${ytM.src})` : '유튜브 미연결');
+        setTextIfChanged('bcModalTtMemberCount', ttM.isConn ? `틱톡 ${ttM.disp}명 (시청 ${ttM.conc}·채팅 ${ttM.chat}·${ttM.src})` : '틱톡 미연결');
+        setTextIfChanged('bcModalIgMemberCount', igM.isConn ? `인스타 ${igM.disp}명 (시청 ${igM.conc}·채팅 ${igM.chat}·${igM.src})` : '인스타 미연결');
+        setTextIfChanged('bcModalConcurrentCount', anyConn ? `합계 ${totalDisp}명 (채팅ID ${totalChat})` : '합계 -');
+        [
+            ['bcModalMemberCount', ytM.isConn, '#b91c1c'],
+            ['bcModalTtMemberCount', ttM.isConn, '#0e7490'],
+            ['bcModalIgMemberCount', igM.isConn, '#be185d'],
+            ['bcModalConcurrentCount', anyConn, '#047857']
+        ].forEach(([id, conn, activeColor]) => {
+            const el = document.getElementById(id);
+            if (el) el.style.color = conn ? activeColor : '#94a3b8';
+        });
 
         const searchEl = document.getElementById('bcModalSearchInput');
         const q = (searchEl ? searchEl.value : '').trim().toLowerCase();

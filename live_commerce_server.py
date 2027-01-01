@@ -1191,6 +1191,42 @@ broadcast_reset_seq = int(time.time())  # 하위호환 참조용(실제 시퀀�
 host_reload_seq = int(time.time())
 
 
+def _parse_human_viewer_count(raw_text):
+    """'1.2K', '1.5천', '2.3만', '1.5M', '1.2억', '1,234명 시청 중', '시청 중인 사용자 없음' 등을 정수로 안전 파싱."""
+    if raw_text is None:
+        return None
+    if isinstance(raw_text, bool):
+        return None
+    if isinstance(raw_text, (int, float)):
+        return max(0, int(raw_text))
+    s = str(raw_text).strip()
+    if not s:
+        return None
+    s_low = s.lower()
+    m = re.search(r"(\d+(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s*(억|만|천|b|m|k)?", s_low)
+    if m:
+        num_str = m.group(1).replace(",", "")
+        unit = m.group(2) or ""
+        try:
+            val = float(num_str)
+        except Exception:
+            return None
+        if unit == "억":
+            val *= 100_000_000
+        elif unit == "만":
+            val *= 10_000
+        elif unit in ("천", "k"):
+            val *= 1_000
+        elif unit == "m":
+            val *= 1_000_000
+        elif unit == "b":
+            val *= 1_000_000_000
+        return max(0, int(round(val)))
+    if any(kw in s_low for kw in ("없음", "대기", "no watching", "no viewers", "waiting")):
+        return 0
+    return None
+
+
 class PlatformTracker:
     """
     3사(유튜브·인스타·틱톡 등) 플랫폼의 실시간 연결 상태 및 활동 지표를 추적 관리합니다.
@@ -1244,7 +1280,9 @@ class PlatformTracker:
             "title": "",
             "concurrent_viewers": 0,
             "view_count": 0,
-            "updated_at": None
+            "source": "",
+            "updated_at": None,
+            "updated_ts": 0.0
         }
         # 틱톡 실시간 라이브 시청자 메타데이터
         self.tiktok_live_meta = {
@@ -1253,7 +1291,9 @@ class PlatformTracker:
             "title": "",
             "concurrent_viewers": 0,
             "view_count": 0,
-            "updated_at": None
+            "source": "",
+            "updated_at": None,
+            "updated_ts": 0.0
         }
         # 인스타그램 실시간 라이브 시청자 메타데이터
         self.instagram_live_meta = {
@@ -1262,7 +1302,9 @@ class PlatformTracker:
             "title": "",
             "concurrent_viewers": 0,
             "view_count": 0,
-            "updated_at": None
+            "source": "",
+            "updated_at": None,
+            "updated_ts": 0.0
         }
         # 채팅 무결성(누락 0건 보장) 자동 복구 카운터 및 유튜브/틱톡/인스타그램 채팅 수신 모드
         self.healed_count = 0
@@ -1396,354 +1438,207 @@ class PlatformTracker:
                 self.youtube_live_meta["is_live"] = False
                 self.youtube_live_meta["concurrent_viewers"] = 0
                 self.youtube_live_meta["video_id"] = ""
+                self.youtube_live_meta["source"] = ""
+                self.youtube_live_meta["updated_ts"] = time.time()
             elif p_key == "TIKTOK":
                 self.tiktok_live_meta["is_live"] = False
                 self.tiktok_live_meta["concurrent_viewers"] = 0
                 self.tiktok_live_meta["room_id"] = ""
+                self.tiktok_live_meta["source"] = ""
+                self.tiktok_live_meta["updated_ts"] = time.time()
             elif p_key == "INSTAGRAM":
                 self.instagram_live_meta["is_live"] = False
                 self.instagram_live_meta["concurrent_viewers"] = 0
+                self.instagram_live_meta["media_id"] = ""
+                self.instagram_live_meta["source"] = ""
+                self.instagram_live_meta["updated_ts"] = time.time()
 
-    def update_youtube_live_meta(self, concurrent_viewers=None, view_count=None, is_live=None, video_id=None, title=None):
+    def _update_platform_live_meta(self, meta_dict, platform_key, id_key, concurrent_viewers=None, view_count=None, is_live=None, ext_id=None, title=None, source=None):
         with self.lock:
+            now_dt = datetime.now()
             if concurrent_viewers is not None:
                 try:
-                    self.youtube_live_meta["concurrent_viewers"] = max(0, int(concurrent_viewers))
+                    meta_dict["concurrent_viewers"] = max(0, int(concurrent_viewers))
                 except Exception:
                     pass
             if view_count is not None:
                 try:
-                    self.youtube_live_meta["view_count"] = max(0, int(view_count))
+                    meta_dict["view_count"] = max(0, int(view_count))
                 except Exception:
                     pass
             if is_live is not None:
-                self.youtube_live_meta["is_live"] = bool(is_live)
+                meta_dict["is_live"] = bool(is_live)
                 if not bool(is_live):
-                    self.youtube_live_meta["concurrent_viewers"] = 0
-                    self.youtube_live_meta["video_id"] = ""
-                    keys_to_del = [k for k in self.connected_users.keys() if k[0] == "YOUTUBE"]
+                    meta_dict["concurrent_viewers"] = 0
+                    meta_dict[id_key] = ""
+                    meta_dict["source"] = ""
+                    keys_to_del = [k for k in self.connected_users.keys() if k[0] == platform_key]
                     for k in keys_to_del:
                         del self.connected_users[k]
-            if video_id is not None and str(video_id).strip():
-                self.youtube_live_meta["video_id"] = str(video_id).strip()
+            if ext_id is not None and str(ext_id).strip():
+                meta_dict[id_key] = str(ext_id).strip()
             if title is not None and str(title).strip():
-                self.youtube_live_meta["title"] = str(title).strip()
-            self.youtube_live_meta["updated_at"] = datetime.now().strftime("%H:%M:%S")
+                meta_dict["title"] = str(title).strip()
+            if source is not None and str(source).strip():
+                meta_dict["source"] = str(source).strip()
+            meta_dict["updated_at"] = now_dt.strftime("%H:%M:%S")
+            meta_dict["updated_ts"] = now_dt.timestamp()
+
+    def _build_platform_viewers_summary(self, platform_key, meta_dict, id_key, poller_global_name, streamer_global_name, active_window_sec=600):
+        with self.lock:
+            now = datetime.now()
+            p_members = []
+            all_members = []
+
+            for (p, _), info in self.connected_users.items():
+                last_seen = info.get("last_seen") or now
+                first_seen = info.get("first_seen") or last_seen
+                diff = max(0, int((now - last_seen).total_seconds()))
+                if diff < 15:
+                    time_str = "방금 전"
+                elif diff < 60:
+                    time_str = f"{diff}초 전"
+                elif diff < 3600:
+                    time_str = f"{diff // 60}분 전"
+                else:
+                    time_str = last_seen.strftime("%H:%M:%S")
+
+                is_online = diff <= 180
+                is_active = diff <= active_window_sec
+                status_code = "ONLINE" if is_online else ("ACTIVE" if is_active else "CONNECTED")
+
+                member_item = {
+                    "user": info["user"],
+                    "handle": info["handle"],
+                    "platform": p,
+                    "channel_id": info.get("channel_id", ""),
+                    "avatar": info.get("avatar", ""),
+                    "badge": info.get("badge", ""),
+                    "chat_count": max(1, int(info.get("chat_count", 0))),
+                    "order_count": int(info.get("order_count", 0)),
+                    "question_count": int(info.get("question_count", 0)),
+                    "last_message": info.get("last_message", ""),
+                    "last_category": info.get("last_category", "CHAT"),
+                    "first_seen_str": first_seen.strftime("%H:%M:%S"),
+                    "last_seen_str": last_seen.strftime("%H:%M:%S"),
+                    "last_seen_ts": float(last_seen.timestamp()),
+                    "seconds_ago": diff,
+                    "time_str": time_str,
+                    "is_online": is_online,
+                    "is_active": is_active,
+                    "status": status_code
+                }
+                all_members.append(member_item)
+                if p == platform_key:
+                    p_members.append(member_item)
+
+            p_members.sort(key=lambda x: (x["seconds_ago"], -x["order_count"], -x["chat_count"]))
+            all_members.sort(key=lambda x: (x["seconds_ago"], -x["order_count"], -x["chat_count"]))
+
+            poller_info = {}
+            poller_obj = globals().get(poller_global_name)
+            if poller_obj is not None:
+                try:
+                    poller_info = poller_obj.get_state()
+                except Exception:
+                    poller_info = {}
+
+            streamer_obj = globals().get(streamer_global_name)
+            rtmp_on = bool(streamer_obj is not None and getattr(streamer_obj, "active", False))
+            meta_is_live = bool(meta_dict.get("is_live"))
+            poller_active = bool(poller_info.get("active"))
+            ext_id_val = str(meta_dict.get(id_key) or poller_info.get(id_key) or "").strip()
+            is_connected = bool(meta_is_live or poller_active or rtmp_on)
+            src_raw = str(meta_dict.get("source") or "").strip().lower()
+            updated_ts = float(meta_dict.get("updated_ts") or 0.0)
+
+            if not is_connected:
+                p_members = []
+                raw_concurrent = 0
+                online_count = 0
+                active_count = 0
+                display_viewers = 0
+                viewer_source = "미연결"
+            else:
+                raw_concurrent = max(0, int(meta_dict.get("concurrent_viewers") or 0))
+                online_count = sum(1 for m in p_members if m["is_online"])
+                active_count = sum(1 for m in p_members if m["is_active"])
+                display_viewers = max(raw_concurrent, online_count)
+                if online_count > raw_concurrent:
+                    viewer_source = "채팅보정"
+                elif raw_concurrent > 0 or src_raw:
+                    viewer_source = "API" if "api" in src_raw else "라이브"
+                else:
+                    viewer_source = "라이브"
+
+            total_views = int(meta_dict.get("view_count") or 0)
+            out = {
+                "is_connected": is_connected,
+                "is_live": bool(is_connected and (meta_is_live or rtmp_on or bool(ext_id_val))),
+                "poller_active": poller_active,
+                "channel_input": poller_info.get("channel_input") or "",
+                id_key: ext_id_val,
+                "broadcast_title": meta_dict.get("title") or poller_info.get("broadcast_title") or "",
+                "status_text": poller_info.get("status_text") or "",
+                "concurrent_viewers": raw_concurrent,
+                "display_viewer_count": display_viewers,
+                "effective_viewer_count": display_viewers,
+                "viewer_source": viewer_source,
+                "source": src_raw,
+                "view_count": total_views,
+                "connected_member_count": online_count,
+                "total_chatted_count": len(p_members),
+                "active_member_count": active_count,
+                "online_member_count": online_count,
+                "all_platform_member_count": len(all_members),
+                "updated_at": meta_dict.get("updated_at") or now.strftime("%H:%M:%S"),
+                "updated_ts": updated_ts,
+                "members": p_members,
+                "all_members": all_members
+            }
+            return out
+
+    def update_youtube_live_meta(self, concurrent_viewers=None, view_count=None, is_live=None, video_id=None, title=None, source=None):
+        self._update_platform_live_meta(
+            self.youtube_live_meta, "YOUTUBE", "video_id",
+            concurrent_viewers=concurrent_viewers, view_count=view_count,
+            is_live=is_live, ext_id=video_id, title=title, source=source
+        )
 
     def get_youtube_viewers_summary(self, active_window_sec=600):
-        with self.lock:
-            now = datetime.now()
-            yt_members = []
-            all_members = []
+        return self._build_platform_viewers_summary(
+            "YOUTUBE", self.youtube_live_meta, "video_id",
+            "youtube_chat_poller", "youtube_direct_streamer",
+            active_window_sec=active_window_sec
+        )
 
-            for (p, _), info in self.connected_users.items():
-                last_seen = info.get("last_seen") or now
-                first_seen = info.get("first_seen") or last_seen
-                diff = max(0, int((now - last_seen).total_seconds()))
-                if diff < 15:
-                    time_str = "방금 전"
-                elif diff < 60:
-                    time_str = f"{diff}초 전"
-                elif diff < 3600:
-                    time_str = f"{diff // 60}분 전"
-                else:
-                    time_str = last_seen.strftime("%H:%M:%S")
-
-                is_online = diff <= 180
-                is_active = diff <= active_window_sec
-                status_code = "ONLINE" if is_online else ("ACTIVE" if is_active else "CONNECTED")
-
-                member_item = {
-                    "user": info["user"],
-                    "handle": info["handle"],
-                    "platform": p,
-                    "channel_id": info.get("channel_id", ""),
-                    "avatar": info.get("avatar", ""),
-                    "badge": info.get("badge", ""),
-                    "chat_count": max(1, int(info.get("chat_count", 0))),
-                    "order_count": int(info.get("order_count", 0)),
-                    "question_count": int(info.get("question_count", 0)),
-                    "last_message": info.get("last_message", ""),
-                    "last_category": info.get("last_category", "CHAT"),
-                    "first_seen_str": first_seen.strftime("%H:%M:%S"),
-                    "last_seen_str": last_seen.strftime("%H:%M:%S"),
-                    "seconds_ago": diff,
-                    "time_str": time_str,
-                    "is_online": is_online,
-                    "is_active": is_active,
-                    "status": status_code
-                }
-                all_members.append(member_item)
-                if p == "YOUTUBE":
-                    yt_members.append(member_item)
-
-            yt_members.sort(key=lambda x: (x["seconds_ago"], -x["order_count"], -x["chat_count"]))
-            all_members.sort(key=lambda x: (x["seconds_ago"], -x["order_count"], -x["chat_count"]))
-
-            poller_info = {}
-            if "youtube_chat_poller" in globals():
-                try:
-                    poller_info = youtube_chat_poller.get_state()
-                except Exception:
-                    poller_info = {}
-
-            yt_rtmp_on = bool("youtube_direct_streamer" in globals() and youtube_direct_streamer is not None and youtube_direct_streamer.active)
-            yt_live_now = bool(self.youtube_live_meta.get("is_live") or poller_info.get("active") or yt_rtmp_on)
-            if not yt_live_now:
-                yt_members = []
-                yt_connected_count = 0
-                yt_active_count = 0
-                yt_online_count = 0
-                raw_concurrent = 0
-                effective_viewers = 0
-            else:
-                raw_concurrent = max(0, int(self.youtube_live_meta.get("concurrent_viewers") or 0))
-                # 실제 유튜브 동시 시청자 수(raw_concurrent)에 맞춰 이미 퇴장한 채팅 참여자의 온라인 상태를 즉시 해제합니다.
-                # - raw_concurrent == 0 이면 현재 방송을 보고 있는 시청자가 0명이므로 모든 과거 채팅자를 퇴장(is_online=False) 처리합니다.
-                # - raw_concurrent > 0 이더라도 최근 180초 내 활동자 중 최대 raw_concurrent명까지만 실시간 접속(ONLINE)으로 인정합니다.
-                online_assigned = 0
-                for m in yt_members:
-                    if raw_concurrent > 0 and m["seconds_ago"] <= 180 and online_assigned < raw_concurrent:
-                        m["is_online"] = True
-                        m["status"] = "ONLINE"
-                        online_assigned += 1
-                    else:
-                        m["is_online"] = False
-                        m["status"] = "ACTIVE" if (raw_concurrent > 0 and m["seconds_ago"] <= active_window_sec) else "LEFT"
-
-                yt_online_count = online_assigned
-                yt_active_count = sum(1 for m in yt_members if m["status"] in ("ONLINE", "ACTIVE"))
-                # 상단 배지(▶️ N명)에 표시되는 connected_member_count는 퇴장 인원을 제외한 '현재 실시간 접속 확인 회원 수'로 반환하여
-                # 시청자가 나가면 즉시 숫자가 줄어들도록 보장합니다 (누적 채팅 참여자 수는 total_chatted_count로 별도 제공).
-                yt_connected_count = yt_online_count
-                effective_viewers = raw_concurrent
-            total_views = int(self.youtube_live_meta.get("view_count") or 0)
-
-            return {
-                "is_live": bool(yt_live_now and (self.youtube_live_meta.get("is_live") or poller_info.get("video_id"))),
-                "poller_active": bool(poller_info.get("active")),
-                "channel_input": poller_info.get("channel_input") or "",
-                "video_id": self.youtube_live_meta.get("video_id") or poller_info.get("video_id") or "",
-                "broadcast_title": self.youtube_live_meta.get("title") or poller_info.get("broadcast_title") or "",
-                "status_text": poller_info.get("status_text") or "",
-                "concurrent_viewers": raw_concurrent,
-                "view_count": total_views,
-                "connected_member_count": yt_connected_count,
-                "total_chatted_count": len(yt_members),
-                "active_member_count": yt_active_count,
-                "online_member_count": yt_online_count,
-                "effective_viewer_count": effective_viewers,
-                "all_platform_member_count": len(all_members),
-                "updated_at": self.youtube_live_meta.get("updated_at") or now.strftime("%H:%M:%S"),
-                "members": yt_members,
-                "all_members": all_members
-            }
-
-    def update_tiktok_live_meta(self, concurrent_viewers=None, view_count=None, is_live=None, room_id=None, title=None):
-        with self.lock:
-            if concurrent_viewers is not None:
-                try:
-                    self.tiktok_live_meta["concurrent_viewers"] = max(0, int(concurrent_viewers))
-                except Exception:
-                    pass
-            if view_count is not None:
-                try:
-                    self.tiktok_live_meta["view_count"] = max(0, int(view_count))
-                except Exception:
-                    pass
-            if is_live is not None:
-                self.tiktok_live_meta["is_live"] = bool(is_live)
-            if room_id is not None and str(room_id).strip():
-                self.tiktok_live_meta["room_id"] = str(room_id).strip()
-            if title is not None and str(title).strip():
-                self.tiktok_live_meta["title"] = str(title).strip()
-            self.tiktok_live_meta["updated_at"] = datetime.now().strftime("%H:%M:%S")
+    def update_tiktok_live_meta(self, concurrent_viewers=None, view_count=None, is_live=None, room_id=None, title=None, source=None):
+        self._update_platform_live_meta(
+            self.tiktok_live_meta, "TIKTOK", "room_id",
+            concurrent_viewers=concurrent_viewers, view_count=view_count,
+            is_live=is_live, ext_id=room_id, title=title, source=source
+        )
 
     def get_tiktok_viewers_summary(self, active_window_sec=600):
-        with self.lock:
-            now = datetime.now()
-            tt_members = []
-            all_members = []
+        return self._build_platform_viewers_summary(
+            "TIKTOK", self.tiktok_live_meta, "room_id",
+            "tiktok_chat_poller", "tiktok_direct_streamer",
+            active_window_sec=active_window_sec
+        )
 
-            for (p, _), info in self.connected_users.items():
-                last_seen = info.get("last_seen") or now
-                first_seen = info.get("first_seen") or last_seen
-                diff = max(0, int((now - last_seen).total_seconds()))
-                if diff < 15:
-                    time_str = "방금 전"
-                elif diff < 60:
-                    time_str = f"{diff}초 전"
-                elif diff < 3600:
-                    time_str = f"{diff // 60}분 전"
-                else:
-                    time_str = last_seen.strftime("%H:%M:%S")
-
-                is_online = diff <= 180
-                is_active = diff <= active_window_sec
-                status_code = "ONLINE" if is_online else ("ACTIVE" if is_active else "CONNECTED")
-
-                member_item = {
-                    "user": info["user"],
-                    "handle": info["handle"],
-                    "platform": p,
-                    "channel_id": info.get("channel_id", ""),
-                    "avatar": info.get("avatar", ""),
-                    "badge": info.get("badge", ""),
-                    "chat_count": max(1, int(info.get("chat_count", 0))),
-                    "order_count": int(info.get("order_count", 0)),
-                    "question_count": int(info.get("question_count", 0)),
-                    "last_message": info.get("last_message", ""),
-                    "last_category": info.get("last_category", "CHAT"),
-                    "first_seen_str": first_seen.strftime("%H:%M:%S"),
-                    "last_seen_str": last_seen.strftime("%H:%M:%S"),
-                    "seconds_ago": diff,
-                    "time_str": time_str,
-                    "is_online": is_online,
-                    "is_active": is_active,
-                    "status": status_code
-                }
-                all_members.append(member_item)
-                if p == "TIKTOK":
-                    tt_members.append(member_item)
-
-            tt_members.sort(key=lambda x: (x["seconds_ago"], -x["order_count"], -x["chat_count"]))
-            all_members.sort(key=lambda x: (x["seconds_ago"], -x["order_count"], -x["chat_count"]))
-
-            tt_online_count = sum(1 for m in tt_members if m["is_online"])
-            tt_active_count = sum(1 for m in tt_members if m["is_active"])
-            raw_concurrent = int(self.tiktok_live_meta.get("concurrent_viewers") or 0)
-            total_views = int(self.tiktok_live_meta.get("view_count") or 0)
-            tt_connected_count = tt_online_count if raw_concurrent == 0 else min(len(tt_members), max(tt_online_count, raw_concurrent))
-            effective_viewers = raw_concurrent if self.tiktok_live_meta.get("is_live") else tt_online_count
-
-            poller_info = {}
-            if "tiktok_chat_poller" in globals():
-                try:
-                    poller_info = tiktok_chat_poller.get_state()
-                except Exception:
-                    poller_info = {}
-
-            return {
-                "is_live": bool(self.tiktok_live_meta.get("is_live") or poller_info.get("room_id")),
-                "poller_active": bool(poller_info.get("active")),
-                "channel_input": poller_info.get("channel_input") or "",
-                "room_id": self.tiktok_live_meta.get("room_id") or poller_info.get("room_id") or "",
-                "broadcast_title": self.tiktok_live_meta.get("title") or poller_info.get("broadcast_title") or "",
-                "status_text": poller_info.get("status_text") or "",
-                "concurrent_viewers": raw_concurrent,
-                "view_count": total_views,
-                "connected_member_count": tt_connected_count,
-                "active_member_count": tt_active_count,
-                "online_member_count": tt_online_count,
-                "effective_viewer_count": effective_viewers,
-                "all_platform_member_count": len(all_members),
-                "updated_at": self.tiktok_live_meta.get("updated_at") or now.strftime("%H:%M:%S"),
-                "members": tt_members,
-                "all_members": all_members
-            }
-
-    def update_instagram_live_meta(self, concurrent_viewers=None, view_count=None, is_live=None, media_id=None, title=None):
-        with self.lock:
-            if concurrent_viewers is not None:
-                try:
-                    self.instagram_live_meta["concurrent_viewers"] = max(0, int(concurrent_viewers))
-                except Exception:
-                    pass
-            if view_count is not None:
-                try:
-                    self.instagram_live_meta["view_count"] = max(0, int(view_count))
-                except Exception:
-                    pass
-            if is_live is not None:
-                self.instagram_live_meta["is_live"] = bool(is_live)
-            if media_id is not None and str(media_id).strip():
-                self.instagram_live_meta["media_id"] = str(media_id).strip()
-            if title is not None and str(title).strip():
-                self.instagram_live_meta["title"] = str(title).strip()
-            self.instagram_live_meta["updated_at"] = datetime.now().strftime("%H:%M:%S")
+    def update_instagram_live_meta(self, concurrent_viewers=None, view_count=None, is_live=None, media_id=None, title=None, source=None):
+        self._update_platform_live_meta(
+            self.instagram_live_meta, "INSTAGRAM", "media_id",
+            concurrent_viewers=concurrent_viewers, view_count=view_count,
+            is_live=is_live, ext_id=media_id, title=title, source=source
+        )
 
     def get_instagram_viewers_summary(self, active_window_sec=600):
-        with self.lock:
-            now = datetime.now()
-            ig_members = []
-            all_members = []
-
-            for (p, _), info in self.connected_users.items():
-                last_seen = info.get("last_seen") or now
-                first_seen = info.get("first_seen") or last_seen
-                diff = max(0, int((now - last_seen).total_seconds()))
-                if diff < 15:
-                    time_str = "방금 전"
-                elif diff < 60:
-                    time_str = f"{diff}초 전"
-                elif diff < 3600:
-                    time_str = f"{diff // 60}분 전"
-                else:
-                    time_str = last_seen.strftime("%H:%M:%S")
-
-                is_online = diff <= 180
-                is_active = diff <= active_window_sec
-                status_code = "ONLINE" if is_online else ("ACTIVE" if is_active else "CONNECTED")
-
-                member_item = {
-                    "user": info["user"],
-                    "handle": info["handle"],
-                    "platform": p,
-                    "channel_id": info.get("channel_id", ""),
-                    "avatar": info.get("avatar", ""),
-                    "badge": info.get("badge", ""),
-                    "chat_count": max(1, int(info.get("chat_count", 0))),
-                    "order_count": int(info.get("order_count", 0)),
-                    "question_count": int(info.get("question_count", 0)),
-                    "last_message": info.get("last_message", ""),
-                    "last_category": info.get("last_category", "CHAT"),
-                    "first_seen_str": first_seen.strftime("%H:%M:%S"),
-                    "last_seen_str": last_seen.strftime("%H:%M:%S"),
-                    "seconds_ago": diff,
-                    "time_str": time_str,
-                    "is_online": is_online,
-                    "is_active": is_active,
-                    "status": status_code
-                }
-                all_members.append(member_item)
-                if p == "INSTAGRAM":
-                    ig_members.append(member_item)
-
-            ig_members.sort(key=lambda x: (x["seconds_ago"], -x["order_count"], -x["chat_count"]))
-            all_members.sort(key=lambda x: (x["seconds_ago"], -x["order_count"], -x["chat_count"]))
-
-            ig_online_count = sum(1 for m in ig_members if m["is_online"])
-            ig_active_count = sum(1 for m in ig_members if m["is_active"])
-            raw_concurrent = int(self.instagram_live_meta.get("concurrent_viewers") or 0)
-            total_views = int(self.instagram_live_meta.get("view_count") or 0)
-            ig_connected_count = ig_online_count if raw_concurrent == 0 else min(len(ig_members), max(ig_online_count, raw_concurrent))
-            effective_viewers = raw_concurrent if self.instagram_live_meta.get("is_live") else ig_online_count
-
-            poller_info = {}
-            if "instagram_chat_poller" in globals():
-                try:
-                    poller_info = instagram_chat_poller.get_state()
-                except Exception:
-                    poller_info = {}
-
-            return {
-                "is_live": bool(self.instagram_live_meta.get("is_live") or poller_info.get("media_id")),
-                "poller_active": bool(poller_info.get("active")),
-                "channel_input": poller_info.get("channel_input") or "",
-                "media_id": self.instagram_live_meta.get("media_id") or poller_info.get("media_id") or "",
-                "broadcast_title": self.instagram_live_meta.get("title") or poller_info.get("broadcast_title") or "",
-                "status_text": poller_info.get("status_text") or "",
-                "concurrent_viewers": raw_concurrent,
-                "view_count": total_views,
-                "connected_member_count": ig_connected_count,
-                "active_member_count": ig_active_count,
-                "online_member_count": ig_online_count,
-                "effective_viewer_count": effective_viewers,
-                "all_platform_member_count": len(all_members),
-                "updated_at": self.instagram_live_meta.get("updated_at") or now.strftime("%H:%M:%S"),
-                "members": ig_members,
-                "all_members": all_members
-            }
+        return self._build_platform_viewers_summary(
+            "INSTAGRAM", self.instagram_live_meta, "media_id",
+            "instagram_chat_poller", "instagram_direct_streamer",
+            active_window_sec=active_window_sec
+        )
 
     def load_from_db(self, limit=500):
         """서버 시작/재시작 시 SQLite DB(chats)에서 이전 채팅 내역과 통계를 100% 복원합니다."""
@@ -3430,6 +3325,7 @@ class YouTubeOAuthChatClient:
     def __init__(self):
         self._lock = threading.RLock()
         self._live_chat_id_cache = {}  # (slug, video_id) -> (live_chat_id, ts)
+        self._viewer_stats_cache = {}  # (slug, video_id) -> (stats_dict, ts)
 
     def _get_creds(self) -> dict:
         return {
@@ -3598,6 +3494,81 @@ class YouTubeOAuthChatClient:
         with self._lock:
             self._live_chat_id_cache[cache_key] = (chat_id, now_t)
         return chat_id, ""
+
+    def resolve_active_live_video_id(self, access_token: str) -> tuple:
+        url = f"{self.API_BASE}/liveBroadcasts?broadcastStatus=active&part=id,snippet"
+        status, data = self._http_json(
+            url,
+            method="GET",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        if status != 200 or not isinstance(data, dict):
+            return "", ""
+        items = data.get("items") or []
+        if not items or not isinstance(items[0], dict):
+            return "", ""
+        vid = str(items[0].get("id") or "").strip()
+        title = str((items[0].get("snippet") or {}).get("title") or "").strip()
+        return vid, title
+
+    def fetch_live_viewer_stats(self, video_id: str = "") -> dict:
+        import urllib.parse
+        vid = str(video_id or "").strip()
+        slug = _current_runtime_slug()
+        now_t = time.time()
+        cache_key = (slug, vid)
+        with self._lock:
+            cached = self._viewer_stats_cache.get(cache_key)
+            if cached and (now_t - cached[1]) < 5.0:
+                return dict(cached[0])
+        access_tok, tok_err = self.refresh_access_token()
+        if not access_tok:
+            return {"ok": False, "error": tok_err or "no_token"}
+        resolved_title = ""
+        if not vid:
+            vid, resolved_title = self.resolve_active_live_video_id(access_tok)
+            if not vid:
+                return {"ok": False, "error": "no_active_broadcast"}
+        url = f"{self.API_BASE}/videos?part=liveStreamingDetails,snippet&id={urllib.parse.quote(vid)}"
+        status, data = self._http_json(
+            url,
+            method="GET",
+            headers={"Authorization": f"Bearer {access_tok}"},
+        )
+        if status != 200 or not isinstance(data, dict):
+            return {"ok": False, "error": f"http_{status}"}
+        items = data.get("items") or []
+        if not items or not isinstance(items[0], dict):
+            return {"ok": False, "error": "not_found"}
+        item = items[0]
+        lsd = item.get("liveStreamingDetails") or {}
+        snippet = item.get("snippet") or {}
+        title = str(snippet.get("title") or resolved_title or "").strip()
+        if lsd.get("actualEndTime"):
+            result = {
+                "ok": True,
+                "video_id": vid,
+                "is_live": False,
+                "concurrent_viewers": 0,
+                "title": title,
+                "source": "youtube_api",
+            }
+        else:
+            raw_cv = lsd.get("concurrentViewers")
+            cv = max(0, int(str(raw_cv).replace(",", ""))) if raw_cv is not None else 0
+            is_live_val = bool(raw_cv is not None or lsd.get("actualStartTime") or snippet.get("liveBroadcastContent") == "live")
+            result = {
+                "ok": True,
+                "video_id": vid,
+                "is_live": is_live_val,
+                "concurrent_viewers": cv if is_live_val else 0,
+                "title": title,
+                "source": "youtube_api",
+            }
+        with self._lock:
+            self._viewer_stats_cache[(slug, vid)] = (result, now_t)
+            self._viewer_stats_cache[cache_key] = (result, now_t)
+        return dict(result)
 
     def send_live_chat_message(self, video_id: str, message: str) -> tuple:
         clean_msg = str(message or "").strip()
@@ -10027,6 +9998,9 @@ def get_host_platform_screens_info(discover_youtube=False):
             "live_url": yt_live_url,
             "embed_url": yt_embed_url,
             "concurrent_viewers": int(yt_viewers.get("concurrent_viewers") or 0),
+            "display_viewer_count": int(yt_viewers.get("display_viewer_count") or 0),
+            "is_connected": bool(yt_viewers.get("is_connected")),
+            "viewer_source": yt_viewers.get("viewer_source") or "미연결",
             "fps": yt_rtmp.get("fps", 30),
             "bitrate_kbps": yt_rtmp.get("video_bitrate_kbps", 4500),
             "status_text": yt_rtmp.get("status_text") or yt_chat.get("status_text") or "대기 중"
@@ -10043,6 +10017,9 @@ def get_host_platform_screens_info(discover_youtube=False):
             "live_url": tt_live_url,
             "embed_url": "",
             "concurrent_viewers": int(tt_viewers.get("concurrent_viewers") or 0),
+            "display_viewer_count": int(tt_viewers.get("display_viewer_count") or 0),
+            "is_connected": bool(tt_viewers.get("is_connected")),
+            "viewer_source": tt_viewers.get("viewer_source") or "미연결",
             "fps": tt_rtmp.get("fps", 30),
             "bitrate_kbps": tt_rtmp.get("video_bitrate_kbps", 3500),
             "status_text": tt_rtmp.get("status_text") or tt_chat.get("status_text") or "대기 중"
@@ -10059,6 +10036,9 @@ def get_host_platform_screens_info(discover_youtube=False):
             "live_url": ig_live_url,
             "embed_url": "",
             "concurrent_viewers": int(ig_viewers.get("concurrent_viewers") or 0),
+            "display_viewer_count": int(ig_viewers.get("display_viewer_count") or 0),
+            "is_connected": bool(ig_viewers.get("is_connected")),
+            "viewer_source": ig_viewers.get("viewer_source") or "미연결",
             "fps": ig_rtmp.get("fps", 30),
             "bitrate_kbps": ig_rtmp.get("video_bitrate_kbps", 2500),
             "status_text": ig_rtmp.get("status_text") or ig_chat.get("status_text") or "대기 중"
@@ -10581,26 +10561,56 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
     def _extract_viewers_from_html(self, html_text):
         """
         유튜브 watch 또는 /live 페이지 HTML에서 '현재 실시간 동시 시청자 수(concurrent viewers)'만 정확히 추출합니다.
-        - 주의: videoDetails.viewCount는 실시간 동시 시청자 수가 아니라 '누적 총 조회수(total views)'이므로
-          시청자가 나가도 절대 줄어들지 않습니다. 따라서 동시 시청자 수 추출 시 절대 사용하지 않습니다!
+        - 중첩 JSON에서도 실패하지 않도록 json.JSONDecoder().raw_decode()로 videoViewCountRenderer 객체를 안전 추출합니다.
+        - 주의: videoDetails.viewCount는 누적 조회수(total views)이므로 절대 사용하지 않습니다.
         """
         if not html_text:
             return None
         try:
-            m_orig = re.search(r'"videoViewCountRenderer":\{[^}]*?"originalViewCount":"(\d+)"', html_text)
-            if m_orig:
-                return int(m_orig.group(1))
-            m_vcr = re.search(r'"videoViewCountRenderer":\{"viewCount":(\{.*?\})(?:,"isLive":true|\})', html_text)
-            if m_vcr:
-                vcr_str = m_vcr.group(1)
-                digits = re.findall(r'\d[\d,]*', vcr_str)
-                if digits:
-                    return int(digits[0].replace(",", ""))
-                if any(z_kw in vcr_str.lower() for z_kw in ("없음", "대기", "no ", "waiting", "0")):
-                    return 0
+            decoder = json.JSONDecoder()
+            marker = '"videoViewCountRenderer":'
+            pos = 0
+            fallback_val = None
+            while True:
+                idx = html_text.find(marker, pos)
+                if idx < 0:
+                    break
+                start = html_text.find("{", idx + len(marker))
+                if start < 0:
+                    break
+                try:
+                    obj, end_idx = decoder.raw_decode(html_text, start)
+                except Exception:
+                    pos = start + 1
+                    continue
+                pos = max(start + 1, end_idx)
+                if not isinstance(obj, dict):
+                    continue
+                if obj.get("isLive") is False:
+                    if fallback_val is None:
+                        fallback_val = 0
+                    continue
+                orig_raw = obj.get("originalViewCount")
+                if orig_raw is not None:
+                    parsed = _parse_human_viewer_count(str(orig_raw))
+                    if parsed is not None:
+                        return parsed
+                for field in ("viewCount", "extraShortViewCount"):
+                    vc_obj = obj.get(field)
+                    if isinstance(vc_obj, dict):
+                        txt = vc_obj.get("simpleText") or "".join(
+                            str(run.get("text", "")) for run in (vc_obj.get("runs") or []) if isinstance(run, dict)
+                        )
+                        parsed = _parse_human_viewer_count(txt)
+                        if parsed is not None:
+                            return parsed
+                    elif isinstance(vc_obj, (str, int, float)):
+                        parsed = _parse_human_viewer_count(vc_obj)
+                        if parsed is not None:
+                            return parsed
+            return fallback_val
         except Exception:
-            pass
-        return None
+            return None
 
     def _poll_updated_metadata(self, session, api_key, vid, context_obj):
         """Innertube updated_metadata API를 통해 실시간 동시 시청자 수를 조회합니다 (0명 퇴장 상태까지 정확히 감지)."""
@@ -10616,17 +10626,53 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
                 if not vcr:
                     continue
                 if vcr.get("originalViewCount") is not None:
-                    return int(str(vcr["originalViewCount"]).replace(",", ""))
-                vc_obj = vcr.get("viewCount", {})
-                txt = vc_obj.get("simpleText") or "".join(run.get("text", "") for run in (vc_obj.get("runs") or []))
-                nums = re.findall(r'\d[\d,]*', str(txt))
-                if nums:
-                    return int(nums[0].replace(",", ""))
+                    parsed = _parse_human_viewer_count(str(vcr["originalViewCount"]))
+                    if parsed is not None:
+                        return parsed
+                for field in ("viewCount", "extraShortViewCount"):
+                    vc_obj = vcr.get(field) or {}
+                    if isinstance(vc_obj, dict):
+                        txt = vc_obj.get("simpleText") or "".join(
+                            str(run.get("text", "")) for run in (vc_obj.get("runs") or []) if isinstance(run, dict)
+                        )
+                        parsed = _parse_human_viewer_count(txt)
+                        if parsed is not None:
+                            return parsed
                 # 숫자가 없는 텍스트("시청 중인 사용자 없음", "대기 중", "No watching now")인 경우 0명으로 정확히 반환
                 return 0
         except Exception:
             pass
         return None
+
+    def _fetch_best_youtube_viewers(self, session, api_key, vid, context_obj):
+        """1순위 OAuth YouTube Data API v3 → 2순위 Innertube updated_metadata → 3순위 watch HTML JSON 파서."""
+        oauth_cli = globals().get("youtube_oauth_client")
+        if oauth_cli is not None and oauth_cli.is_connected():
+            try:
+                api_res = oauth_cli.fetch_live_viewer_stats(vid or "")
+                if isinstance(api_res, dict) and api_res.get("ok"):
+                    return (
+                        api_res.get("concurrent_viewers"),
+                        bool(api_res.get("is_live", True)),
+                        str(api_res.get("video_id") or vid or ""),
+                        str(api_res.get("title") or ""),
+                        "youtube_api",
+                    )
+            except Exception:
+                pass
+        if api_key and vid and context_obj:
+            live_v = self._poll_updated_metadata(session, api_key, vid, context_obj)
+            if live_v is not None:
+                return (live_v, True, vid, "", "innertube")
+        if vid:
+            try:
+                w_resp = session.get(f"https://www.youtube.com/watch?v={vid}", timeout=5)
+                html_v = self._extract_viewers_from_html(w_resp.text)
+                if html_v is not None:
+                    return (html_v, True, vid, "", "html")
+            except Exception:
+                pass
+        return (None, None, vid or "", "", "")
 
     def _poll_loop(self, target_url, explicit_vid, my_gen):
         import requests
@@ -10677,7 +10723,18 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
                             title = m_title.group(1).replace("- YouTube", "").strip()
 
                     if not vid:
-                        platform_tracker.update_youtube_live_meta(is_live=False, concurrent_viewers=0)
+                        oauth_cli = globals().get("youtube_oauth_client")
+                        if oauth_cli is not None and oauth_cli.is_connected():
+                            try:
+                                api_disc = oauth_cli.fetch_live_viewer_stats("")
+                                if isinstance(api_disc, dict) and api_disc.get("ok") and api_disc.get("is_live") and api_disc.get("video_id"):
+                                    vid = str(api_disc["video_id"])
+                                    title = str(api_disc.get("title") or title)
+                                    initial_viewers = api_disc.get("concurrent_viewers")
+                            except Exception:
+                                pass
+                    if not vid:
+                        platform_tracker.update_youtube_live_meta(is_live=False, concurrent_viewers=0, source="")
                         with self.lock:
                             if self._worker_gen == my_gen:
                                 self.video_id = ""
@@ -10704,11 +10761,20 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
                         except Exception:
                             pass
 
+                    init_src = "html" if initial_viewers is not None else ""
+                    if vid and initial_viewers is None:
+                        bv, b_live, b_vid, b_title, b_src = self._fetch_best_youtube_viewers(session, "", vid, None)
+                        if bv is not None:
+                            initial_viewers = bv
+                            init_src = b_src
+                        if b_title and not title:
+                            title = b_title
                     platform_tracker.update_youtube_live_meta(
                         concurrent_viewers=initial_viewers,
                         is_live=True,
                         video_id=vid,
-                        title=title
+                        title=title,
+                        source=init_src or None
                     )
 
                     m_key = re.search(r'"INNERTUBE_API_KEY":"([^"]+)"', chat_html)
@@ -10735,7 +10801,17 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
                         with self.lock:
                             if self._worker_gen == my_gen:
                                 self.status_text = f"방송 감지됨 ({vid}) - 실시간 채팅창 활성화 대기 중..."
-                        if not self._sleep_interruptible(8.0, my_gen):
+                        # 채팅 토큰이 아직 없더라도 시청자 수는 계속 정확히 수집
+                        bv, b_live, b_vid, b_title, b_src = self._fetch_best_youtube_viewers(session, m_key.group(1) if m_key else "", vid, None)
+                        if bv is not None:
+                            platform_tracker.update_youtube_live_meta(
+                                concurrent_viewers=bv,
+                                is_live=bool(b_live if b_live is not None else True),
+                                video_id=b_vid or vid,
+                                title=b_title or title,
+                                source=b_src or None
+                            )
+                        if not self._sleep_interruptible(5.0, my_gen):
                             break
                         continue
 
@@ -10767,17 +10843,18 @@ class YouTubeDirectChatPoller(BaseDirectChatPoller):
                             "continuation": continuation
                         }
 
-                        # 5초 주기로 유튜브 실시간 동시 시청자 수(updated_metadata) 비블로킹 갱신 (입·퇴장 즉시 반영)
+                        # 5초 주기로 유튜브 실시간 동시 시청자 수(OAuth API → Innertube → HTML) 갱신 (입·퇴장 즉시 반영)
                         now_loop_t = time.time()
                         if (now_loop_t - last_meta_ts) >= 5.0:
                             last_meta_ts = now_loop_t
-                            live_v = self._poll_updated_metadata(session, api_key, vid, context_obj)
+                            live_v, b_live, b_vid, b_title, b_src = self._fetch_best_youtube_viewers(session, api_key, vid, context_obj)
                             if live_v is not None:
                                 platform_tracker.update_youtube_live_meta(
                                     concurrent_viewers=live_v,
-                                    is_live=True,
-                                    video_id=vid,
-                                    title=self.broadcast_title or title
+                                    is_live=bool(b_live if b_live is not None else True),
+                                    video_id=b_vid or vid,
+                                    title=b_title or self.broadcast_title or title,
+                                    source=b_src or None
                                 )
 
                         r = session.post(api_url, json=payload, timeout=6)
@@ -14132,7 +14209,21 @@ class YouTubeDirectStreamer:
                     try:
                         v_cnt = youtube_chat_poller._extract_viewers_from_html(r_w.text)
                         if v_cnt is not None:
-                            platform_tracker.update_youtube_live_meta(concurrent_viewers=v_cnt, video_id=target_v)
+                            platform_tracker.update_youtube_live_meta(concurrent_viewers=v_cnt, video_id=target_v, source="html")
+                    except Exception:
+                        pass
+                oauth_cli = globals().get("youtube_oauth_client")
+                if oauth_cli is not None and oauth_cli.is_connected():
+                    try:
+                        api_st = oauth_cli.fetch_live_viewer_stats(target_v)
+                        if isinstance(api_st, dict) and api_st.get("ok"):
+                            platform_tracker.update_youtube_live_meta(
+                                concurrent_viewers=api_st.get("concurrent_viewers"),
+                                is_live=bool(api_st.get("is_live", True)),
+                                video_id=api_st.get("video_id") or target_v,
+                                title=api_st.get("title") or "",
+                                source="youtube_api"
+                            )
                     except Exception:
                         pass
                 m_w = re.search(r"var ytInitialPlayerResponse\s*=\s*(\{.+?\});", r_w.text)
@@ -15594,7 +15685,8 @@ class TikTokDirectChatPoller(BaseDirectChatPoller):
                         view_count=total_views,
                         is_live=is_live,
                         room_id=room_id,
-                        title=title
+                        title=title,
+                        source="tiktok_webcast" if viewers is not None else None
                     )
 
                     # Playwright 기반 실시간 DOM + Webcast 채팅 수집 루프 가동
@@ -15626,6 +15718,45 @@ class TikTokDirectChatPoller(BaseDirectChatPoller):
                             viewport={"width": 1280, "height": 800}
                         )
                         page = context.new_page()
+                        last_tt_webcast_live_ts = [0.0]
+
+                        def _on_tt_response(resp):
+                            try:
+                                r_url = (resp.url or "").lower()
+                                if not any(k in r_url for k in ("webcast/room/info", "api-live/user/room", "webcast/im/fetch")):
+                                    return
+                                ctype = (resp.headers.get("content-type") or "").lower()
+                                if "json" not in ctype:
+                                    return
+                                j = resp.json()
+                                if not isinstance(j, dict):
+                                    return
+                                data_obj = j.get("data") if isinstance(j.get("data"), dict) else j
+                                live_room = data_obj.get("liveRoom") if isinstance(data_obj.get("liveRoom"), dict) else {}
+                                stats_obj = live_room.get("liveRoomStats") if isinstance(live_room.get("liveRoomStats"), dict) else {}
+                                raw_v = data_obj.get("user_count")
+                                if raw_v is None:
+                                    raw_v = stats_obj.get("userCount")
+                                if raw_v is None:
+                                    raw_v = data_obj.get("userCount")
+                                st_val = data_obj.get("status", live_room.get("status"))
+                                rid_val = str(data_obj.get("room_id") or data_obj.get("roomId") or live_room.get("roomId") or "")
+                                if raw_v is not None:
+                                    parsed_v = _parse_human_viewer_count(raw_v)
+                                    if parsed_v is not None:
+                                        is_live_resp = False if st_val == 4 else True
+                                        if is_live_resp:
+                                            last_tt_webcast_live_ts[0] = time.time()
+                                        platform_tracker.update_tiktok_live_meta(
+                                            concurrent_viewers=parsed_v,
+                                            is_live=is_live_resp,
+                                            room_id=rid_val or room_id,
+                                            source="tiktok_webcast"
+                                        )
+                            except Exception:
+                                pass
+
+                        page.on("response", _on_tt_response)
                         page.goto(target_url, wait_until="domcontentloaded", timeout=20000)
                         time.sleep(2.5)
 
@@ -15675,9 +15806,9 @@ class TikTokDirectChatPoller(BaseDirectChatPoller):
                                     }
                                 });
 
-                                // 동시 시청자 수 추출
+                                // 동시 시청자 수 추출 (공백 오타 수정 및 셀렉터 보강)
                                 let viewerText = '';
-                                const vEl = document.querySelector('[data-e2e="live-people-count"], [class*=" ViewerCount"], [class*="viewer-count"]');
+                                const vEl = document.querySelector('[data-e2e="live-people-count"], [class*="ViewerCount"], [class*="viewer-count"], [class*="AudienceCount"]');
                                 if (vEl) viewerText = (vEl.innerText || '').trim();
 
                                 return { chats: results.slice(-60), joined: joinedUsers.slice(-20), viewerText, title: document.title || '' };
@@ -15711,20 +15842,13 @@ class TikTokDirectChatPoller(BaseDirectChatPoller):
 
                             v_txt = str((dom_data or {}).get("viewerText") or "").strip()
                             if v_txt:
-                                nums = re.findall(r"\d[\d,.]*", v_txt)
-                                if nums:
-                                    try:
-                                        v_num = float(nums[0].replace(",", ""))
-                                        if "k" in v_txt.lower() or "천" in v_txt:
-                                            v_num *= 1000
-                                        elif "m" in v_txt.lower() or "만" in v_txt:
-                                            v_num *= 10000
-                                        platform_tracker.update_tiktok_live_meta(
-                                            concurrent_viewers=int(v_num),
-                                            is_live=True
-                                        )
-                                    except Exception:
-                                        pass
+                                parsed_tt_v = _parse_human_viewer_count(v_txt)
+                                if parsed_tt_v is not None:
+                                    platform_tracker.update_tiktok_live_meta(
+                                        concurrent_viewers=parsed_tt_v,
+                                        is_live=True,
+                                        source="tiktok_dom"
+                                    )
 
                             # 12초 주기로 HTTP 메타데이터(시청자 수·방 상태) 갱신
                             now_loop = time.time()
@@ -15733,13 +15857,26 @@ class TikTokDirectChatPoller(BaseDirectChatPoller):
                                 m_up = self._fetch_room_meta_http(session, target_url, uid)
                                 if m_up.get("room_id"):
                                     room_id = m_up["room_id"]
-                                platform_tracker.update_tiktok_live_meta(
-                                    concurrent_viewers=m_up.get("viewers"),
-                                    view_count=m_up.get("total_views"),
-                                    is_live=bool(m_up.get("is_live") or len(chats_extracted) > 0),
-                                    room_id=room_id,
-                                    title=m_up.get("title") or title
-                                )
+                                recent_webcast_ok = (now_loop - last_tt_webcast_live_ts[0]) < 20.0
+                                next_is_live = bool(m_up.get("is_live") or len(chats_extracted) > 0 or recent_webcast_ok)
+                                if not next_is_live:
+                                    platform_tracker.update_tiktok_live_meta(
+                                        concurrent_viewers=0,
+                                        view_count=m_up.get("total_views"),
+                                        is_live=False,
+                                        room_id="",
+                                        title=m_up.get("title") or title,
+                                        source=""
+                                    )
+                                else:
+                                    platform_tracker.update_tiktok_live_meta(
+                                        concurrent_viewers=m_up.get("viewers"),
+                                        view_count=m_up.get("total_views"),
+                                        is_live=True,
+                                        room_id=room_id,
+                                        title=m_up.get("title") or title,
+                                        source="tiktok_webcast" if m_up.get("viewers") is not None else None
+                                    )
                                 with self.lock:
                                     if self._worker_gen == my_gen:
                                         self.room_id = room_id
@@ -16172,7 +16309,8 @@ class InstagramDirectChatPoller(BaseDirectChatPoller):
                                         platform_tracker.update_instagram_live_meta(
                                             concurrent_viewers=int(v_cnt),
                                             is_live=True,
-                                            title=title
+                                            title=title,
+                                            source="instagram_api"
                                         )
                                     b_id = j.get("broadcast_id") or j.get("id")
                                     if b_id:
@@ -16248,13 +16386,13 @@ class InstagramDirectChatPoller(BaseDirectChatPoller):
                                     });
                                 });
 
-                                // 동시 시청자 수 추출
+                                // 동시 시청자 수 추출 (팔로워/시간 등 오탐 방지를 위해 라이브 뷰어 전용 라벨/셀렉터만 허용)
                                 let viewerText = '';
-                                const allSpans = document.querySelectorAll('header span, div[role="button"] span, span');
-                                for (const sp of allSpans) {
-                                    const t = (sp.innerText || '').trim();
-                                    if (/^\\d[\\d,.]*\\s*(명|천|만|K|M)?$/i.test(t) && sp.closest('header, [class*="Live"], [class*="viewer"]')) {
-                                        viewerText = t;
+                                const strictEls = document.querySelectorAll('[data-testid*="viewer"], [class*="ViewerCount"], [aria-label*="시청"], [aria-label*="viewer" i], [aria-label*="watching" i]');
+                                for (const el of strictEls) {
+                                    const raw = (el.getAttribute('aria-label') || el.innerText || '').trim();
+                                    if (/\\d/.test(raw) && !/팔로워|follower|게시물|post/i.test(raw)) {
+                                        viewerText = raw;
                                         break;
                                     }
                                 }
@@ -16278,21 +16416,14 @@ class InstagramDirectChatPoller(BaseDirectChatPoller):
 
                             v_txt = str((dom_data or {}).get("viewerText") or "").strip()
                             if v_txt:
-                                nums = re.findall(r"\d[\d,.]*", v_txt)
-                                if nums:
-                                    try:
-                                        v_num = float(nums[0].replace(",", ""))
-                                        if "k" in v_txt.lower() or "천" in v_txt:
-                                            v_num *= 1000
-                                        elif "m" in v_txt.lower() or "만" in v_txt:
-                                            v_num *= 10000
-                                        platform_tracker.update_instagram_live_meta(
-                                            concurrent_viewers=int(v_num),
-                                            is_live=True,
-                                            title=title
-                                        )
-                                    except Exception:
-                                        pass
+                                parsed_ig_v = _parse_human_viewer_count(v_txt)
+                                if parsed_ig_v is not None:
+                                    platform_tracker.update_instagram_live_meta(
+                                        concurrent_viewers=parsed_ig_v,
+                                        is_live=True,
+                                        title=title,
+                                        source="instagram_dom"
+                                    )
 
                             with self.lock:
                                 if self._worker_gen == my_gen:

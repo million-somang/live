@@ -181,12 +181,12 @@
                     </div>
                     <div class="stat-card" style="--accent-color: #ef4444; cursor: pointer;" onclick="toggleBroadcastYtMembersModal()" title="클릭하여 현재 접속 중인 회원 아이디 목록 크게 보기">
                         <div class="stat-info">
-                            <span class="stat-label" style="color: #be123c;">👥 접속 회원 (보기)</span>
+                            <span class="stat-label" style="color: #be123c;">👥 실시간 시청자 (보기)</span>
                             <div class="stat-members-wrap">
-                                <span class="stat-value" style="color: #dc2626;" id="statYoutubeMembers">0명</span>
-                                <span class="stat-sub-badge" id="statYoutubeConcurrent" style="color: #047857;">시청 0</span>
-                                <span class="stat-sub-badge" id="statTiktokMembersBadge" style="color: #0e7490;">틱톡 0</span>
-                                <span class="stat-sub-badge" id="statInstagramMembersBadge" style="color: #be185d;">인스타 0</span>
+                                <span class="stat-value" style="color: #94a3b8;" id="statYoutubeMembers">-</span>
+                                <span class="stat-sub-badge" id="statYoutubeConcurrent" style="color: #94a3b8;">유튜브 -</span>
+                                <span class="stat-sub-badge" id="statTiktokMembersBadge" style="color: #94a3b8;">틱톡 -</span>
+                                <span class="stat-sub-badge" id="statInstagramMembersBadge" style="color: #94a3b8;">인스타 -</span>
                             </div>
                         </div>
                     </div>
@@ -2569,11 +2569,11 @@
         <div class="unified-modal-card" style="width:100%; max-width:740px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:14px 18px; border-bottom:1px solid #e2e8f0; flex-wrap:wrap;">
                 <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                    <span style="font-size:0.98rem; font-weight:900;">👥 현재 실시간 접속 회원 명단</span>
-                    <span id="bcModalMemberCount" class="summary-pill" style="background:#fef2f2; color:#b91c1c;">유튜브 0명</span>
-                    <span id="bcModalTtMemberCount" class="summary-pill" style="background:#ecfeff; color:#0e7490;">틱톡 0명</span>
-                    <span id="bcModalIgMemberCount" class="summary-pill" style="background:#fdf2f8; color:#be185d;">인스타 0명</span>
-                    <span id="bcModalConcurrentCount" class="summary-pill" style="background:#ecfdf5; color:#047857;">시청 0명</span>
+                    <span style="font-size:0.98rem; font-weight:900;">👥 현재 실시간 시청자 및 접속 회원</span>
+                    <span id="bcModalMemberCount" class="summary-pill" style="background:#fef2f2; color:#94a3b8;">유튜브 -</span>
+                    <span id="bcModalTtMemberCount" class="summary-pill" style="background:#ecfeff; color:#94a3b8;">틱톡 -</span>
+                    <span id="bcModalIgMemberCount" class="summary-pill" style="background:#fdf2f8; color:#94a3b8;">인스타 -</span>
+                    <span id="bcModalConcurrentCount" class="summary-pill" style="background:#ecfdf5; color:#94a3b8;">합계 -</span>
                 </div>
                 <button type="button" class="btn-header" onclick="toggleBroadcastYtMembersModal(false)">✕ 닫기</button>
             </div>
@@ -3227,7 +3227,7 @@
 
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
-    <script src="/static/js/unified_studio_broadcast.js?v=20261230j"></script>
+    <script src="/static/js/unified_studio_broadcast.js?v=20270101a"></script>
     <script src="/static/js/studio_beauty_filter.js?v=20261230l"></script>
     <script src="/static/js/studio_adaptive_encoder.js?v=20261230d"></script>
     <script src="/static/js/unified_studio_obs.js?v=20261230u"></script>

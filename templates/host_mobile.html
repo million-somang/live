@@ -1714,13 +1714,21 @@
             }
             const viewersRow = document.getElementById('mobilePromptViewersRow');
             if (viewersRow) {
-                const ytCount = Number((ytData && ytData.concurrent_viewers) || 0);
-                const ttCount = Number((ttData && ttData.concurrent_viewers) || 0);
-                const igCount = Number((igData && igData.concurrent_viewers) || 0);
+                const _fmtMobilePlat = (icon, label, obj) => {
+                    const p = obj || {};
+                    const isConn = Boolean(p.is_connected || p.is_live || p.poller_active);
+                    if (!isConn) {
+                        return `<span style="color:#94a3b8;">${icon} ${label} -</span>`;
+                    }
+                    const chat = Number(p.online_member_count ?? p.connected_member_count ?? 0);
+                    const conc = Number(p.concurrent_viewers ?? 0);
+                    const disp = Number(p.display_viewer_count ?? p.effective_viewer_count ?? Math.max(conc, chat));
+                    return `<span>${icon} ${label} ${escapeHtml(disp)}명</span>`;
+                };
                 viewersRow.innerHTML =
-                    `<span>▶️ 유튜브 ${escapeHtml(ytCount)}명</span>` +
-                    `<span>🎵 틱톡 ${escapeHtml(ttCount)}명</span>` +
-                    `<span>📸 인스타 ${escapeHtml(igCount)}명</span>`;
+                    _fmtMobilePlat('▶️', '유튜브', ytData) +
+                    _fmtMobilePlat('🎵', '틱톡', ttData) +
+                    _fmtMobilePlat('📸', '인스타', igData);
             }
         }
 

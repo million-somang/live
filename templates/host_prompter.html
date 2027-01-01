@@ -1212,12 +1212,12 @@
             <!-- ▶️🎵📸 유튜브·틱톡·인스타 실시간 접속 회원 수 & 동시 시청자 배지 (고대비 시인성) -->
             <button type="button" class="yt-viewer-top-badge" id="ytTopViewerBadge" onclick="toggleHostYoutubeMembersModal()" title="클릭하여 현재 유튜브·틱톡·인스타 접속 회원 아이디 명단 확인">
                 <span class="yt-top-dot" id="ytTopDot"></span>
-                <span style="color:#be123c; font-weight:900;">▶️ 유튜브 <strong id="ytTopMemberCount" style="color:#0f172a; font-size:0.98rem; font-weight:900;">0명</strong></span>
+                <span style="color:#be123c; font-weight:900;">▶️ 유튜브 <strong id="ytTopMemberCount" style="color:#94a3b8; font-size:0.98rem; font-weight:900;">-</strong></span>
                 <span style="color:#cbd5e1; font-weight:800;">|</span>
-                <span style="color:#0e7490; font-weight:900;">🎵 틱톡 <strong id="ttTopMemberCount" style="color:#0f172a; font-size:0.98rem; font-weight:900;">0명</strong></span>
+                <span style="color:#0e7490; font-weight:900;">🎵 틱톡 <strong id="ttTopMemberCount" style="color:#94a3b8; font-size:0.98rem; font-weight:900;">-</strong></span>
                 <span style="color:#cbd5e1; font-weight:800;">|</span>
-                <span style="color:#be185d; font-weight:900;">📸 인스타 <strong id="igTopMemberCount" style="color:#0f172a; font-size:0.98rem; font-weight:900;">0명</strong></span>
-                <span id="ytTopConcurrentSub" style="color:#dc2626; font-size:0.84rem; font-weight:900;">(실시간 시청 0명)</span>
+                <span style="color:#be185d; font-weight:900;">📸 인스타 <strong id="igTopMemberCount" style="color:#94a3b8; font-size:0.98rem; font-weight:900;">-</strong></span>
+                <span id="ytTopConcurrentSub" style="color:#94a3b8; font-size:0.84rem; font-weight:900;">(방송 대기)</span>
                 <span style="background:#e11d48; color:#ffffff; padding:2px 9px; border-radius:999px; font-size:0.75rem; font-weight:900;">아이디 확인 ▾</span>
             </button>
             <!-- 세그먼트 카운트다운 타이머 -->
@@ -1545,9 +1545,9 @@
             renderProduct(null);
             renderSiteMirror(null, { mode: 'MONITOR' }, null);
             renderHostYoutubeViewers(
-                { concurrent_viewers: 0, connected_member_count: 0, active_member_count: 0, members: [] },
-                { concurrent_viewers: 0, connected_member_count: 0, active_member_count: 0, members: [] },
-                { concurrent_viewers: 0, connected_member_count: 0, active_member_count: 0, members: [] }
+                { is_connected: false, concurrent_viewers: 0, display_viewer_count: 0, connected_member_count: 0, online_member_count: 0, active_member_count: 0, viewer_source: '미연결', members: [] },
+                { is_connected: false, concurrent_viewers: 0, display_viewer_count: 0, connected_member_count: 0, online_member_count: 0, active_member_count: 0, viewer_source: '미연결', members: [] },
+                { is_connected: false, concurrent_viewers: 0, display_viewer_count: 0, connected_member_count: 0, online_member_count: 0, active_member_count: 0, viewer_source: '미연결', members: [] }
             );
 
             const elapsedEl = document.getElementById('broadcastElapsedText');
@@ -2903,34 +2903,55 @@
             const igMembers = (Array.isArray(igObj.members) ? igObj.members : []).map(m => ({ ...m, _platform: 'INSTAGRAM' }));
             const members = [...ytMembers, ...ttMembers, ...igMembers].sort((a, b) => (Number(b.last_seen_ts || 0) - Number(a.last_seen_ts || 0)));
 
-            const ytMemberCount = Number(ytObj.online_member_count ?? ytObj.connected_member_count ?? 0);
-            const ttMemberCount = Number(ttObj.online_member_count ?? ttObj.connected_member_count ?? 0);
-            const igMemberCount = Number(igObj.online_member_count ?? igObj.connected_member_count ?? 0);
-            const totalMemberCount = ytMemberCount + ttMemberCount + igMemberCount;
-
-            const ytConcurrent = Number(ytObj.concurrent_viewers ?? 0);
-            const ttConcurrent = Number(ttObj.concurrent_viewers ?? 0);
-            const igConcurrent = Number(igObj.concurrent_viewers ?? 0);
-            const effectiveViewers = ytConcurrent + ttConcurrent + igConcurrent;
+            const _hpPlatMetrics = (obj) => {
+                const p = obj || {};
+                const isConn = Boolean(p.is_connected || p.is_live || p.poller_active);
+                const chatCount = isConn ? Number(p.online_member_count ?? p.connected_member_count ?? 0) : 0;
+                const conc = isConn ? Number(p.concurrent_viewers ?? 0) : 0;
+                const disp = isConn
+                    ? Number(p.display_viewer_count ?? p.effective_viewer_count ?? Math.max(conc, chatCount))
+                    : 0;
+                const src = isConn ? String(p.viewer_source || (chatCount > conc ? '채팅보정' : '라이브')) : '미연결';
+                return { isConn, chatCount, conc, disp, src };
+            };
+            const ytM = _hpPlatMetrics(ytObj);
+            const ttM = _hpPlatMetrics(ttObj);
+            const igM = _hpPlatMetrics(igObj);
+            const anyConn = ytM.isConn || ttM.isConn || igM.isConn;
+            const totalDisplay = ytM.disp + ttM.disp + igM.disp;
+            const totalConcurrent = ytM.conc + ttM.conc + igM.conc;
+            const totalChat = ytM.chatCount + ttM.chatCount + igM.chatCount;
 
             const topMemberEl = document.getElementById('ytTopMemberCount');
-            if (topMemberEl) topMemberEl.innerText = `${ytMemberCount}명`;
+            if (topMemberEl) {
+                topMemberEl.innerText = ytM.isConn ? `${ytM.disp}명` : '-';
+                topMemberEl.style.color = ytM.isConn ? '#0f172a' : '#94a3b8';
+            }
             const topTtMemberEl = document.getElementById('ttTopMemberCount');
-            if (topTtMemberEl) topTtMemberEl.innerText = `${ttMemberCount}명`;
+            if (topTtMemberEl) {
+                topTtMemberEl.innerText = ttM.isConn ? `${ttM.disp}명` : '-';
+                topTtMemberEl.style.color = ttM.isConn ? '#0f172a' : '#94a3b8';
+            }
             const topIgMemberEl = document.getElementById('igTopMemberCount');
-            if (topIgMemberEl) topIgMemberEl.innerText = `${igMemberCount}명`;
+            if (topIgMemberEl) {
+                topIgMemberEl.innerText = igM.isConn ? `${igM.disp}명` : '-';
+                topIgMemberEl.style.color = igM.isConn ? '#0f172a' : '#94a3b8';
+            }
             const topSubEl = document.getElementById('ytTopConcurrentSub');
-            if (topSubEl) topSubEl.innerText = `(실시간 시청 ${effectiveViewers}명)`;
+            if (topSubEl) {
+                topSubEl.innerText = anyConn ? `(합계 ${totalDisplay}명 · 채팅ID ${totalChat}명)` : '(방송 대기)';
+                topSubEl.style.color = anyConn ? '#dc2626' : '#94a3b8';
+            }
 
             const valYtMembers = document.getElementById('valYoutubeMembers');
-            if (valYtMembers) valYtMembers.innerText = `${totalMemberCount}명`;
+            if (valYtMembers) valYtMembers.innerText = anyConn ? `${totalDisplay}명` : '-';
             const valYtSub = document.getElementById('valYoutubeConcurrentSub');
-            if (valYtSub) valYtSub.innerText = `실시간 시청 ${effectiveViewers}명 · ID 확인`;
+            if (valYtSub) valYtSub.innerText = anyConn ? `실시간 시청 ${totalConcurrent}명 · 채팅 ID ${totalChat}명` : '플랫폼 방송 대기 중';
 
             const barCountEl = document.getElementById('hostYtMemberCountBadge');
-            if (barCountEl) barCountEl.innerText = `접속회원 ${totalMemberCount}명`;
+            if (barCountEl) barCountEl.innerText = anyConn ? `실시간 ${totalDisplay}명` : '방송 대기';
             const barConcEl = document.getElementById('hostYtConcurrentBadge');
-            if (barConcEl) barConcEl.innerText = `실시간 시청 ${effectiveViewers}명`;
+            if (barConcEl) barConcEl.innerText = anyConn ? `시청 ${totalConcurrent}명 · 채팅ID ${totalChat}명` : '미연결';
 
             const chipListEl = document.getElementById('hostYtMembersChipList');
             if (chipListEl) {
@@ -3006,22 +3027,32 @@
             const igMembers = (Array.isArray(igData.members) ? igData.members : []).map(m => ({ ...m, _platform: 'INSTAGRAM' }));
             const members = [...ytMembers, ...ttMembers, ...igMembers].sort((a, b) => (Number(b.last_seen_ts || 0) - Number(a.last_seen_ts || 0)));
 
-            const ytMemberCount = Number(ytData.online_member_count ?? ytData.connected_member_count ?? 0);
-            const ttMemberCount = Number(ttData.online_member_count ?? ttData.connected_member_count ?? 0);
-            const igMemberCount = Number(igData.online_member_count ?? igData.connected_member_count ?? 0);
-            const ytConcurrent = Number(ytData.concurrent_viewers ?? 0);
-            const ttConcurrent = Number(ttData.concurrent_viewers ?? 0);
-            const igConcurrent = Number(igData.concurrent_viewers ?? 0);
-            const effectiveViewers = ytConcurrent + ttConcurrent + igConcurrent;
+            const _hpModMetrics = (obj) => {
+                const p = obj || {};
+                const isConn = Boolean(p.is_connected || p.is_live || p.poller_active);
+                const chat = isConn ? Number(p.online_member_count ?? p.connected_member_count ?? 0) : 0;
+                const conc = isConn ? Number(p.concurrent_viewers ?? 0) : 0;
+                const disp = isConn
+                    ? Number(p.display_viewer_count ?? p.effective_viewer_count ?? Math.max(conc, chat))
+                    : 0;
+                const src = isConn ? String(p.viewer_source || (chat > conc ? '채팅보정' : '라이브')) : '미연결';
+                return { isConn, chat, conc, disp, src };
+            };
+            const ytM = _hpModMetrics(ytData);
+            const ttM = _hpModMetrics(ttData);
+            const igM = _hpModMetrics(igData);
+            const anyConn = ytM.isConn || ttM.isConn || igM.isConn;
+            const totalDisp = ytM.disp + ttM.disp + igM.disp;
+            const totalChat = ytM.chat + ttM.chat + igM.chat;
 
             const mCountBadge = document.getElementById('hostYtModalCountBadge');
-            if (mCountBadge) mCountBadge.innerText = `▶️ 유튜브 ${ytMemberCount}명`;
+            if (mCountBadge) mCountBadge.innerText = ytM.isConn ? `▶️ 유튜브 ${ytM.disp}명 (시청 ${ytM.conc}·채팅 ${ytM.chat}·${ytM.src})` : '▶️ 유튜브 미연결';
             const mTtCountBadge = document.getElementById('hostTtModalCountBadge');
-            if (mTtCountBadge) mTtCountBadge.innerText = `🎵 틱톡 ${ttMemberCount}명`;
+            if (mTtCountBadge) mTtCountBadge.innerText = ttM.isConn ? `🎵 틱톡 ${ttM.disp}명 (시청 ${ttM.conc}·채팅 ${ttM.chat}·${ttM.src})` : '🎵 틱톡 미연결';
             const mIgCountBadge = document.getElementById('hostIgModalCountBadge');
-            if (mIgCountBadge) mIgCountBadge.innerText = `📸 인스타 ${igMemberCount}명`;
+            if (mIgCountBadge) mIgCountBadge.innerText = igM.isConn ? `📸 인스타 ${igM.disp}명 (시청 ${igM.conc}·채팅 ${igM.chat}·${igM.src})` : '📸 인스타 미연결';
             const mConcBadge = document.getElementById('hostYtModalConcurrentBadge');
-            if (mConcBadge) mConcBadge.innerText = `실시간 시청 ${effectiveViewers}명`;
+            if (mConcBadge) mConcBadge.innerText = anyConn ? `합계 ${totalDisp}명 (채팅ID ${totalChat})` : '합계 -';
 
             const q = (document.getElementById('hostYtMemberSearchInput')?.value || '').trim().toLowerCase();
             const filtered = members.filter(m => {
