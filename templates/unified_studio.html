@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
     <link rel="stylesheet" href="/static/css/light_theme.css">
-    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261230m">
+    <link rel="stylesheet" href="/static/css/unified_studio.css?v=20261230n">
     <script src="/static/js/studio_common.js?v=20261230j"></script>
     <script src="/static/js/local_agent_bridge.js?v=20261230j"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
@@ -3212,12 +3212,21 @@
         <span id="toastMsg">설정이 저장되었습니다.</span>
     </div>
 
+    <!-- OBS 스튜디오 1초 전환 완료 비차단 OSD 배지 (송출 영상 미포함) -->
+    <div id="studioSwitchOsdBanner" class="studio-switch-osd" role="status" aria-live="polite" aria-atomic="true">
+        <span class="studio-switch-osd-icon" id="studioSwitchOsdIcon">✅</span>
+        <div class="studio-switch-osd-text">
+            <strong id="studioSwitchOsdTitle"></strong>
+            <span id="studioSwitchOsdDetail"></span>
+        </div>
+    </div>
+
     <!-- M3 통합 자바스크립트 모듈 -->
     <script src="/static/js/unified_studio_shell.js?v=20261222c"></script>
     <script src="/static/js/unified_studio_broadcast.js?v=20261230j"></script>
     <script src="/static/js/studio_beauty_filter.js?v=20261230j"></script>
     <script src="/static/js/studio_adaptive_encoder.js?v=20261230d"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261230q"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261230r"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

@@ -250,8 +250,12 @@ def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
     html = _read("templates/unified_studio.html")
     required_tokens = (
         "studio_beauty_filter.js?v=20261230j",
-        "unified_studio_obs.js?v=20261230q",
-        "unified_studio.css?v=20261230m",
+        "unified_studio_obs.js?v=20261230r",
+        "unified_studio.css?v=20261230n",
+        'id="studioSwitchOsdBanner"',
+        'id="studioSwitchOsdIcon"',
+        'id="studioSwitchOsdTitle"',
+        'id="studioSwitchOsdDetail"',
         'id="monitorBeautyPreviewCanvas"',
         'id="monitorFilterQuickBar"',
         'id="quickBarLutSelect"',
@@ -304,6 +308,9 @@ def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
         "onStudioBeautyAutoWbChange",
         "resetStudioBeautyPreset",
         "openStudioBeautySettings",
+        "showStudioSwitchCompleteOsd",
+        "pendingCodecSwitch",
+        "pendingVideoProfileSwitch",
     ):
         assert fn in obs_js, fn
     assert "outputCanvas: directPreviewCanvas" in obs_js

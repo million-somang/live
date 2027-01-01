@@ -5379,3 +5379,63 @@ details.advanced-accordion > .advanced-accordion-body {
         font-size: 0.60rem;
     }
 }
+
+/* ==================================================================
+   OBS 스튜디오 1초 전환 완료 비차단 OSD 배지 (모달 위 최상위, 송출 영상 미포함)
+   ================================================================== */
+.studio-switch-osd {
+    position: fixed;
+    top: 58px;
+    left: 50%;
+    transform: translate(-50%, -8px) scale(0.97);
+    z-index: 25000;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    max-width: min(92vw, 520px);
+    padding: 9px 16px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.93);
+    color: #f8fafc;
+    border: 1px solid rgba(56, 189, 248, 0.55);
+    box-shadow: 0 12px 28px rgba(2, 6, 23, 0.36);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s ease;
+}
+
+.studio-switch-osd.is-visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, 0) scale(1);
+}
+
+.studio-switch-osd-icon {
+    font-size: 0.98rem;
+    line-height: 1;
+    flex-shrink: 0;
+}
+
+.studio-switch-osd-text {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+}
+
+.studio-switch-osd-text strong {
+    font-size: 0.80rem;
+    font-weight: 800;
+    color: #ffffff;
+    letter-spacing: -0.01em;
+}
+
+.studio-switch-osd-text span {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #93c5fd;
+}
