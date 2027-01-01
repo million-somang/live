@@ -565,7 +565,8 @@
         let gainR = 1.0, gainG = 1.0, gainB = 1.0;
 
         function update(srcCanvas, nowMs) {
-            if (!srcCanvas || (nowMs - lastTs) < 500) return [gainR, gainG, gainB];
+            // Relax GPU->CPU getImageData readback to 2000ms to cut pipeline stall overhead by 75%
+            if (!srcCanvas || (nowMs - lastTs) < 2000) return [gainR, gainG, gainB];
             lastTs = nowMs;
             try {
                 if (!sampleCanvas) {
@@ -630,8 +631,22 @@
         let initialized = false;
         let lastUploadedMaskVer = -1;
         let lastRenderMeta = null;
+        let uniformCache = new Map();
         const aiTracker = createAiTracker();
         const wbEstimator = createAutoWbEstimator();
+
+        function getCachedUniform(prog, name) {
+            if (!gl || !prog) return null;
+            let pMap = uniformCache.get(prog);
+            if (!pMap) {
+                pMap = Object.create(null);
+                uniformCache.set(prog, pMap);
+            }
+            if (!(name in pMap)) {
+                pMap[name] = gl.getUniformLocation(prog, name);
+            }
+            return pMap[name];
+        }
 
         function compileProgram(vsSrc, fsSrc) {
             const comp = (type, src) => {
@@ -1063,8 +1078,8 @@
         }
 
         function setUvTransform(prog, ox, oy, sx, sy, mirrorFlag) {
-            gl.uniform4f(gl.getUniformLocation(prog, 'uUvRect'), ox, oy, sx, sy);
-            gl.uniform1f(gl.getUniformLocation(prog, 'uMirror'), mirrorFlag ? 1.0 : 0.0);
+            gl.uniform4f(getCachedUniform(prog, 'uUvRect'), ox, oy, sx, sy);
+            gl.uniform1f(getCachedUniform(prog, 'uMirror'), mirrorFlag ? 1.0 : 0.0);
         }
 
         function computeCoverUvRect(sw, sh, targetW, targetH) {
@@ -1210,12 +1225,12 @@
                         setUvTransform(progDenoise, 0.0, 0.0, 1.0, 1.0, false);
                         gl.activeTexture(gl.TEXTURE0);
                         gl.bindTexture(gl.TEXTURE_2D, texSrc);
-                        gl.uniform1i(gl.getUniformLocation(progDenoise, 'uCurr'), 0);
+                        gl.uniform1i(getCachedUniform(progDenoise, 'uCurr'), 0);
                         gl.activeTexture(gl.TEXTURE1);
                         gl.bindTexture(gl.TEXTURE_2D, texDenoise[readIdx]);
-                        gl.uniform1i(gl.getUniformLocation(progDenoise, 'uPrev'), 1);
-                        gl.uniform1f(gl.getUniformLocation(progDenoise, 'uHasPrev'), prevFrameValid ? 1.0 : 0.0);
-                        gl.uniform1f(gl.getUniformLocation(progDenoise, 'uDenoise'), effectiveDenoise);
+                        gl.uniform1i(getCachedUniform(progDenoise, 'uPrev'), 1);
+                        gl.uniform1f(getCachedUniform(progDenoise, 'uHasPrev'), prevFrameValid ? 1.0 : 0.0);
+                        gl.uniform1f(getCachedUniform(progDenoise, 'uDenoise'), effectiveDenoise);
                         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
                         prevDenoiseIdx = writeIdx;
                         prevFrameValid = true;
@@ -1238,37 +1253,37 @@
                         gl.useProgram(progWarp);
                         bindQuad(progWarp);
                         setUvTransform(progWarp, 0.0, 0.0, 1.0, 1.0, false);
-                        gl.uniform1i(gl.getUniformLocation(progWarp, 'uTex'), 0);
-                        gl.uniform1i(gl.getUniformLocation(progWarp, 'uPersonMask'), 1);
+                        gl.uniform1i(getCachedUniform(progWarp, 'uTex'), 0);
+                        gl.uniform1i(getCachedUniform(progWarp, 'uPersonMask'), 1);
                         gl.activeTexture(gl.TEXTURE0);
                         gl.bindTexture(gl.TEXTURE_2D, srcTexForNext);
                         gl.activeTexture(gl.TEXTURE1);
                         gl.bindTexture(gl.TEXTURE_2D, texMask);
 
-                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasFace'), face ? 1.0 : 0.0);
-                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasBody'), body ? 1.0 : 0.0);
-                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uHasMask'), maskInfo ? 1.0 : 0.0);
-                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uJawSlim'), profile.jawSlim / 100.0);
-                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uFaceSlim'), profile.faceSlim / 100.0);
-                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uEyeEnlarge'), profile.eyeEnlarge / 100.0);
-                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uNoseSlim'), profile.noseSlim / 100.0);
-                        gl.uniform1f(gl.getUniformLocation(progWarp, 'uBodySlim'), profile.bodySlim / 100.0);
+                        gl.uniform1f(getCachedUniform(progWarp, 'uHasFace'), face ? 1.0 : 0.0);
+                        gl.uniform1f(getCachedUniform(progWarp, 'uHasBody'), body ? 1.0 : 0.0);
+                        gl.uniform1f(getCachedUniform(progWarp, 'uHasMask'), maskInfo ? 1.0 : 0.0);
+                        gl.uniform1f(getCachedUniform(progWarp, 'uJawSlim'), profile.jawSlim / 100.0);
+                        gl.uniform1f(getCachedUniform(progWarp, 'uFaceSlim'), profile.faceSlim / 100.0);
+                        gl.uniform1f(getCachedUniform(progWarp, 'uEyeEnlarge'), profile.eyeEnlarge / 100.0);
+                        gl.uniform1f(getCachedUniform(progWarp, 'uNoseSlim'), profile.noseSlim / 100.0);
+                        gl.uniform1f(getCachedUniform(progWarp, 'uBodySlim'), profile.bodySlim / 100.0);
 
                         if (face) {
-                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uFaceCenter'), face.center.x, 1.0 - face.center.y);
-                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uJawL'), face.jawL.x, 1.0 - face.jawL.y);
-                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uJawR'), face.jawR.x, 1.0 - face.jawR.y);
-                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uChin'), face.chin.x, 1.0 - face.chin.y);
-                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uCheekL'), face.cheekL.x, 1.0 - face.cheekL.y);
-                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uCheekR'), face.cheekR.x, 1.0 - face.cheekR.y);
-                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uEyeL'), face.eyeL.x, 1.0 - face.eyeL.y);
-                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uEyeR'), face.eyeR.x, 1.0 - face.eyeR.y);
-                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uNoseL'), face.noseL.x, 1.0 - face.noseL.y);
-                            gl.uniform2f(gl.getUniformLocation(progWarp, 'uNoseR'), face.noseR.x, 1.0 - face.noseR.y);
-                            gl.uniform1f(gl.getUniformLocation(progWarp, 'uFaceRadius'), face.radius);
+                            gl.uniform2f(getCachedUniform(progWarp, 'uFaceCenter'), face.center.x, 1.0 - face.center.y);
+                            gl.uniform2f(getCachedUniform(progWarp, 'uJawL'), face.jawL.x, 1.0 - face.jawL.y);
+                            gl.uniform2f(getCachedUniform(progWarp, 'uJawR'), face.jawR.x, 1.0 - face.jawR.y);
+                            gl.uniform2f(getCachedUniform(progWarp, 'uChin'), face.chin.x, 1.0 - face.chin.y);
+                            gl.uniform2f(getCachedUniform(progWarp, 'uCheekL'), face.cheekL.x, 1.0 - face.cheekL.y);
+                            gl.uniform2f(getCachedUniform(progWarp, 'uCheekR'), face.cheekR.x, 1.0 - face.cheekR.y);
+                            gl.uniform2f(getCachedUniform(progWarp, 'uEyeL'), face.eyeL.x, 1.0 - face.eyeL.y);
+                            gl.uniform2f(getCachedUniform(progWarp, 'uEyeR'), face.eyeR.x, 1.0 - face.eyeR.y);
+                            gl.uniform2f(getCachedUniform(progWarp, 'uNoseL'), face.noseL.x, 1.0 - face.noseL.y);
+                            gl.uniform2f(getCachedUniform(progWarp, 'uNoseR'), face.noseR.x, 1.0 - face.noseR.y);
+                            gl.uniform1f(getCachedUniform(progWarp, 'uFaceRadius'), face.radius);
                         }
                         if (body) {
-                            gl.uniform4f(gl.getUniformLocation(progWarp, 'uBodyRect'), body.cx, 1.0 - body.botY, 1.0 - body.topY, body.halfW);
+                            gl.uniform4f(getCachedUniform(progWarp, 'uBodyRect'), body.cx, 1.0 - body.botY, 1.0 - body.topY, body.halfW);
                         }
                         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
                         texForGrade = texMid;
@@ -1283,22 +1298,22 @@
                 setUvTransform(progGrade, gradeUvRect[0], gradeUvRect[1], gradeUvRect[2], gradeUvRect[3], gradeMirror);
                 gl.activeTexture(gl.TEXTURE0);
                 gl.bindTexture(gl.TEXTURE_2D, texForGrade);
-                gl.uniform1i(gl.getUniformLocation(progGrade, 'uTex'), 0);
-                gl.uniform2f(gl.getUniformLocation(progGrade, 'uTexel'), 1.0 / Math.max(1, texelW), 1.0 / Math.max(1, texelH));
-                gl.uniform3f(gl.getUniformLocation(progGrade, 'uWbGain'), wbGain[0], wbGain[1], wbGain[2]);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uBeautyActive'), beautyActive ? 1.0 : 0.0);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uProductGlow'), profile.productGlow / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uColorPop'), profile.colorPop / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uBrightness'), (profile.brightness || 0) / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uContrast'), (profile.contrast || 0) / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uWarmth'), (profile.warmth || 0) / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uSkinSmooth'), profile.skinSmooth / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uSkinBright'), profile.skinBright / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uRosyTint'), profile.rosyTint / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uOilControl'), (profile.oilControl || 0) / 100.0);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uLutMode'), lutMode);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uLutIntensity'), lutIntensity);
-                gl.uniform1f(gl.getUniformLocation(progGrade, 'uSharpen'), totalSharpen);
+                gl.uniform1i(getCachedUniform(progGrade, 'uTex'), 0);
+                gl.uniform2f(getCachedUniform(progGrade, 'uTexel'), 1.0 / Math.max(1, texelW), 1.0 / Math.max(1, texelH));
+                gl.uniform3f(getCachedUniform(progGrade, 'uWbGain'), wbGain[0], wbGain[1], wbGain[2]);
+                gl.uniform1f(getCachedUniform(progGrade, 'uBeautyActive'), beautyActive ? 1.0 : 0.0);
+                gl.uniform1f(getCachedUniform(progGrade, 'uProductGlow'), profile.productGlow / 100.0);
+                gl.uniform1f(getCachedUniform(progGrade, 'uColorPop'), profile.colorPop / 100.0);
+                gl.uniform1f(getCachedUniform(progGrade, 'uBrightness'), (profile.brightness || 0) / 100.0);
+                gl.uniform1f(getCachedUniform(progGrade, 'uContrast'), (profile.contrast || 0) / 100.0);
+                gl.uniform1f(getCachedUniform(progGrade, 'uWarmth'), (profile.warmth || 0) / 100.0);
+                gl.uniform1f(getCachedUniform(progGrade, 'uSkinSmooth'), profile.skinSmooth / 100.0);
+                gl.uniform1f(getCachedUniform(progGrade, 'uSkinBright'), profile.skinBright / 100.0);
+                gl.uniform1f(getCachedUniform(progGrade, 'uRosyTint'), profile.rosyTint / 100.0);
+                gl.uniform1f(getCachedUniform(progGrade, 'uOilControl'), (profile.oilControl || 0) / 100.0);
+                gl.uniform1f(getCachedUniform(progGrade, 'uLutMode'), lutMode);
+                gl.uniform1f(getCachedUniform(progGrade, 'uLutIntensity'), lutIntensity);
+                gl.uniform1f(getCachedUniform(progGrade, 'uSharpen'), totalSharpen);
                 gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
                 lastRenderMeta = {
@@ -1363,6 +1378,7 @@
                 } catch (e) {}
             }
             gl = null;
+            uniformCache.clear();
             lastRenderMeta = null;
             contextLost = true;
         }

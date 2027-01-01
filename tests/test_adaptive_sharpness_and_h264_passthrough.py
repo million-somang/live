@@ -363,7 +363,7 @@ if (!outHd.includes('a=fmtp:99 x-google-min-bitrate=300;x-google-start-bitrate=1
     studio_html = _read("templates/unified_studio.html")
     for tok in (
         "studio_adaptive_encoder.js?v=20261230d",
-        "unified_studio_obs.js?v=20261230s",
+        "unified_studio_obs.js?v=20261230t",
         "webrtc_motion_helper.js?v=10",
         'id="studioEncoderModeBadge"',
         'id="studioQualityProfileSelect"',

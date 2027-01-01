@@ -2274,6 +2274,12 @@
             if (isPageUnloading || document.visibilityState !== 'visible') {
                 return;
             }
+            // 카메라 촬영 중에는 불필요한 서버 JPEG/Blob 폴링 및 ObjectURL GC 쓰레기 생성을 완전 중단
+            if (isLocalCameraActive && hostViewMode !== 'MONITOR') {
+                clearMonitorImgFrame();
+                monitorFrameInFlight = false;
+                return;
+            }
             if (isLocalCameraActive && hostViewMode === 'MONITOR') {
                 if (monitorFrameTimer) clearTimeout(monitorFrameTimer);
                 monitorFrameTimer = setTimeout(pollMonitorFrameOnce, 1000);
@@ -2361,6 +2367,7 @@
         function startMonitorFallback() {
             if (isPageUnloading) return;
             if (document.visibilityState !== 'visible') return;
+            if (isLocalCameraActive && hostViewMode !== 'MONITOR') return;
             if (!monitorFrameTimer && !monitorFrameInFlight) {
                 pollMonitorFrameOnce();
             }

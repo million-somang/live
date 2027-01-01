@@ -569,6 +569,10 @@
     let studioWebRtcLiveStats = null;
     let studioWebRtcLowLatencyMeta = { applied: false, playoutDelayHint: null, jitterBufferTarget: null, resets: 0 };
     let studioWebRtcHighJbStreak = 0;
+    let studioWebRtcSevereJbStreak = 0;
+    let studioWebRtcLastDriftRecoveryTs = 0;
+    let studioWebRtcPrevJbDelaySec = 0;
+    let studioWebRtcPrevJbEmitted = 0;
     let studioSwitchOsdTimer = null;
     let studioSharpenSliderOsdTimer = null;
     let pendingCodecSwitch = null;
@@ -882,7 +886,53 @@
         studioWebRtcPrevPktsLost = 0;
         studioWebRtcPrevDecodeTime = 0;
         studioWebRtcPrevDecodedForTime = 0;
+        studioWebRtcPrevJbDelaySec = 0;
+        studioWebRtcPrevJbEmitted = 0;
+        studioWebRtcSevereJbStreak = 0;
         studioWebRtcPrevStatsTs = 0;
+    }
+
+    function _flushStudioWebRtcVideoBuffer(pc, videoEl, softReconnect = false) {
+        if (!pc) return;
+        let resetAny = false;
+        if (typeof pc.getReceivers === 'function') {
+            try {
+                for (const r of (pc.getReceivers() || [])) {
+                    if (!r || !r.track || r.track.kind !== 'video') continue;
+                    // Toggle 1ms->0ms (0.001->0) so Chromium flushes stale buffer instead of ignoring 0->0 no-op
+                    if ('jitterBufferTarget' in r) {
+                        try { r.jitterBufferTarget = 1; r.jitterBufferTarget = 0; resetAny = true; } catch (e) {}
+                    }
+                    if ('playoutDelayHint' in r) {
+                        try { r.playoutDelayHint = 0.001; r.playoutDelayHint = 0; resetAny = true; } catch (e) {}
+                    }
+                }
+            } catch (e) {}
+        }
+        if (videoEl && videoEl.srcObject) {
+            try {
+                const streamRef = videoEl.srcObject;
+                videoEl.srcObject = null;
+                videoEl.srcObject = streamRef;
+                videoEl.play().catch(() => {});
+            } catch (e) {}
+        }
+        if (resetAny) {
+            studioWebRtcLowLatencyMeta.applied = true;
+            studioWebRtcLowLatencyMeta.resets = (studioWebRtcLowLatencyMeta.resets || 0) + 1;
+        }
+        if (
+            softReconnect
+            && (Date.now() - studioWebRtcLastDriftRecoveryTs) > 15000
+            && isMobileActive
+            && !webcamStream
+            && !screenStream
+        ) {
+            studioWebRtcLastDriftRecoveryTs = Date.now();
+            studioWebRtcAttempts = 0;
+            showStudioSwitchCompleteOsd('지연 누적 자동 복구', 'WebRTC 버퍼 0ms 초기화', '⚡', 1000);
+            connectStudioMobileWebRtc();
+        }
     }
 
     function startStudioWebRtcStatsPolling(pc, camSlot, videoEl) {
@@ -1031,24 +1081,30 @@
                     }
                     if (!frameW && videoEl && videoEl.videoWidth > 0) frameW = videoEl.videoWidth;
                     if (!frameH && videoEl && videoEl.videoHeight > 0) frameH = videoEl.videoHeight;
-                    const jbAvgMs = jbEmitted > 0 ? Math.round((jbDelaySec / jbEmitted) * 10000) / 10 : null;
-                    if (typeof jbAvgMs === 'number' && jbAvgMs > 120) {
-                        studioWebRtcHighJbStreak += 1;
-                        if (studioWebRtcHighJbStreak >= 2 && typeof pc.getReceivers === 'function') {
-                            try {
-                                let resetAny = false;
-                                for (const r of (pc.getReceivers() || [])) {
-                                    if (r && r.track && r.track.kind === 'video') {
-                                        const resHint = _applyStudioLowLatencyReceiver(r);
-                                        if (resHint && resHint.applied) resetAny = true;
-                                    }
-                                }
-                                if (resetAny) {
-                                    studioWebRtcLowLatencyMeta.applied = true;
-                                    studioWebRtcLowLatencyMeta.resets = (studioWebRtcLowLatencyMeta.resets || 0) + 1;
-                                }
-                            } catch (e) {}
+                    let jbDeltaMs = null;
+                    if (hadPrevSample && jbEmitted > studioWebRtcPrevJbEmitted && jbDelaySec >= studioWebRtcPrevJbDelaySec) {
+                        jbDeltaMs = Math.round(((jbDelaySec - studioWebRtcPrevJbDelaySec) / (jbEmitted - studioWebRtcPrevJbEmitted)) * 10000) / 10;
+                    } else if (jbEmitted > 0) {
+                        jbDeltaMs = Math.round((jbDelaySec / jbEmitted) * 10000) / 10;
+                    }
+                    studioWebRtcPrevJbDelaySec = jbDelaySec;
+                    studioWebRtcPrevJbEmitted = jbEmitted;
+                    const jbAvgMs = jbDeltaMs;
+                    if (typeof jbDeltaMs === 'number' && jbDeltaMs > 420) {
+                        studioWebRtcSevereJbStreak += 1;
+                        if (studioWebRtcSevereJbStreak >= 3) {
+                            studioWebRtcSevereJbStreak = 0;
                             studioWebRtcHighJbStreak = 0;
+                            _flushStudioWebRtcVideoBuffer(pc, videoEl, true);
+                        }
+                    } else {
+                        studioWebRtcSevereJbStreak = 0;
+                    }
+                    if (typeof jbDeltaMs === 'number' && jbDeltaMs > 180) {
+                        studioWebRtcHighJbStreak += 1;
+                        if (studioWebRtcHighJbStreak >= 2) {
+                            studioWebRtcHighJbStreak = 0;
+                            _flushStudioWebRtcVideoBuffer(pc, videoEl, false);
                         }
                     } else {
                         studioWebRtcHighJbStreak = 0;
@@ -9334,7 +9390,12 @@
         }
         const videoEl = document.getElementById('monitorVideo');
         if (videoEl && videoEl.style.display !== 'none' && typeof videoEl.requestVideoFrameCallback === 'function') {
+            if (studioBeautyRafId && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(studioBeautyRafId);
+                studioBeautyRafId = null;
+            }
             attachBeautyVideoFrameHook(videoEl);
+            return;
         }
         if (!studioBeautyRafId) {
             studioBeautyRafId = requestAnimationFrame(tickStudioBeautyPreview);
@@ -9423,9 +9484,7 @@
             if (previewCanvas && previewCanvas.style.display !== 'none') previewCanvas.style.display = 'none';
             return;
         }
-        studioBeautyRafId = requestAnimationFrame(tickStudioBeautyPreview);
-
-        // When live <video> uses requestVideoFrameCallback, avoid redundant 60Hz GPU passes here!
+        // When live <video> uses requestVideoFrameCallback, stop redundant 60Hz rAF loop completely
         const srcEl = getBeautyPreviewSourceEl();
         const isLiveVideo = Boolean(srcEl && srcEl.tagName === 'VIDEO');
         if (isLiveVideo && typeof srcEl.requestVideoFrameCallback === 'function') {
@@ -9433,6 +9492,7 @@
             return;
         }
         if (studioBeautyRvfcVideoEl) detachBeautyVideoFrameHook();
+        studioBeautyRafId = requestAnimationFrame(tickStudioBeautyPreview);
 
         // Fallback (MJPEG <img> or browser without rVFC): throttle to max 30 FPS (33ms)
         const nowTs = Date.now();

@@ -249,8 +249,8 @@ pipe.dispose();
 def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
     html = _read("templates/unified_studio.html")
     required_tokens = (
-        "studio_beauty_filter.js?v=20261230k",
-        "unified_studio_obs.js?v=20261230s",
+        "studio_beauty_filter.js?v=20261230l",
+        "unified_studio_obs.js?v=20261230t",
         "unified_studio.css?v=20261230n",
         'id="studioSwitchOsdBanner"',
         'id="studioSwitchOsdIcon"',
@@ -315,5 +315,11 @@ def test_unified_studio_beauty_dom_wiring_and_legacy_compat():
         assert fn in obs_js, fn
     assert "outputCanvas: directPreviewCanvas" in obs_js
     assert "filtered === previewCanvas" in obs_js
-    assert "isDirectOutputCanvas" in _read("static/js/studio_beauty_filter.js")
-    assert "desynchronized: true" in _read("static/js/studio_beauty_filter.js")
+    beauty_js_src = _read("static/js/studio_beauty_filter.js")
+    assert "isDirectOutputCanvas" in beauty_js_src
+    assert "desynchronized: true" in beauty_js_src
+    assert "getCachedUniform" in beauty_js_src
+    assert "(nowMs - lastTs) < 2000" in beauty_js_src
+    # Ensure hot loop uses cached uniform lookups instead of direct per-frame gl.getUniformLocation calls
+    hot_loop_src = beauty_js_src.split("function processSource(", 1)[1].split("function getLastOutputCanvas(", 1)[0]
+    assert "gl.getUniformLocation(" not in hot_loop_src
