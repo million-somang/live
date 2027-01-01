@@ -289,7 +289,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=10"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=11"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
@@ -626,7 +626,12 @@
         // WebRTC P2P 직접 연결 관리 (peer_id -> RTCPeerConnection)
         const activePeers = new Map();
         let webrtcConnectedCount = 0;
+        let mobileAudioUploadNeeded = true;
         let webrtcPollTimer = null;
+
+        function isMobileAudioUploadPaused() {
+            return Boolean(webrtcConnectedCount > 0 && mobileAudioUploadNeeded === false);
+        }
 
         const RTC_CONFIG = {
             iceServers: [
@@ -1040,7 +1045,7 @@
             const fullBase = new URL(`/api/camera/audio?sr=48000&src=mobile&cam=${currentCamId}${dspPart}${tokPart}`, window.location.origin).toString();
             window.CamAudioWorker.syncWorkerConfig(w, {
                 uploadUrlBase: fullBase,
-                active: Boolean(isStreaming && !isMicMuted && hasAudioTrack)
+                active: Boolean(isStreaming && !isMicMuted && hasAudioTrack && !isMobileAudioUploadPaused())
             });
         }
 
@@ -1107,9 +1112,15 @@
                     }
 
                     if (worker) {
+                        if (isMobileAudioUploadPaused()) return;
                         const copy = new Int16Array(pcm16);
                         worker.postMessage({ type: 'pcm', pcm: copy }, [copy.buffer]);
                     } else {
+                        if (isMobileAudioUploadPaused()) {
+                            pendingPcmChunks = [];
+                            pendingPcmSamples = 0;
+                            return;
+                        }
                         pendingPcmChunks.push(pcm16);
                         pendingPcmSamples += pcm16.length;
 
@@ -1304,8 +1315,14 @@
                             const pcm16 = ev.data;
                             if (!pcm16 || !pcm16.length) return;
                             if (worker) {
+                                if (isMobileAudioUploadPaused()) return;
                                 worker.postMessage({ type: 'pcm', pcm: pcm16 }, [pcm16.buffer]);
                             } else {
+                                if (isMobileAudioUploadPaused()) {
+                                    pendingPcmChunks = [];
+                                    pendingPcmSamples = 0;
+                                    return;
+                                }
                                 pendingPcmChunks.push(pcm16);
                                 pendingPcmSamples += pcm16.length;
                                 if (pendingPcmSamples >= AUDIO_PACKET_SAMPLES && audioInFlightCount < MAX_AUDIO_IN_FLIGHT) {
@@ -1344,6 +1361,11 @@
         }
 
         async function flushAudioPcmChunks() {
+            if (isMobileAudioUploadPaused()) {
+                pendingPcmChunks = [];
+                pendingPcmSamples = 0;
+                return;
+            }
             if (audioInFlightCount >= MAX_AUDIO_IN_FLIGHT || pendingPcmSamples < AUDIO_PACKET_SAMPLES) return;
             audioInFlightCount++;
             const myAudioSeq = ++audioSeq;
@@ -1769,6 +1791,7 @@
                 }
             }
             webrtcConnectedCount = cnt;
+            syncAudioWorkerConfig();
             updateStatusDisplay();
         }
 
@@ -1832,7 +1855,7 @@
 
                 const answer = await pc.createAnswer();
                 if (answer && answer.sdp && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp === 'function') {
-                    answer.sdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(answer.sdp, { highRes: hasHighResVideo });
+                    answer.sdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(answer.sdp, { highRes: hasHighResVideo, videoProfile: mobileVideoProfile });
                 }
                 await pc.setLocalDescription(answer);
                 if (mobileVideoSenderRef && window.LiveBridgeWebRtcHelper) {
@@ -1989,7 +2012,8 @@
                             anti_blur_enabled: !!antiBlurEnabled,
                             webrtc_peers: activePeers.size,
                             http_upload_fps: hs.fps,
-                            http_upload_kbps: hs.kbps
+                            http_upload_kbps: hs.kbps,
+                            audio_upload_active: Boolean(isStreaming && !isMicMuted && hasAudioTrack && !isMobileAudioUploadPaused())
                         }
                     );
                     const tokQ = CAM_TOKEN ? `&cam_token=${encodeURIComponent(CAM_TOKEN)}` : '';
@@ -2001,6 +2025,14 @@
                     });
                     if (telRes && telRes.ok) {
                         const telJson = await telRes.json().catch(() => null);
+                        if (telJson && typeof telJson.audio_upload_needed === 'boolean') {
+                            mobileAudioUploadNeeded = telJson.audio_upload_needed;
+                            syncAudioWorkerConfig();
+                            if (isMobileAudioUploadPaused()) {
+                                pendingPcmChunks = [];
+                                pendingPcmSamples = 0;
+                            }
+                        }
                         if (telJson && typeof telJson.video_profile === 'string' && telJson.video_profile !== mobileVideoProfile) {
                             const prevMobProf = mobileVideoProfile;
                             mobileVideoProfile = telJson.video_profile;

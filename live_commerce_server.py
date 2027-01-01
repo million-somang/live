@@ -11513,6 +11513,7 @@ class YouTubeDirectStreamer:
         self._mon_dsp_state = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 8.0]
         self._monitor_audio_ring = []
         self._monitor_audio_seq = 0
+        self._last_monitor_audio_pull_ts = 0.0
         self._raw_mobile_audio_ring = []
         self._raw_mobile_audio_seq = 0
         self._last_direct_mobile_audio_ts = 0.0
@@ -12234,6 +12235,7 @@ class YouTubeDirectStreamer:
         """OBS 스튜디오(/studio) 및 송출 오버레이(/overlay/obs)에서 스마트폰 유입 음성을 실시간 청취하기 위한 PCM 청크 반환"""
         now_t = time.time()
         with self._audio_lock:
+            self._last_monitor_audio_pull_ts = now_t
             cur_seq = self._monitor_audio_seq
             if not self._monitor_audio_ring or cur_seq == 0:
                 return b"", cur_seq
@@ -12248,6 +12250,7 @@ class YouTubeDirectStreamer:
         """로컬 PC ↔ 클라우드 스튜디오 간 양방향 오디오 브릿지를 위한 48kHz 원음(무증폭) PCM 청크 반환"""
         now_t = time.time()
         with self._audio_lock:
+            self._last_monitor_audio_pull_ts = now_t
             cur_seq = getattr(self, "_raw_mobile_audio_seq", 0)
             ring = getattr(self, "_raw_mobile_audio_ring", None)
             if not ring or cur_seq == 0:
@@ -19356,6 +19359,24 @@ def _clamp_tel_str(val, max_len=32):
     return str(val).strip()[:max_len]
 
 
+def is_mobile_audio_upload_needed(now_ts=None):
+    """플랫폼 RTMP 송출 중이거나 최근 6초 이내 모니터 오디오 청취(pull) 요청이 있을 때만 모바일 TCP PCM 업로드를 허용"""
+    now_t = time.time() if now_ts is None else now_ts
+    g = globals()
+    for name in ("youtube_direct_streamer", "tiktok_direct_streamer", "instagram_direct_streamer"):
+        s = g.get(name)
+        if s is None:
+            continue
+        if bool(getattr(s, "active", False)) or bool(getattr(s, "_user_requested_active", False)):
+            return True
+    yt_s = g.get("youtube_direct_streamer")
+    if yt_s is not None:
+        last_pull = float(getattr(yt_s, "_last_monitor_audio_pull_ts", 0.0) or 0.0)
+        if last_pull > 0.0 and (now_t - last_pull) < 6.0:
+            return True
+    return False
+
+
 def save_camera_sender_telemetry(cam_arg, payload):
     cid = _parse_cam_slot(cam_arg, 1)
     src = payload if isinstance(payload, dict) else {}
@@ -19379,6 +19400,9 @@ def save_camera_sender_telemetry(cam_arg, payload):
         "frames_encoded": _clamp_tel_int(src.get("frames_encoded"), 0, 10**9) or 0,
         "transport": _clamp_tel_str(src.get("transport"), 24),
         "rtt_ms": _clamp_tel_float(src.get("rtt_ms"), 0.0, 30000.0, 1),
+        "encode_time_ms": _clamp_tel_float(src.get("encode_time_ms"), 0.0, 5000.0, 1),
+        "packet_send_delay_ms": _clamp_tel_float(src.get("packet_send_delay_ms"), 0.0, 10000.0, 1),
+        "audio_upload_active": bool(src.get("audio_upload_active")) if "audio_upload_active" in src and src.get("audio_upload_active") is not None else None,
         "anti_blur_enabled": bool(src.get("anti_blur_enabled", False)),
         "webrtc_peers": _clamp_tel_int(src.get("webrtc_peers"), 0, 32) or 0,
         "http_upload_fps": _clamp_tel_float(src.get("http_upload_fps"), 0.0, 240.0, 1),
@@ -19465,6 +19489,7 @@ def api_camera_sender_telemetry():
             "age_sec": age_sec,
             "telemetry": entry if fresh else None,
             "video_profile": get_camera_video_profile(cid),
+            "audio_upload_needed": is_mobile_audio_upload_needed(),
         }), 200
 
     data, err = studio_common.read_json_dict()
@@ -19479,6 +19504,7 @@ def api_camera_sender_telemetry():
         "age_sec": 0.0,
         "telemetry": entry,
         "video_profile": get_camera_video_profile(cid),
+        "audio_upload_needed": is_mobile_audio_upload_needed(),
     }), 200
 
 

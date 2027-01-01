@@ -10,7 +10,7 @@
 (function (global) {
     'use strict';
 
-    const HELPER_VERSION = 'v10';
+    const HELPER_VERSION = 'v11';
 
     function applyLowLatencyReceiverHints(receiver) {
         if (!receiver || typeof receiver !== 'object') {
@@ -140,6 +140,9 @@
             frames_encoded: 0,
             transport: '',
             rtt_ms: null,
+            encode_time_ms: null,
+            packet_send_delay_ms: null,
+            audio_upload_active: (typeof info.audio_upload_active === 'boolean') ? info.audio_upload_active : null,
             anti_blur_enabled: !!info.anti_blur_enabled,
             webrtc_peers: Number(info.webrtc_peers || 0) || 0,
             http_upload_fps: (typeof info.http_upload_fps === 'number' && Number.isFinite(info.http_upload_fps)) ? Math.round(info.http_upload_fps * 10) / 10 : null,
@@ -181,6 +184,9 @@
             prev.pcRef = null;
             prev.bytesSent = 0;
             prev.framesEncoded = 0;
+            prev.totalEncodeTime = 0;
+            prev.totalPacketSendDelay = 0;
+            prev.packetsSent = 0;
             prev.ts = 0;
             if (out.http_upload_fps && out.http_upload_fps > 0) out.transport = 'HTTP';
             return out;
@@ -191,6 +197,9 @@
             if (!stats) return out;
             let bytesSent = 0;
             let framesEncoded = 0;
+            let totalEncodeTime = 0;
+            let totalPacketSendDelay = 0;
+            let packetsSent = 0;
             let fpsVal = null;
             let codecId = '';
             let selectedPairId = '';
@@ -215,6 +224,9 @@
                 }
                 if (typeof rep.bytesSent === 'number' && Number.isFinite(rep.bytesSent)) bytesSent = rep.bytesSent;
                 if (typeof rep.framesEncoded === 'number' && Number.isFinite(rep.framesEncoded)) framesEncoded = rep.framesEncoded;
+                if (typeof rep.totalEncodeTime === 'number' && Number.isFinite(rep.totalEncodeTime)) totalEncodeTime = rep.totalEncodeTime;
+                if (typeof rep.totalPacketSendDelay === 'number' && Number.isFinite(rep.totalPacketSendDelay)) totalPacketSendDelay = rep.totalPacketSendDelay;
+                if (typeof rep.packetsSent === 'number' && Number.isFinite(rep.packetsSent)) packetsSent = rep.packetsSent;
                 if (typeof rep.targetBitrate === 'number' && Number.isFinite(rep.targetBitrate) && rep.targetBitrate > 0) {
                     out.target_max_kbps = Math.round(rep.targetBitrate / 1000);
                 }
@@ -236,11 +248,20 @@
                 if (fpsVal === null && samePc && dtSec > 0.1 && framesEncoded >= Number(prev.framesEncoded || 0)) {
                     fpsVal = (framesEncoded - Number(prev.framesEncoded || 0)) / dtSec;
                 }
+                if (samePc && framesEncoded > Number(prev.framesEncoded || 0) && totalEncodeTime >= Number(prev.totalEncodeTime || 0)) {
+                    out.encode_time_ms = Math.round(((totalEncodeTime - Number(prev.totalEncodeTime || 0)) / (framesEncoded - Number(prev.framesEncoded || 0))) * 10000) / 10;
+                }
+                if (samePc && packetsSent > Number(prev.packetsSent || 0) && totalPacketSendDelay >= Number(prev.totalPacketSendDelay || 0)) {
+                    out.packet_send_delay_ms = Math.round(((totalPacketSendDelay - Number(prev.totalPacketSendDelay || 0)) / (packetsSent - Number(prev.packetsSent || 0))) * 10000) / 10;
+                }
                 out.send_fps = fpsVal === null ? null : Math.round(Math.max(0, fpsVal) * 10) / 10;
                 out.frames_encoded = Math.round(framesEncoded);
                 prev.pcRef = activePc;
                 prev.bytesSent = bytesSent;
                 prev.framesEncoded = framesEncoded;
+                prev.totalEncodeTime = totalEncodeTime;
+                prev.totalPacketSendDelay = totalPacketSendDelay;
+                prev.packetsSent = packetsSent;
                 prev.ts = nowMs;
 
                 if (codecId && typeof stats.get === 'function') {
@@ -468,9 +489,23 @@
         if (!sdp || typeof sdp !== 'string') return sdp;
         const opts = options && typeof options === 'object' ? options : {};
         const highRes = Boolean(opts.highRes);
-        const minKbps = highRes ? 400 : 300;
-        const startKbps = highRes ? 1800 : 1200;
-        const maxKbps = highRes ? 4500 : 3500;
+        const prof = String(opts.videoProfile || '').trim().toLowerCase();
+        let minKbps = highRes ? 400 : 300;
+        let startKbps = highRes ? 1800 : 1200;
+        let maxKbps = highRes ? 4500 : 3500;
+        if (prof === 'ultra_low_latency') {
+            minKbps = 150;
+            startKbps = 650;
+            maxKbps = 1200;
+        } else if (prof === 'fps30_480p') {
+            minKbps = 200;
+            startKbps = 800;
+            maxKbps = 1350;
+        } else if (prof === 'fps30_540p') {
+            minKbps = 250;
+            startKbps = 950;
+            maxKbps = 1650;
+        }
         const bitrateSuffix = `x-google-min-bitrate=${minKbps};x-google-start-bitrate=${startKbps};x-google-max-bitrate=${maxKbps}`;
 
         const eol = sdp.indexOf('\r\n') !== -1 ? '\r\n' : '\n';

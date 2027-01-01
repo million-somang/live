@@ -1037,7 +1037,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=10"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=11"></script>
     <script src="{{ obs_base_url or '' }}/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
@@ -1295,6 +1295,11 @@
         const hostAudioAbortCtrls = new Set();
         let hostAudioFailStreak = 0;
         let hostAudioBackoffUntil = 0;
+        let hostAudioUploadNeeded = true;
+
+        function isHostAudioUploadPaused() {
+            return Boolean(hostWebRtcConnectedCount > 0 && hostAudioUploadNeeded === false);
+        }
 
         let monitorFrameTimer = null;
         let monitorFrameInFlight = false;
@@ -2682,7 +2687,7 @@
                 const rawAnswer = await pc.createAnswer();
                 let finalAnswer = rawAnswer;
                 if (rawAnswer && rawAnswer.sdp && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp === 'function') {
-                    const boostedSdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(rawAnswer.sdp, { highRes: hasHighResVideo });
+                    const boostedSdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(rawAnswer.sdp, { highRes: hasHighResVideo, videoProfile: hostVideoProfile });
                     finalAnswer = { type: rawAnswer.type, sdp: boostedSdp };
                 }
                 try {
@@ -3047,7 +3052,8 @@
                         anti_blur_enabled: !!hostAntiBlurEnabled,
                         webrtc_peers: hostWebRtcPeers.size,
                         http_upload_fps: httpStats.fps,
-                        http_upload_kbps: httpStats.kbps
+                        http_upload_kbps: httpStats.kbps,
+                        audio_upload_active: Boolean(!isHostMicMuted && hasHostAudioTrack && !isHostAudioUploadPaused())
                     }
                 );
                 if (isPageUnloading || !isLocalCameraActive) return;
@@ -3063,6 +3069,13 @@
                 });
                 if (telRes && telRes.ok) {
                     const telJson = await telRes.json().catch(() => null);
+                    if (telJson && typeof telJson.audio_upload_needed === 'boolean') {
+                        hostAudioUploadNeeded = telJson.audio_upload_needed;
+                        if (isHostAudioUploadPaused()) {
+                            hostPendingPcmChunks = [];
+                            hostPendingPcmSamples = 0;
+                        }
+                    }
                     if (telJson && typeof telJson.video_profile === 'string' && telJson.video_profile !== hostVideoProfile) {
                         const prevHostProf = hostVideoProfile;
                         hostVideoProfile = telJson.video_profile;
@@ -3210,6 +3223,11 @@
 
         function pushHostPcmChunk(pcm16) {
             if (isPageUnloading || !isLocalCameraActive || isHostMicMuted || !hasHostAudioTrack) return;
+            if (isHostAudioUploadPaused()) {
+                hostPendingPcmChunks = [];
+                hostPendingPcmSamples = 0;
+                return;
+            }
             if (!pcm16 || !pcm16.length) return;
             hostPendingPcmChunks.push(pcm16);
             hostPendingPcmSamples += pcm16.length;
@@ -3240,6 +3258,11 @@
 
         async function flushHostAudioPcmChunks() {
             if (isPageUnloading || !isLocalCameraActive || isHostMicMuted || !hasHostAudioTrack) return;
+            if (isHostAudioUploadPaused()) {
+                hostPendingPcmChunks = [];
+                hostPendingPcmSamples = 0;
+                return;
+            }
             if (hostAudioInFlightCount >= MAX_HOST_AUDIO_IN_FLIGHT || hostPendingPcmSamples < HOST_AUDIO_PACKET_SAMPLES) return;
             if (Date.now() < hostAudioBackoffUntil) return;
 

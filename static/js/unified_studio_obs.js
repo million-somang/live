@@ -573,6 +573,10 @@
     let studioWebRtcLastDriftRecoveryTs = 0;
     let studioWebRtcPrevJbDelaySec = 0;
     let studioWebRtcPrevJbEmitted = 0;
+    let studioWebRtcPrevJbMinDelaySec = 0;
+    let studioWebRtcPrevProcDelaySec = 0;
+    let studioWebRtcPrevAssemblySec = 0;
+    let studioWebRtcPrevAssembledFrames = 0;
     let studioSwitchOsdTimer = null;
     let studioSharpenSliderOsdTimer = null;
     let pendingCodecSwitch = null;
@@ -686,6 +690,9 @@
 
     let studioRenderedFrameTs = [];
     let studioRenderedFps = null;
+    let studioRvfcReceiveToDisplayMs = null;
+    let studioRvfcProcessingMs = null;
+    let studioRvfcLatencySamples = [];
     let studioRvfcHandle = null;
     let studioRvfcVideoEl = null;
 
@@ -708,6 +715,9 @@
         studioRvfcVideoEl = null;
         studioRenderedFrameTs = [];
         studioRenderedFps = null;
+        studioRvfcReceiveToDisplayMs = null;
+        studioRvfcProcessingMs = null;
+        studioRvfcLatencySamples = [];
     }
 
     function _ensureRenderedFpsMonitor(videoEl) {
@@ -715,18 +725,41 @@
         if (studioRvfcVideoEl === videoEl && studioRvfcHandle !== null) return;
         _stopRenderedFpsMonitor();
         studioRvfcVideoEl = videoEl;
-        const onFrame = () => {
+        const onFrame = (now, metadata) => {
             if (studioRvfcVideoEl !== videoEl) return;
-            const now = Date.now();
-            studioRenderedFrameTs.push(now);
-            const cutoff = now - 2000;
+            const nowMs = Date.now();
+            studioRenderedFrameTs.push(nowMs);
+            const cutoff = nowMs - 2000;
             while (studioRenderedFrameTs.length > 0 && studioRenderedFrameTs[0] < cutoff) {
                 studioRenderedFrameTs.shift();
             }
             if (studioRenderedFrameTs.length >= 2) {
-                const spanSec = (now - studioRenderedFrameTs[0]) / 1000;
+                const spanSec = (nowMs - studioRenderedFrameTs[0]) / 1000;
                 if (spanSec >= 0.25) {
                     studioRenderedFps = Math.round(((studioRenderedFrameTs.length - 1) / spanSec) * 10) / 10;
+                }
+            }
+            if (metadata && typeof metadata === 'object') {
+                if (
+                    typeof metadata.presentationTime === 'number'
+                    && typeof metadata.receiveTime === 'number'
+                    && metadata.receiveTime > 0
+                    && Number.isFinite(metadata.presentationTime)
+                    && Number.isFinite(metadata.receiveTime)
+                ) {
+                    const r2d = Math.max(0, Math.min(5000, metadata.presentationTime - metadata.receiveTime));
+                    studioRvfcLatencySamples.push({ ts: nowMs, r2d: r2d });
+                    while (studioRvfcLatencySamples.length > 0 && studioRvfcLatencySamples[0].ts < cutoff) {
+                        studioRvfcLatencySamples.shift();
+                    }
+                    if (studioRvfcLatencySamples.length > 0) {
+                        let sum = 0;
+                        for (let i = 0; i < studioRvfcLatencySamples.length; i++) sum += studioRvfcLatencySamples[i].r2d;
+                        studioRvfcReceiveToDisplayMs = Math.round((sum / studioRvfcLatencySamples.length) * 10) / 10;
+                    }
+                }
+                if (typeof metadata.processingDuration === 'number' && Number.isFinite(metadata.processingDuration) && metadata.processingDuration >= 0) {
+                    studioRvfcProcessingMs = Math.round(metadata.processingDuration * 10000) / 10;
                 }
             }
             try {
@@ -796,7 +829,7 @@
             if (localWc && _isMediaStreamLive(localWc)) {
                 return;
             }
-            if (slot === targetSlot && hasLiveStream && mvVid) {
+            if (slot === targetSlot && hasLiveStream && mvVid && !isDualCamPreviewCollapsed) {
                 mvVid.muted = true;
                 mvVid.playsInline = true;
                 mvVid.style.objectFit = 'cover';
@@ -888,6 +921,10 @@
         studioWebRtcPrevDecodedForTime = 0;
         studioWebRtcPrevJbDelaySec = 0;
         studioWebRtcPrevJbEmitted = 0;
+        studioWebRtcPrevJbMinDelaySec = 0;
+        studioWebRtcPrevProcDelaySec = 0;
+        studioWebRtcPrevAssemblySec = 0;
+        studioWebRtcPrevAssembledFrames = 0;
         studioWebRtcSevereJbStreak = 0;
         studioWebRtcPrevStatsTs = 0;
     }
@@ -895,11 +932,29 @@
     function _flushStudioWebRtcVideoBuffer(pc, videoEl, softReconnect = false) {
         if (!pc) return;
         let resetAny = false;
+        const streamRef = (videoEl && videoEl.srcObject) || studioWebRtcStream || null;
+        const sinkIds = ['monitorVideo', 'cam1MultiviewVideo', 'cam2MultiviewVideo', 'subMonitorVideo'];
+        const boundSinks = [];
+        if (streamRef) {
+            for (const sid of sinkIds) {
+                const el = document.getElementById(sid);
+                if (el && el.srcObject === streamRef) {
+                    boundSinks.push({ id: sid, el: el });
+                }
+            }
+            if (videoEl && videoEl.srcObject === streamRef && !boundSinks.some((s) => s.el === videoEl)) {
+                boundSinks.push({ id: videoEl.id || '', el: videoEl });
+            }
+            // Step A: detach ALL bound <video> sinks first so Chromium's MediaStreamVideoTrack drops to 0 active sinks
+            for (const s of boundSinks) {
+                try { s.el.srcObject = null; } catch (e) {}
+            }
+        }
+        // Step B: toggle 1ms->0ms (0.001->0) so Chromium flushes stale buffer instead of ignoring 0->0 no-op
         if (typeof pc.getReceivers === 'function') {
             try {
                 for (const r of (pc.getReceivers() || [])) {
                     if (!r || !r.track || r.track.kind !== 'video') continue;
-                    // Toggle 1ms->0ms (0.001->0) so Chromium flushes stale buffer instead of ignoring 0->0 no-op
                     if ('jitterBufferTarget' in r) {
                         try { r.jitterBufferTarget = 1; r.jitterBufferTarget = 0; resetAny = true; } catch (e) {}
                     }
@@ -909,13 +964,18 @@
                 }
             } catch (e) {}
         }
-        if (videoEl && videoEl.srcObject) {
-            try {
-                const streamRef = videoEl.srcObject;
-                videoEl.srcObject = null;
-                videoEl.srcObject = streamRef;
-                videoEl.play().catch(() => {});
-            } catch (e) {}
+        // Step C: re-attach active sinks (skipping multiview previews when dock is collapsed)
+        if (streamRef) {
+            for (const s of boundSinks) {
+                if (isDualCamPreviewCollapsed && (s.id === 'cam1MultiviewVideo' || s.id === 'cam2MultiviewVideo')) {
+                    continue;
+                }
+                try {
+                    s.el.srcObject = streamRef;
+                    const p = s.el.play();
+                    if (p && typeof p.catch === 'function') p.catch(() => {});
+                } catch (e) {}
+            }
         }
         if (resetAny) {
             studioWebRtcLowLatencyMeta.applied = true;
@@ -956,6 +1016,10 @@
                 let jitterSec = null;
                 let jbDelaySec = 0;
                 let jbEmitted = 0;
+                let jbMinDelaySec = 0;
+                let totalProcDelaySec = 0;
+                let totalAssemblySec = 0;
+                let framesAssembled = 0;
                 let framesDropped = 0;
                 let freezeCount = 0;
                 let totalFreezesDurationSec = 0;
@@ -999,6 +1063,18 @@
                     }
                     if (typeof rep.jitterBufferEmittedCount === 'number' && Number.isFinite(rep.jitterBufferEmittedCount)) {
                         jbEmitted = rep.jitterBufferEmittedCount;
+                    }
+                    if (typeof rep.jitterBufferMinimumDelay === 'number' && Number.isFinite(rep.jitterBufferMinimumDelay)) {
+                        jbMinDelaySec = rep.jitterBufferMinimumDelay;
+                    }
+                    if (typeof rep.totalProcessingDelay === 'number' && Number.isFinite(rep.totalProcessingDelay)) {
+                        totalProcDelaySec = rep.totalProcessingDelay;
+                    }
+                    if (typeof rep.totalAssemblyTime === 'number' && Number.isFinite(rep.totalAssemblyTime)) {
+                        totalAssemblySec = rep.totalAssemblyTime;
+                    }
+                    if (typeof rep.framesAssembledFromMultiplePackets === 'number' && Number.isFinite(rep.framesAssembledFromMultiplePackets)) {
+                        framesAssembled = rep.framesAssembledFromMultiplePackets;
                     }
                     if (typeof rep.framesDropped === 'number' && Number.isFinite(rep.framesDropped)) {
                         framesDropped = Math.max(0, Math.round(rep.framesDropped));
@@ -1087,10 +1163,38 @@
                     } else if (jbEmitted > 0) {
                         jbDeltaMs = Math.round((jbDelaySec / jbEmitted) * 10000) / 10;
                     }
+                    let jbMinDeltaMs = null;
+                    if (hadPrevSample && jbEmitted > studioWebRtcPrevJbEmitted && jbMinDelaySec >= studioWebRtcPrevJbMinDelaySec) {
+                        jbMinDeltaMs = Math.round(((jbMinDelaySec - studioWebRtcPrevJbMinDelaySec) / (jbEmitted - studioWebRtcPrevJbEmitted)) * 10000) / 10;
+                    }
+                    let processingDelayMs = null;
+                    if (hadPrevSample && framesDecoded > studioWebRtcPrevDecodedForTime && totalProcDelaySec >= studioWebRtcPrevProcDelaySec) {
+                        processingDelayMs = Math.round(((totalProcDelaySec - studioWebRtcPrevProcDelaySec) / (framesDecoded - studioWebRtcPrevDecodedForTime)) * 10000) / 10;
+                    }
+                    let assemblyTimeMs = null;
+                    if (hadPrevSample && framesAssembled > studioWebRtcPrevAssembledFrames && totalAssemblySec >= studioWebRtcPrevAssemblySec) {
+                        assemblyTimeMs = Math.round(((totalAssemblySec - studioWebRtcPrevAssemblySec) / (framesAssembled - studioWebRtcPrevAssembledFrames)) * 10000) / 10;
+                    }
                     studioWebRtcPrevJbDelaySec = jbDelaySec;
                     studioWebRtcPrevJbEmitted = jbEmitted;
+                    studioWebRtcPrevJbMinDelaySec = jbMinDelaySec;
+                    studioWebRtcPrevProcDelaySec = totalProcDelaySec;
+                    studioWebRtcPrevAssemblySec = totalAssemblySec;
+                    studioWebRtcPrevAssembledFrames = framesAssembled;
                     const jbAvgMs = jbDeltaMs;
-                    if (typeof jbDeltaMs === 'number' && jbDeltaMs > 420) {
+                    const txCur = studioSenderTelemetryByCam[slot];
+                    const txFresh = (txCur && txCur.fresh) ? txCur : null;
+                    const senderMs = txFresh ? (Number(txFresh.encode_time_ms || 0) + Number(txFresh.packet_send_delay_ms || 0)) : 0;
+                    const netOneWayMs = rttMs !== null ? rttMs * 0.5 : 0;
+                    const rxPipeMs = Math.max(
+                        studioRvfcReceiveToDisplayMs || 0,
+                        (jbDeltaMs || 0) + (decodeTimeMs || 0) + (assemblyTimeMs || 0),
+                        processingDelayMs || 0
+                    );
+                    const totalEstLatencyMs = Math.round(senderMs + netOneWayMs + rxPipeMs);
+                    const rxDriftMs = Math.max(jbDeltaMs || 0, processingDelayMs || 0, studioRvfcReceiveToDisplayMs || 0);
+                    const txPacerMs = txFresh ? Number(txFresh.packet_send_delay_ms || 0) : 0;
+                    if (rxDriftMs > 350 || (totalEstLatencyMs > 480 && (rxDriftMs > 220 || txPacerMs > 150))) {
                         studioWebRtcSevereJbStreak += 1;
                         if (studioWebRtcSevereJbStreak >= 3) {
                             studioWebRtcSevereJbStreak = 0;
@@ -1100,7 +1204,7 @@
                     } else {
                         studioWebRtcSevereJbStreak = 0;
                     }
-                    if (typeof jbDeltaMs === 'number' && jbDeltaMs > 180) {
+                    if (rxDriftMs > 160) {
                         studioWebRtcHighJbStreak += 1;
                         if (studioWebRtcHighJbStreak >= 2) {
                             studioWebRtcHighJbStreak = 0;
@@ -1122,6 +1226,12 @@
                         rttMs: rttMs,
                         jitterMs: jitterSec === null ? null : Math.round(jitterSec * 10000) / 10,
                         jitterBufferDelayMs: jbAvgMs,
+                        jitterBufferMinDelayMs: jbMinDeltaMs,
+                        processingDelayMs: processingDelayMs,
+                        assemblyTimeMs: assemblyTimeMs,
+                        rvfcReceiveToDisplayMs: studioRvfcReceiveToDisplayMs,
+                        rvfcProcessingMs: studioRvfcProcessingMs,
+                        totalEstLatencyMs: totalEstLatencyMs,
                         packetsLost: packetsLost,
                         packetLossPct: packetLossPct,
                         framesDropped: framesDropped,
@@ -1580,6 +1690,7 @@
             btn.innerText = isDualCamPreviewCollapsed ? '▶ 펼치기' : '◀ 접기';
             btn.setAttribute('aria-expanded', String(!isDualCamPreviewCollapsed));
         }
+        syncMultiviewWebRtcBinding(studioWebRtcCamSlot, studioWebRtcStream);
         requestAnimationFrame(resizeMonitorViewport);
     }
 
@@ -6920,6 +7031,12 @@
                 rttMs: null,
                 jitterMs: null,
                 jitterBufferDelayMs: null,
+                jitterBufferMinDelayMs: null,
+                processingDelayMs: null,
+                assemblyTimeMs: null,
+                rvfcReceiveToDisplayMs: null,
+                rvfcProcessingMs: null,
+                totalEstLatencyMs: null,
                 packetsLost: null,
                 packetLossPct: null,
                 framesDropped: null,
@@ -6967,6 +7084,12 @@
                 rttMs: hs.rttMs,
                 jitterMs: null,
                 jitterBufferDelayMs: null,
+                jitterBufferMinDelayMs: null,
+                processingDelayMs: null,
+                assemblyTimeMs: null,
+                rvfcReceiveToDisplayMs: null,
+                rvfcProcessingMs: null,
+                totalEstLatencyMs: null,
                 packetsLost: null,
                 packetLossPct: null,
                 framesDropped: null,
@@ -6995,6 +7118,12 @@
             rttMs: null,
             jitterMs: null,
             jitterBufferDelayMs: null,
+            jitterBufferMinDelayMs: null,
+            processingDelayMs: null,
+            assemblyTimeMs: null,
+            rvfcReceiveToDisplayMs: null,
+            rvfcProcessingMs: null,
+            totalEstLatencyMs: null,
             packetsLost: null,
             packetLossPct: null,
             framesDropped: null,
@@ -7187,9 +7316,11 @@
         setTxt('rxStripResVal', (rx.width > 0 && rx.height > 0) ? `${rx.width}×${rx.height}` : '-');
         setTxt('rxStripFpsVal', rx.fps !== null ? `${rx.fps.toFixed(1)} FPS` : '0.0 FPS');
         setTxt('rxStripSpeedVal', rx.kbps !== null ? _fmtMbpsAndKb(rx.kbps) : (rx.mode === 'webcam' ? '로컬 직결' : '0.00 Mbps'));
-        const hasLatParts = rx.mode === 'webrtc' && (rx.rttMs !== null || rx.jitterBufferDelayMs !== null || rx.decodeTimeMs !== null);
+        const hasLatParts = rx.mode === 'webrtc' && (rx.totalEstLatencyMs !== null && rx.totalEstLatencyMs !== undefined || rx.rttMs !== null || rx.jitterBufferDelayMs !== null || rx.decodeTimeMs !== null);
         const estLatencyMs = hasLatParts
-            ? Math.round((rx.rttMs ? rx.rttMs * 0.5 : 0) + (rx.jitterBufferDelayMs || 0) + (rx.decodeTimeMs || 0))
+            ? (rx.totalEstLatencyMs !== null && rx.totalEstLatencyMs !== undefined
+                ? Math.round(rx.totalEstLatencyMs)
+                : Math.round((rx.rttMs ? rx.rttMs * 0.5 : 0) + (rx.jitterBufferDelayMs || 0) + (rx.decodeTimeMs || 0)))
             : null;
         setTxt('rxStripLatencyVal', estLatencyMs !== null ? `~${estLatencyMs}ms` : '-');
         const netParts = [];
@@ -7238,8 +7369,12 @@
             } else {
                 setTxt('diagTxPeers', '-');
             }
+            const encTxt = (tx.encode_time_ms !== null && tx.encode_time_ms !== undefined) ? `${Number(tx.encode_time_ms).toFixed(1)}ms` : '-';
+            const pacerTxt = (tx.packet_send_delay_ms !== null && tx.packet_send_delay_ms !== undefined) ? `${Number(tx.packet_send_delay_ms).toFixed(1)}ms` : '-';
+            const audioTxt = tx.audio_upload_active === true ? '송신 중' : (tx.audio_upload_active === false ? '절전 대기' : '-');
+            setTxt('diagTxLatencyDetail', `인코드 ${encTxt} · 페이서 ${pacerTxt} · 오디오 ${audioTxt}`);
         } else {
-            ['diagTxVersion', 'diagTxCaptureRes', 'diagTxSendRes', 'diagTxSendFps', 'diagTxSendSpeed', 'diagTxLimitReason', 'diagTxCodecEnc', 'diagTxHttpFallback', 'diagTxPeers']
+            ['diagTxVersion', 'diagTxCaptureRes', 'diagTxSendRes', 'diagTxSendFps', 'diagTxSendSpeed', 'diagTxLimitReason', 'diagTxCodecEnc', 'diagTxHttpFallback', 'diagTxPeers', 'diagTxLatencyDetail']
                 .forEach((id) => setTxt(id, '-'));
             if (rx.mode !== 'idle' && rx.mode !== 'webcam') {
                 setTxt('diagTxVersion', '미보고 (폰 새로고침 필요)');
@@ -7262,6 +7397,15 @@
                 ? `⚡ 0ms 활성${studioWebRtcLowLatencyMeta.resets > 0 ? ` · 리셋 ${studioWebRtcLowLatencyMeta.resets}회` : ''}`
                 : '기본 버퍼')
             : '-');
+        if (rx.mode === 'webrtc') {
+            const asmStr = rx.assemblyTimeMs !== null && rx.assemblyTimeMs !== undefined ? `${rx.assemblyTimeMs.toFixed(1)}ms` : '-';
+            const procStr = rx.processingDelayMs !== null && rx.processingDelayMs !== undefined ? `${rx.processingDelayMs.toFixed(1)}ms` : '-';
+            const r2dStr = rx.rvfcReceiveToDisplayMs !== null && rx.rvfcReceiveToDisplayMs !== undefined ? `${rx.rvfcReceiveToDisplayMs.toFixed(1)}ms` : '-';
+            const jbMinStr = rx.jitterBufferMinDelayMs !== null && rx.jitterBufferMinDelayMs !== undefined ? `${rx.jitterBufferMinDelayMs.toFixed(1)}ms` : '-';
+            setTxt('diagRxPipelineDetail', `조립 ${asmStr} · 처리 ${procStr} · 화면출력 ${r2dStr} · 최소버퍼 ${jbMinStr}`);
+        } else {
+            setTxt('diagRxPipelineDetail', '-');
+        }
         setTxt('diagRxLoss', rx.packetLossPct !== null
             ? `${rx.packetLossPct.toFixed(1)}% (누적 ${rx.packetsLost || 0})`
             : (rx.packetsLost !== null ? `누적 ${rx.packetsLost}` : '-'));
@@ -7325,8 +7469,8 @@
         const lines = [
             `[LiveBridge 영상 전송 실측 리포트] ${new Date().toLocaleString('ko-KR')}`,
             `① 모바일 폰 → OBS 스튜디오 (CAM ${rx.slot})`,
-            `- 폰 송신: ${tx && tx.fresh ? `${tx.client_page}/${tx.helper_version} | 원본 ${tx.capture_width}×${tx.capture_height} | 송신 ${tx.send_width}×${tx.send_height} | ${tx.send_fps ?? '-'} FPS | ${tx.send_kbps ?? '-'} kbps | 피어:${tx.webrtc_peers ?? '-'}개 | 제한:${tx.quality_limitation_reason || '없음'} | ${tx.codec || '-'}` : '미수신'}`,
-            `- OBS 수신: ${rx.transport} | ${rx.width}×${rx.height} | 디코딩 ${rx.fps ?? '-'} / 렌더 ${rx.renderedFps ?? '-'} FPS | ${rx.kbps !== null ? _fmtMbpsAndKb(rx.kbps) : '-'} | RTT ${rx.rttMs ?? '-'}ms | 추정지연 ${rx.mode === 'webrtc' ? `~${Math.round((rx.rttMs ? rx.rttMs * 0.5 : 0) + (rx.jitterBufferDelayMs || 0) + (rx.decodeTimeMs || 0))}ms` : '-'} | 손실 ${rx.packetLossPct ?? '-'}% | 드롭 ${rx.framesDropped ?? '-'}f | 프리징 ${rx.freezeCount ?? '-'}회 | 저지연힌트:${studioWebRtcLowLatencyMeta.applied ? `0ms(리셋${studioWebRtcLowLatencyMeta.resets || 0})` : '기본'}`,
+            `- 폰 송신: ${tx && tx.fresh ? `${tx.client_page}/${tx.helper_version} | 원본 ${tx.capture_width}×${tx.capture_height} | 송신 ${tx.send_width}×${tx.send_height} | ${tx.send_fps ?? '-'} FPS | ${tx.send_kbps ?? '-'} kbps | 인코드 ${tx.encode_time_ms ?? '-'}ms · 페이서 ${tx.packet_send_delay_ms ?? '-'}ms · 오디오 ${tx.audio_upload_active === true ? '송신' : (tx.audio_upload_active === false ? '절전' : '-')} | 피어:${tx.webrtc_peers ?? '-'}개 | 제한:${tx.quality_limitation_reason || '없음'} | ${tx.codec || '-'}` : '미수신'}`,
+            `- OBS 수신: ${rx.transport} | ${rx.width}×${rx.height} | 디코딩 ${rx.fps ?? '-'} / 렌더 ${rx.renderedFps ?? '-'} FPS | ${rx.kbps !== null ? _fmtMbpsAndKb(rx.kbps) : '-'} | RTT ${rx.rttMs ?? '-'}ms | 조립 ${rx.assemblyTimeMs ?? '-'}ms · 처리 ${rx.processingDelayMs ?? '-'}ms · 화면출력 ${rx.rvfcReceiveToDisplayMs ?? '-'}ms · 최소버퍼 ${rx.jitterBufferMinDelayMs ?? '-'}ms | 추정지연 ${rx.mode === 'webrtc' ? `~${rx.totalEstLatencyMs !== null && rx.totalEstLatencyMs !== undefined ? Math.round(rx.totalEstLatencyMs) : Math.round((rx.rttMs ? rx.rttMs * 0.5 : 0) + (rx.jitterBufferDelayMs || 0) + (rx.decodeTimeMs || 0))}ms` : '-'} | 손실 ${rx.packetLossPct ?? '-'}% | 드롭 ${rx.framesDropped ?? '-'}f | 프리징 ${rx.freezeCount ?? '-'}회 | 저지연힌트:${studioWebRtcLowLatencyMeta.applied ? `0ms(리셋${studioWebRtcLowLatencyMeta.resets || 0})` : '기본'}`,
             `- 60초 통계: FPS ${roll.fps ? `${roll.fps.min}/${roll.fps.avg}/${roll.fps.max}` : '-'} | Mbps ${roll.mbps ? `${roll.mbps.min}/${roll.mbps.avg}/${roll.mbps.max}` : '-'} | RTT ${roll.rttMs ? `${roll.rttMs.avg}/${roll.rttMs.max}` : '-'}ms`,
             `② OBS 스튜디오 → 플랫폼 (업로드 ${up.fps.toFixed(1)} FPS / ${_fmtMbpsAndKb(up.kbps)})`,
             platLine('유튜브', studioPlatformRtmpStates.youtube),

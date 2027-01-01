@@ -14,7 +14,7 @@
     <script src="/static/js/studio_common.js?v=20261230j"></script>
     <script src="/static/js/local_agent_bridge.js?v=20261230j"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=10"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=11"></script>
 </head>
 <body class="font-regular">
     <div id="unifiedStudioShell" class="unified-studio-shell" data-entry-mode="{{ entry_mode|default('unified') }}">
@@ -2123,6 +2123,7 @@
                                                     <div class="diag-kv-row"><span>코덱 · 인코더</span><strong id="diagTxCodecEnc">-</strong></div>
                                                     <div class="diag-kv-row"><span>HTTP 폴백 업로드</span><strong id="diagTxHttpFallback">-</strong></div>
                                                     <div class="diag-kv-row"><span>동시 송출 피어</span><strong id="diagTxPeers">-</strong></div>
+                                                    <div class="diag-kv-row"><span>인코드 · 페이서 · 오디오</span><strong id="diagTxLatencyDetail">-</strong></div>
                                                 </div>
                                             </div>
                                             <div class="diag-sub-panel">
@@ -2135,6 +2136,7 @@
                                                     <div class="diag-kv-row"><span>누적 수신량</span><strong id="diagRxTotalMb">-</strong></div>
                                                     <div class="diag-kv-row"><span>RTT · 지터 · 버퍼</span><strong id="diagRxRttJitter">-</strong></div>
                                                     <div class="diag-kv-row"><span>저지연 버퍼 힌트</span><strong id="diagRxLowLatency">-</strong></div>
+                                                    <div class="diag-kv-row"><span>조립 · 처리 · 화면출력</span><strong id="diagRxPipelineDetail">-</strong></div>
                                                     <div class="diag-kv-row"><span>패킷 손실</span><strong id="diagRxLoss">-</strong></div>
                                                     <div class="diag-kv-row"><span>드롭 · 프리징</span><strong id="diagRxDropFreeze">-</strong></div>
                                                     <div class="diag-kv-row"><span>디코드 · 구현체</span><strong id="diagRxCodecDec">-</strong></div>
@@ -3228,7 +3230,7 @@
     <script src="/static/js/unified_studio_broadcast.js?v=20261230j"></script>
     <script src="/static/js/studio_beauty_filter.js?v=20261230l"></script>
     <script src="/static/js/studio_adaptive_encoder.js?v=20261230d"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261230t"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20261230u"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

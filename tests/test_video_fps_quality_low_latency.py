@@ -67,7 +67,7 @@ def test_mobile_and_remote_cam_pipelining_quality_and_webrtc_bitrate():
     assert "const minIntervalMs = 33;" in rc
     assert "const maxDim = isHighQuality ? 1280 : 854;" in rc
     assert "const quality = isHighQuality ? 0.86 : 0.80;" in rc
-    assert "webrtc_motion_helper.js?v=10" in rc
+    assert "webrtc_motion_helper.js?v=11" in rc
     assert "applyVideoProfileCaptureConstraints" in rc
     assert "isSameRoleReplace" in rc
     assert "LiveBridgeWebRtcHelper.applyAntiBlurSenderParams" in rc
@@ -79,7 +79,7 @@ def test_mobile_and_remote_cam_pipelining_quality_and_webrtc_bitrate():
         mc = fp.read()
     assert "const MAX_IN_FLIGHT = 3;" in mc
     assert "IS_TUNNEL_HOST ? 0.74 : 0.86" in mc
-    assert "webrtc_motion_helper.js?v=10" in mc
+    assert "webrtc_motion_helper.js?v=11" in mc
     assert "applyVideoProfileCaptureConstraints" in mc
     assert "isSingleRolePrefix" in mc
     assert "LiveBridgeWebRtcHelper.applyAntiBlurSenderParams" in mc

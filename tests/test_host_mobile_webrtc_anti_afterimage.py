@@ -87,7 +87,7 @@ def test_studio_auto_webrtc_retry_and_cache_buster():
     assert proc.returncode == 0, f"JS syntax error in unified_studio_obs.js: {proc.stderr}"
 
     studio_html = _read(STUDIO_HTML_PATH)
-    assert "unified_studio_obs.js?v=20261230t" in studio_html
+    assert "unified_studio_obs.js?v=20261230u" in studio_html
     assert "studioWebRtcPrevJbDelaySec" in studio_js
     assert "studioWebRtcPrevJbEmitted" in studio_js
     assert "_flushStudioWebRtcVideoBuffer" in studio_js
@@ -99,7 +99,7 @@ def test_studio_auto_webrtc_retry_and_cache_buster():
     assert "studioWebRtcHighJbStreak" in studio_js
     host_html = _read(os.path.join(ROOT_DIR, "templates", "host_mobile.html"))
     assert "isSameRoleReplace" in host_html
-    assert "webrtc_motion_helper.js?v=10" in host_html
+    assert "webrtc_motion_helper.js?v=11" in host_html
     assert "if (hostWebRtcConnectedCount > 0)" in host_html
     assert "if (isLocalCameraActive && hostViewMode !== 'MONITOR')" in host_html
     assert "applyVideoProfileCaptureConstraints" in host_html

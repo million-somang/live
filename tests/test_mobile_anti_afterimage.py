@@ -90,7 +90,7 @@ def test_mobile_and_remote_cam_anti_afterimage_wiring():
         p = os.path.join(ROOT_DIR, *rel.split("/"))
         with open(p, "r", encoding="utf-8") as fp:
             html = fp.read()
-        assert "webrtc_motion_helper.js?v=10" in html, rel
+        assert "webrtc_motion_helper.js?v=11" in html, rel
         assert "LiveBridgeWebRtcHelper.applyMotionHint" in html, rel
         assert "LiveBridgeWebRtcHelper.preferH264OnPeer" in html, rel
         assert "LiveBridgeWebRtcHelper.applyAntiBlurSenderParams" in html, rel
@@ -103,7 +103,7 @@ def test_mobile_and_remote_cam_anti_afterimage_wiring():
 def test_offerers_load_and_call_prefer_h264():
     with open(os.path.join(ROOT_DIR, "templates", "unified_studio.html"), "r", encoding="utf-8") as fp:
         studio_html = fp.read()
-    assert "webrtc_motion_helper.js?v=10" in studio_html
+    assert "webrtc_motion_helper.js?v=11" in studio_html
 
     with open(os.path.join(ROOT_DIR, "static", "js", "unified_studio_obs.js"), "r", encoding="utf-8") as fp:
         obs_js = fp.read()
@@ -116,7 +116,7 @@ def test_offerers_load_and_call_prefer_h264():
 
     with open(os.path.join(ROOT_DIR, "templates", "obs_overlay.html"), "r", encoding="utf-8") as fp:
         overlay_html = fp.read()
-    assert "webrtc_motion_helper.js?v=10" in overlay_html
+    assert "webrtc_motion_helper.js?v=11" in overlay_html
     assert "LiveBridgeWebRtcHelper.preferH264OnPeer(pc)" in overlay_html
 
 

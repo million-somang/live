@@ -190,7 +190,7 @@
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=10"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=11"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
@@ -275,6 +275,12 @@
         let sentFramesInSec = 0;
         const activePeers = new Map();
         const MAX_ACTIVE_PEERS = 4;
+        let remoteWebRtcConnectedCount = 0;
+        let remoteAudioUploadNeeded = true;
+
+        function isRemoteAudioUploadPaused() {
+            return Boolean(remoteWebRtcConnectedCount > 0 && remoteAudioUploadNeeded === false);
+        }
 
         // 🎤 원격 카메라 실시간 마이크 오디오(48kHz 16-bit Mono PCM) 캡처 및 전송 상태
         let isMicMuted = false;
@@ -377,7 +383,7 @@
             const fullBase = new URL(buildApiUrl(`/api/camera/audio?sr=48000&src=mobile${getRemoteVoiceQueryParams()}`), window.location.origin).toString();
             window.CamAudioWorker.syncWorkerConfig(w, {
                 uploadUrlBase: fullBase,
-                active: Boolean(isStreaming && !isMicMuted && hasAudioTrack)
+                active: Boolean(isStreaming && !isMicMuted && hasAudioTrack && !isRemoteAudioUploadPaused())
             });
         }
 
@@ -417,6 +423,11 @@
         }
 
         async function flushRemoteAudioPcmChunks() {
+            if (isRemoteAudioUploadPaused()) {
+                pendingPcmChunks = [];
+                pendingPcmSamples = 0;
+                return;
+            }
             if (audioInFlightCount >= MAX_AUDIO_IN_FLIGHT || pendingPcmSamples < AUDIO_PACKET_SAMPLES) return;
             audioInFlightCount++;
             const myAudioSeq = ++audioSeq;
@@ -518,9 +529,15 @@
                     }
 
                     if (worker) {
+                        if (isRemoteAudioUploadPaused()) return;
                         const copy = new Int16Array(pcm16);
                         worker.postMessage({ type: 'pcm', pcm: copy }, [copy.buffer]);
                     } else {
+                        if (isRemoteAudioUploadPaused()) {
+                            pendingPcmChunks = [];
+                            pendingPcmSamples = 0;
+                            return;
+                        }
                         pendingPcmChunks.push(pcm16);
                         pendingPcmSamples += pcm16.length;
                         if (pendingPcmSamples >= AUDIO_PACKET_SAMPLES && audioInFlightCount < MAX_AUDIO_IN_FLIGHT) {
@@ -703,8 +720,14 @@
                             const pcm16 = ev.data;
                             if (!pcm16 || !pcm16.length) return;
                             if (worker) {
+                                if (isRemoteAudioUploadPaused()) return;
                                 worker.postMessage({ type: 'pcm', pcm: pcm16 }, [pcm16.buffer]);
                             } else {
+                                if (isRemoteAudioUploadPaused()) {
+                                    pendingPcmChunks = [];
+                                    pendingPcmSamples = 0;
+                                    return;
+                                }
                                 pendingPcmChunks.push(pcm16);
                                 pendingPcmSamples += pcm16.length;
                                 if (pendingPcmSamples >= AUDIO_PACKET_SAMPLES && audioInFlightCount < MAX_AUDIO_IN_FLIGHT) {
@@ -943,7 +966,8 @@
                             anti_blur_enabled: !!antiBlurEnabled,
                             webrtc_peers: activePeers.size,
                             http_upload_fps: hs.fps,
-                            http_upload_kbps: hs.kbps
+                            http_upload_kbps: hs.kbps,
+                            audio_upload_active: Boolean(isStreaming && !isMicMuted && hasAudioTrack && !isRemoteAudioUploadPaused())
                         }
                     );
                     const telRes = await fetch(buildApiUrl(`/api/camera/sender-telemetry?cam=${currentCamSlot}`), {
@@ -954,6 +978,14 @@
                     });
                     if (telRes && telRes.ok) {
                         const telJson = await telRes.json().catch(() => null);
+                        if (telJson && typeof telJson.audio_upload_needed === 'boolean') {
+                            remoteAudioUploadNeeded = telJson.audio_upload_needed;
+                            syncAudioWorkerConfig();
+                            if (isRemoteAudioUploadPaused()) {
+                                pendingPcmChunks = [];
+                                pendingPcmSamples = 0;
+                            }
+                        }
                         if (telJson && typeof telJson.video_profile === 'string' && telJson.video_profile !== remoteVideoProfile) {
                             const prevRemProf = remoteVideoProfile;
                             remoteVideoProfile = telJson.video_profile;
@@ -1080,6 +1112,7 @@
 
         function cleanupRemotePeers(excludePrefix = null) {
             const now = Date.now();
+            let connCnt = 0;
             for (const [pid, pc] of activePeers.entries()) {
                 const isConn = (
                     pc.connectionState === 'connected' ||
@@ -1104,7 +1137,13 @@
                 if (isDead || isSameRoleReplace || isSamePrefixStale) {
                     try { pc.close(); } catch (e) {}
                     activePeers.delete(pid);
+                } else if (isConn) {
+                    connCnt += 1;
                 }
+            }
+            remoteWebRtcConnectedCount = connCnt;
+            if (typeof syncAudioWorkerConfig === 'function' && audioUploadWorker) {
+                syncAudioWorkerConfig();
             }
         }
 
@@ -1294,7 +1333,7 @@
                 }
                 const answer = await pc.createAnswer();
                 if (answer && answer.sdp && window.LiveBridgeWebRtcHelper && typeof window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp === 'function') {
-                    answer.sdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(answer.sdp, { highRes: hasHighResVideo });
+                    answer.sdp = window.LiveBridgeWebRtcHelper.boostH264BitrateInSdp(answer.sdp, { highRes: hasHighResVideo, videoProfile: remoteVideoProfile });
                 }
                 await pc.setLocalDescription(answer);
                 if (remoteVideoSenderRef && window.LiveBridgeWebRtcHelper) {
