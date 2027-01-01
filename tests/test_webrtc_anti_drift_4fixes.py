@@ -171,12 +171,12 @@ const hr = h.boostH264BitrateInSdp(rawSdp, { highRes: true });
     assert "x-google-min-bitrate=300;x-google-start-bitrate=1200;x-google-max-bitrate=3500" in res["hd"]
     assert "x-google-min-bitrate=400;x-google-start-bitrate=1800;x-google-max-bitrate=4500" in res["hr"]
 
-    assert res["first"]["helper_version"] == "v11"
+    assert res["first"]["helper_version"] == "v12"
     assert res["first"]["audio_upload_active"] is False
     assert res["first"]["encode_time_ms"] is None
     assert res["first"]["packet_send_delay_ms"] is None
 
-    assert res["second"]["helper_version"] == "v11"
+    assert res["second"]["helper_version"] == "v12"
     assert res["second"]["audio_upload_active"] is True
     assert res["second"]["encode_time_ms"] == pytest.approx(15.0, abs=0.2)
     assert res["second"]["packet_send_delay_ms"] == pytest.approx(12.0, abs=0.2)
@@ -272,10 +272,10 @@ def test_mobile_and_obs_static_anti_drift_contracts():
     st_js = _read("static/js/unified_studio_obs.js")
 
     for html in (hm, mc, rc, ov, st_html):
-        assert "webrtc_motion_helper.js?v=11" in html
+        assert "webrtc_motion_helper.js?v=12" in html
     # host_prompter must remain untouched at ?v=1
     assert "webrtc_motion_helper.js?v=1" in pr
-    assert "webrtc_motion_helper.js?v=11" not in pr
+    assert "webrtc_motion_helper.js?v=12" not in pr
 
     assert "isHostAudioUploadPaused" in hm
     assert "videoProfile: hostVideoProfile" in hm
@@ -294,7 +294,7 @@ def test_mobile_and_obs_static_anti_drift_contracts():
 
     assert 'id="diagTxLatencyDetail"' in st_html
     assert 'id="diagRxPipelineDetail"' in st_html
-    assert "unified_studio_obs.js?v=20261230u" in st_html
+    assert "unified_studio_obs.js?v=20270102a" in st_html
 
     # All-sink detach before rebind, collapsed dock detach, rVFC metadata, inbound-rtp pipeline stats
     assert "['monitorVideo', 'cam1MultiviewVideo', 'cam2MultiviewVideo', 'subMonitorVideo']" in st_js

@@ -1246,6 +1246,10 @@
                     };
                     renderStudioWebRtcLiveBadge();
                     _checkPendingMediaSwitchesComplete(studioWebRtcLiveStats, studioSenderTelemetryByCam[slot] || null);
+                    try {
+                        const txCurAp = studioSenderTelemetryByCam[slot];
+                        runStudioAutoPilotTick(slot, studioWebRtcLiveStats, (txCurAp && txCurAp.fresh) ? txCurAp : null);
+                    } catch (apErr) {}
                     if (typeof renderLiveVideoTelemetryUI === 'function') renderLiveVideoTelemetryUI();
                     if (fpsVal === null && !hadPrevSample && !studioWebRtcStatsEarlyTimer && studioWebRtcPc === pc) {
                         studioWebRtcStatsEarlyTimer = setTimeout(() => {
@@ -4448,6 +4452,162 @@
     let studioWebCodecsProbe = { supported: false, codec: '', hardwareAcceleration: '' };
     let studioQualityProfile = 'auto'; // 'auto' | '1440p' | '1080p' | '720p'
     let studioSharpenEnabled = true;
+    let studioAutoPilotEnabled = true;
+    try {
+        if (localStorage.getItem(tKey('studio_autopilot_mode')) === 'manual') {
+            studioAutoPilotEnabled = false;
+        }
+    } catch (e) {}
+    let studioAutoPilotPlan = null;
+    let studioAutoPilotRuntime = null;
+    let studioAutoPilotMobileAppliedKey = '';
+
+    function syncStudioAutoPilotUI() {
+        const pill = document.getElementById('rxStripAutoPilotPill');
+        if (pill) {
+            pill.innerText = studioAutoPilotEnabled ? '⚡ 자동' : '🔧 수동';
+            pill.style.background = studioAutoPilotEnabled ? '#eef2ff' : '#f1f5f9';
+            pill.style.color = studioAutoPilotEnabled ? '#3730a3' : '#475569';
+            pill.style.borderColor = studioAutoPilotEnabled ? '#c7d2fe' : '#cbd5e1';
+        }
+        const badge = document.getElementById('autoPilotModeBadge');
+        if (badge) {
+            badge.innerText = studioAutoPilotEnabled ? '⚡ 완전 자동 ON' : '🔧 고급 수동 모드';
+            badge.style.background = studioAutoPilotEnabled ? '#4f46e5' : '#64748b';
+            badge.style.color = '#ffffff';
+        }
+        const toggleBtn = document.getElementById('btnAutoPilotToggleMode');
+        if (toggleBtn) {
+            toggleBtn.innerText = studioAutoPilotEnabled ? '🔧 고급 수동 전환' : '⚡ 자동 모드 복귀';
+        }
+        const sumEl = document.getElementById('autoPilotSummaryText');
+        if (sumEl) {
+            if (studioAutoPilotEnabled && studioAutoPilotPlan && studioAutoPilotPlan.humanSummary) {
+                sumEl.innerText = studioAutoPilotPlan.humanSummary;
+            } else if (!studioAutoPilotEnabled) {
+                sumEl.innerText = '고급 수동 모드가 활성화되어 있습니다. 코덱·해상도·비트레이트를 직접 조절할 수 있습니다.';
+            }
+        }
+        const logEl = document.getElementById('autoPilotLogList');
+        if (logEl) {
+            const hist = (studioAutoPilotRuntime && Array.isArray(studioAutoPilotRuntime.history)) ? studioAutoPilotRuntime.history : [];
+            if (hist.length === 0) {
+                logEl.innerHTML = '';
+            } else {
+                logEl.innerHTML = hist.map((item) =>
+                    `<div style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">• ${escapeHtml(item.summary || item.detail || '')}</div>`
+                ).join('');
+            }
+        }
+        // Protect beginner users from accidental misconfiguration while Auto-Pilot is ON
+        ['studioWebRtcCodecSelect', 'studioWebRtcProfileSelect', 'studioQualityProfileSelect', 'ytVideoBitrateInput', 'chkStudioSharpenEnable'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.disabled = Boolean(studioAutoPilotEnabled);
+            el.title = studioAutoPilotEnabled
+                ? '⚡ 자동 최적화 관리 중 (고급 수동 전환 시 직접 변경 가능)'
+                : '';
+        });
+    }
+
+    function applyStudioAutoPilotInitialPlan(mobileTel = null, forceApply = false) {
+        if (!global.StudioAutoPilot || typeof global.StudioAutoPilot.buildInitialAutoPlan !== 'function') {
+            syncStudioAutoPilotUI();
+            return null;
+        }
+        if (!studioAutoPilotEnabled && !forceApply) {
+            syncStudioAutoPilotUI();
+            return studioAutoPilotPlan;
+        }
+        const netInfo = (typeof navigator !== 'undefined' && navigator.connection) ? navigator.connection : null;
+        const plan = global.StudioAutoPilot.buildInitialAutoPlan(studioHwProfile, mobileTel, netInfo);
+        studioAutoPilotPlan = plan;
+        if (!studioAutoPilotRuntime || forceApply || (mobileTel && mobileTel.device_tier)) {
+            studioAutoPilotRuntime = global.StudioAutoPilot.createRuntimeState(plan);
+        }
+        // Apply PC RTMP defaults
+        studioQualityProfile = plan.rtmpQuality === '1080p' ? '1080p' : '720p';
+        const qSel = document.getElementById('studioQualityProfileSelect');
+        if (qSel) qSel.value = studioQualityProfile;
+        const vBitInp = document.getElementById('ytVideoBitrateInput');
+        if (vBitInp) vBitInp.value = String(plan.rtmpBitrateKbps);
+        studioSharpenEnabled = Boolean(plan.sharpenEnabled);
+        const shpChk = document.getElementById('chkStudioSharpenEnable');
+        if (shpChk) shpChk.checked = studioSharpenEnabled;
+
+        // Apply mobile WebRTC codec/profile only when mobile telemetry is known or explicitly forced
+        if (mobileTel || forceApply) {
+            if (plan.webrtcCodec && plan.webrtcCodec !== studioWebRtcCodecPref) {
+                setStudioWebRtcCodecPref(plan.webrtcCodec, { fromAutoPilot: true });
+            }
+            const curSlot = Number((camSwitcherState && camSwitcherState.active_main_cam) || 1) === 2 ? 2 : 1;
+            const curProf = studioVideoProfileByCam[curSlot] || 'hd720';
+            if (plan.cameraProfile && plan.cameraProfile !== curProf) {
+                setStudioWebRtcVideoProfile(plan.cameraProfile, { fromAutoPilot: true });
+            }
+        }
+        syncStudioAutoPilotUI();
+        return plan;
+    }
+
+    function runStudioAutoPilotTick(slot, rxStats, txFresh) {
+        if (!studioAutoPilotEnabled || !global.StudioAutoPilot) return;
+        if (txFresh && (txFresh.device_tier || txFresh.device_os || txFresh.encoder_impl)) {
+            const devKey = `${slot}:${txFresh.device_tier || ''}:${txFresh.device_os || ''}:${(txFresh.encoder_impl || '').toLowerCase().includes('mtk') ? 'mtk' : 'std'}`;
+            if (studioAutoPilotMobileAppliedKey !== devKey) {
+                studioAutoPilotMobileAppliedKey = devKey;
+                applyStudioAutoPilotInitialPlan(txFresh, false);
+                syncStudioAutoPilotUI();
+                return;
+            }
+        }
+        if (!studioAutoPilotRuntime) {
+            studioAutoPilotRuntime = global.StudioAutoPilot.createRuntimeState(studioAutoPilotPlan || undefined);
+        }
+        const action = global.StudioAutoPilot.evaluateRuntimeStep(
+            studioAutoPilotRuntime,
+            { rx: rxStats, tx: txFresh || {}, sharpenEnabled: studioSharpenEnabled },
+            Date.now()
+        );
+        if (!action) return;
+        if (action.type === 'switch_codec' && action.codec) {
+            setStudioWebRtcCodecPref(action.codec, { fromAutoPilot: true });
+        } else if (action.type === 'switch_profile' && action.profile) {
+            setStudioWebRtcVideoProfile(action.profile, { fromAutoPilot: true });
+        } else if (action.type === 'disable_sharpen') {
+            studioSharpenEnabled = false;
+            const shpChk = document.getElementById('chkStudioSharpenEnable');
+            if (shpChk) shpChk.checked = false;
+        }
+        showStudioSwitchCompleteOsd(action.title || '자동 최적화 보정', action.detail || '', '⚡', 1000);
+        syncStudioAutoPilotUI();
+    }
+
+    function toggleStudioAutoPilotMode() {
+        studioAutoPilotEnabled = !studioAutoPilotEnabled;
+        try { localStorage.setItem(tKey('studio_autopilot_mode'), studioAutoPilotEnabled ? 'auto' : 'manual'); } catch (e) {}
+        if (studioAutoPilotEnabled) {
+            const activeSlot = Number((camSwitcherState && camSwitcherState.active_main_cam) || 1) === 2 ? 2 : 1;
+            const tx = studioSenderTelemetryByCam[activeSlot];
+            applyStudioAutoPilotInitialPlan(tx && tx.fresh ? tx : null, true);
+            showStudioSwitchCompleteOsd('⚡ 완전 자동 ON', '하드웨어 최적 세팅 적용', '⚡', 1000);
+            toast('⚡ 완전 자동 최적화 모드가 켜졌습니다.');
+        } else {
+            syncStudioAutoPilotUI();
+            toast('🔧 고급 수동 모드로 전환되었습니다. 모든 옵션을 직접 조절할 수 있습니다.');
+        }
+    }
+
+    function reoptimizeStudioAutoPilot() {
+        studioAutoPilotEnabled = true;
+        studioAutoPilotMobileAppliedKey = '';
+        try { localStorage.setItem(tKey('studio_autopilot_mode'), 'auto'); } catch (e) {}
+        const activeSlot = Number((camSwitcherState && camSwitcherState.active_main_cam) || 1) === 2 ? 2 : 1;
+        const tx = studioSenderTelemetryByCam[activeSlot];
+        applyStudioAutoPilotInitialPlan(tx && tx.fresh ? tx : null, true);
+        showStudioSwitchCompleteOsd('🔄 자동 최적화 완료', (studioAutoPilotPlan && studioAutoPilotPlan.humanSummary) || '최적값 적용됨', '⚡', 1000);
+        toast('🔄 PC·모바일 하드웨어 기준 자동 최적화를 다시 적용했습니다.');
+    }
     let studioSharpener = null;
     let browserH264Publisher = null;
     let activeH264StreamId = '';
@@ -4551,6 +4711,11 @@
         }
         if (studioHwProfile.webglHardware && typeof global.StudioAdaptiveEncoder.createSharpener === 'function') {
             studioSharpener = global.StudioAdaptiveEncoder.createSharpener(0.35);
+        }
+        if (studioAutoPilotEnabled) {
+            applyStudioAutoPilotInitialPlan(null, false);
+        } else {
+            syncStudioAutoPilotUI();
         }
         updateStudioEncoderBadge();
         refreshWebCodecsProbe().catch(() => {});
@@ -7509,9 +7674,12 @@
         }, 1000);
     }
 
-    function setStudioWebRtcCodecPref(mode) {
+    function setStudioWebRtcCodecPref(mode, opts) {
         studioWebRtcCodecPref = _normalizeStudioCodecPref(mode);
-        try { localStorage.setItem('studio_webrtc_codec_pref', studioWebRtcCodecPref); } catch (e) {}
+        const fromAuto = Boolean(opts && opts.fromAutoPilot);
+        if (!fromAuto) {
+            try { localStorage.setItem('studio_webrtc_codec_pref', studioWebRtcCodecPref); } catch (e) {}
+        }
         const sel = document.getElementById('studioWebRtcCodecSelect');
         if (sel && sel.value !== studioWebRtcCodecPref) sel.value = studioWebRtcCodecPref;
         studioRxRoll60 = [];
@@ -7535,8 +7703,9 @@
         renderLiveVideoTelemetryUI();
     }
 
-    async function setStudioWebRtcVideoProfile(profile) {
+    async function setStudioWebRtcVideoProfile(profile, opts) {
         const norm = _normalizeStudioVideoProfile(profile);
+        const fromAuto = Boolean(opts && opts.fromAutoPilot);
         const activeCam = Number((camSwitcherState && camSwitcherState.active_main_cam) || 1) === 2 ? 2 : 1;
         studioVideoProfileByCam[activeCam] = norm;
         const sel = document.getElementById('studioWebRtcProfileSelect');
@@ -7563,35 +7732,45 @@
             if (ok && data && data.video_profile) {
                 studioVideoProfileByCam[activeCam] = _normalizeStudioVideoProfile(data.video_profile);
             }
-            const curRx = _getActiveRxSnapshot();
-            if (curRx && curRx.mode === 'webrtc' && curRx.width > 0) {
-                if (_matchesVideoProfileResolution(norm, curRx.width, curRx.height)) {
-                    const fpsTxt = curRx.fps !== null ? ` · ${curRx.fps.toFixed(1)} FPS` : '';
-                    showStudioSwitchCompleteOsd(`${labelMap[norm]} 전환 완료`, `실측 ${curRx.width}×${curRx.height}${fpsTxt}`, '⚡', 1000);
+            if (!fromAuto) {
+                const curRx = _getActiveRxSnapshot();
+                if (curRx && curRx.mode === 'webrtc' && curRx.width > 0) {
+                    if (_matchesVideoProfileResolution(norm, curRx.width, curRx.height)) {
+                        const fpsTxt = curRx.fps !== null ? ` · ${curRx.fps.toFixed(1)} FPS` : '';
+                        showStudioSwitchCompleteOsd(`${labelMap[norm]} 전환 완료`, `실측 ${curRx.width}×${curRx.height}${fpsTxt}`, '⚡', 1000);
+                    } else {
+                        const fallbackTimer = setTimeout(() => {
+                            if (pendingVideoProfileSwitch && pendingVideoProfileSwitch.target === norm) {
+                                pendingVideoProfileSwitch = null;
+                                showStudioSwitchCompleteOsd(`${labelMap[norm]} 적용 완료`, `카메라 ${activeCam} 설정 저장됨`, '⚡', 1000);
+                            }
+                        }, 4000);
+                        pendingVideoProfileSwitch = {
+                            cam: activeCam,
+                            target: norm,
+                            label: labelMap[norm],
+                            startedAt: Date.now(),
+                            fallbackTimer: fallbackTimer
+                        };
+                    }
                 } else {
-                    const fallbackTimer = setTimeout(() => {
-                        if (pendingVideoProfileSwitch && pendingVideoProfileSwitch.target === norm) {
-                            pendingVideoProfileSwitch = null;
-                            showStudioSwitchCompleteOsd(`${labelMap[norm]} 적용 완료`, `카메라 ${activeCam} 설정 저장됨`, '⚡', 1000);
-                        }
-                    }, 4000);
-                    pendingVideoProfileSwitch = {
-                        cam: activeCam,
-                        target: norm,
-                        label: labelMap[norm],
-                        startedAt: Date.now(),
-                        fallbackTimer: fallbackTimer
-                    };
+                    showStudioSwitchCompleteOsd(`${labelMap[norm]} 설정 완료`, `카메라 ${activeCam} 연결 시 적용`, '⚡', 1000);
                 }
-            } else {
-                showStudioSwitchCompleteOsd(`${labelMap[norm]} 설정 완료`, `카메라 ${activeCam} 연결 시 적용`, '⚡', 1000);
+                toast(`⚡ 카메라 ${activeCam} 화질·FPS 모드를 ${labelMap[norm]}로 적용했습니다 (2.5초 내 반영).`);
             }
-            toast(`⚡ 카메라 ${activeCam} 화질·FPS 모드를 ${labelMap[norm]}로 적용했습니다 (2.5초 내 반영).`);
         } catch (e) {
-            toast('⚠️ 화질·FPS 모드 저장에 실패했습니다.');
+            if (!fromAuto) toast('⚠️ 화질·FPS 모드 저장에 실패했습니다.');
         }
         renderLiveVideoTelemetryUI();
     }
+
+    global.__getStudioAutoPilotState = function () {
+        return {
+            enabled: studioAutoPilotEnabled,
+            plan: studioAutoPilotPlan,
+            runtime: studioAutoPilotRuntime
+        };
+    };
 
     global.__getStudioVideoTelemetry = function () {
         const rx = _getActiveRxSnapshot();
@@ -8889,6 +9068,8 @@
         copyVideoTelemetryReport,
         setStudioWebRtcCodecPref,
         setStudioWebRtcVideoProfile,
+        toggleStudioAutoPilotMode,
+        reoptimizeStudioAutoPilot,
         toggleStudioPcMic,
         togglePhoneAudioMonitor,
         onPhoneAudioMonitorVolInput,

@@ -10,7 +10,69 @@
 (function (global) {
     'use strict';
 
-    const HELPER_VERSION = 'v11';
+    const HELPER_VERSION = 'v12';
+    let cachedMobileHwInfo = null;
+
+    function detectMobileHardwareInfo() {
+        if (cachedMobileHwInfo) return cachedMobileHwInfo;
+        let deviceOs = 'desktop';
+        let ua = '';
+        let cores = 0;
+        let mem = 0;
+        try {
+            if (typeof navigator !== 'undefined') {
+                ua = String(navigator.userAgent || '');
+                if (/iPhone|iPad|iPod/i.test(ua)) deviceOs = 'ios';
+                else if (/Android/i.test(ua)) deviceOs = 'android';
+                cores = Number(navigator.hardwareConcurrency || 0) || 0;
+                mem = Number(navigator.deviceMemory || 0) || 0;
+            }
+        } catch (e) {}
+
+        let gpuRenderer = '';
+        try {
+            if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+                const c = document.createElement('canvas');
+                c.width = 2;
+                c.height = 2;
+                const gl = c.getContext('webgl2', { failIfMajorPerformanceCaveat: false })
+                    || c.getContext('webgl', { failIfMajorPerformanceCaveat: false });
+                if (gl) {
+                    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+                    gpuRenderer = dbg
+                        ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '')
+                        : String(gl.getParameter(gl.RENDERER) || '');
+                    const loseExt = gl.getExtension('WEBGL_lose_context');
+                    if (loseExt && typeof loseExt.loseContext === 'function') {
+                        try { loseExt.loseContext(); } catch (e2) {}
+                    }
+                }
+            }
+        } catch (e) {}
+
+        const gpuLow = gpuRenderer.toLowerCase();
+        let tier = 'desktop_standard';
+        if (deviceOs === 'ios' || gpuLow.indexOf('apple') !== -1) {
+            tier = 'ios_high';
+        } else if (deviceOs === 'android') {
+            if (gpuLow.indexOf('powervr') !== -1 || (cores > 0 && cores <= 4) || (mem > 0 && mem <= 4)) {
+                tier = 'android_low';
+            } else if (gpuLow.indexOf('adreno') !== -1 && (cores === 0 || cores >= 6)) {
+                tier = 'snapdragon_high';
+            } else {
+                tier = 'android_mid';
+            }
+        }
+
+        cachedMobileHwInfo = {
+            device_os: deviceOs,
+            device_cores: Math.max(0, Math.round(cores)),
+            device_memory: mem > 0 ? Math.round(mem * 10) / 10 : 0,
+            gpu_renderer: gpuRenderer.slice(0, 96),
+            device_tier: tier
+        };
+        return cachedMobileHwInfo;
+    }
 
     function applyLowLatencyReceiverHints(receiver) {
         if (!receiver || typeof receiver !== 'object') {
@@ -121,9 +183,15 @@
     async function collectOutboundTelemetry(peersIterable, rawStream, prevState, meta) {
         const prev = (prevState && typeof prevState === 'object') ? prevState : {};
         const info = (meta && typeof meta === 'object') ? meta : {};
+        const hwInfo = detectMobileHardwareInfo();
         const out = {
             client_page: String(info.client_page || ''),
             helper_version: HELPER_VERSION,
+            device_os: hwInfo.device_os,
+            device_cores: hwInfo.device_cores,
+            device_memory: hwInfo.device_memory,
+            gpu_renderer: hwInfo.gpu_renderer,
+            device_tier: hwInfo.device_tier,
             capture_width: 0,
             capture_height: 0,
             capture_fps: null,
@@ -635,6 +703,7 @@
         getVideoProfileConfig: getVideoProfileConfig,
         applyVideoProfileCaptureConstraints: applyVideoProfileCaptureConstraints,
         applyLowLatencyReceiverHints: applyLowLatencyReceiverHints,
+        detectMobileHardwareInfo: detectMobileHardwareInfo,
         collectOutboundTelemetry: collectOutboundTelemetry
     };
 })(typeof window !== 'undefined' ? window : globalThis);

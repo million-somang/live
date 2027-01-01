@@ -1301,7 +1301,7 @@ def test_studio_live_rx_strip_and_2zone_telemetry_e2e(isolated_server):
                     return resEl && resEl.innerText === '1280×720'
                         && fpsM && Number(fpsM[1]) > 5
                         && spdEl && /Mbps|KB\\/s/.test(spdEl.innerText)
-                        && tel && tel.tx && tel.tx.fresh && tel.tx.helper_version === 'v11';
+                        && tel && tel.tx && tel.tx.fresh && tel.tx.helper_version === 'v12';
                 }""",
                 timeout=18000,
             )
@@ -1328,7 +1328,7 @@ def test_studio_live_rx_strip_and_2zone_telemetry_e2e(isolated_server):
                     return { txVer, txCap, rxRes, rxFps, diagTxPeers, diagRxLowLatency, rollFps, ytCard, ttCard, igCard, codecVal, rollMaxFps: tel && tel.roll60 && tel.roll60.fps ? tel.roll60.fps.max : null, report };
                 }"""
             )
-            assert "host_mobile" in diag_check["txVer"] and "v11" in diag_check["txVer"], diag_check
+            assert "host_mobile" in diag_check["txVer"] and "v12" in diag_check["txVer"], diag_check
             assert "개" in diag_check["diagTxPeers"], diag_check
             assert "0ms" in diag_check["diagRxLowLatency"] or "기본 버퍼" in diag_check["diagRxLowLatency"], diag_check
             assert diag_check["codecVal"] == "vp8", diag_check

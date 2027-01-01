@@ -14,7 +14,7 @@
     <script src="/static/js/studio_common.js?v=20261230j"></script>
     <script src="/static/js/local_agent_bridge.js?v=20261230j"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
-    <script src="/static/js/webrtc_motion_helper.js?v=11"></script>
+    <script src="/static/js/webrtc_motion_helper.js?v=12"></script>
 </head>
 <body class="font-regular">
     <div id="unifiedStudioShell" class="unified-studio-shell" data-entry-mode="{{ entry_mode|default('unified') }}">
@@ -835,6 +835,7 @@
                                  onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openMonitoringTab('video');}"
                                  title="클릭하면 방송 진단 → 영상 지연 진단의 양방향 상세 수치를 엽니다.">
                                 <div class="rx-strip-left">
+                                    <span id="rxStripAutoPilotPill" class="rx-strip-pill" style="background:#eef2ff; color:#3730a3; border:1px solid #c7d2fe;" title="하드웨어 성능 기반 자동 최적화 상태">⚡ 자동</span>
                                     <span id="rxStripPathPill" class="rx-strip-pill is-idle">⚪ 카메라 대기</span>
                                     <span class="rx-strip-item" title="현재 수신 동영상 해상도">📐 <strong id="rxStripResVal">-</strong></span>
                                     <span class="rx-strip-item" title="실측 초당 수신 프레임 수">🎞️ <strong id="rxStripFpsVal">0.0 FPS</strong></span>
@@ -978,6 +979,21 @@
                                  탭 1: 🎬 송출·카메라 (#tab-screen)
                                  ============================================ -->
                             <div class="tab-content" id="tab-screen">
+                            <!-- ⚡ 초보자 하드웨어 기반 풀 오토파일럿 카드 -->
+                            <div class="control-card" id="studioAutoPilotCard" style="background:linear-gradient(135deg,#eef2ff 0%,#f8fafc 100%); border:1px solid #c7d2fe;">
+                                <div class="card-header" style="margin-bottom:6px;">
+                                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                        <span class="card-title" style="color:#312e81;">⚡ 자동 최적화 (초보자 기본)</span>
+                                        <span id="autoPilotModeBadge" class="summary-pill" style="background:#4f46e5; color:#ffffff;">⚡ 완전 자동 ON</span>
+                                    </div>
+                                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                        <button type="button" class="btn-guide-mini" id="btnAutoPilotReoptimize" onclick="reoptimizeStudioAutoPilot()">🔄 다시 자동 최적화</button>
+                                        <button type="button" class="btn-guide-mini" id="btnAutoPilotToggleMode" onclick="toggleStudioAutoPilotMode()">🔧 고급 수동 전환</button>
+                                    </div>
+                                </div>
+                                <div id="autoPilotSummaryText" style="font-size:0.74rem; color:#1e293b; font-weight:700; line-height:1.4;">PC·모바일 하드웨어 성능을 자동 분석하고 있습니다...</div>
+                                <div id="autoPilotLogList" style="margin-top:6px; font-size:0.7rem; color:#475569; display:flex; flex-direction:column; gap:2px;"></div>
+                            </div>
                             <!-- 동시 송출 원클릭 제어 카드 -->
                             <div class="control-card" id="youtubeDirectCard">
                                 <div class="card-header">
@@ -3287,7 +3303,8 @@
     <script src="/static/js/unified_studio_broadcast.js?v=20270102a"></script>
     <script src="/static/js/studio_beauty_filter.js?v=20261230l"></script>
     <script src="/static/js/studio_adaptive_encoder.js?v=20261230d"></script>
-    <script src="/static/js/unified_studio_obs.js?v=20261230u"></script>
+    <script src="/static/js/studio_auto_pilot.js?v=20270102a"></script>
+    <script src="/static/js/unified_studio_obs.js?v=20270102a"></script>
     <script src="/static/js/monitor_layout.js"></script>
     <script src="/static/js/studio_audio_mixer.js"></script>
     <script src="/static/js/studio_clip_recorder.js?v=20261222a"></script>

@@ -19626,6 +19626,11 @@ def save_camera_sender_telemetry(cam_arg, payload):
         "webrtc_peers": _clamp_tel_int(src.get("webrtc_peers"), 0, 32) or 0,
         "http_upload_fps": _clamp_tel_float(src.get("http_upload_fps"), 0.0, 240.0, 1),
         "http_upload_kbps": _clamp_tel_float(src.get("http_upload_kbps"), 0.0, 100000.0, 1),
+        "device_os": _clamp_tel_str(src.get("device_os"), 16),
+        "device_cores": _clamp_tel_int(src.get("device_cores"), 0, 128) or 0,
+        "device_memory": _clamp_tel_float(src.get("device_memory"), 0.0, 512.0, 1) or 0.0,
+        "gpu_renderer": _clamp_tel_str(src.get("gpu_renderer"), 96),
+        "device_tier": _clamp_tel_str(src.get("device_tier"), 24),
         "updated_at": now_t,
     }
     with latest_camera_lock:
