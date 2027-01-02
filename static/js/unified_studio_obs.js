@@ -690,11 +690,66 @@
 
     let studioRenderedFrameTs = [];
     let studioRenderedFps = null;
+    let studioBeautyRenderedFrameTs = [];
+    let studioBeautyRenderedFps = null;
+    let studioBeautyLastFrameTs = 0;
     let studioRvfcReceiveToDisplayMs = null;
     let studioRvfcProcessingMs = null;
     let studioRvfcLatencySamples = [];
     let studioRvfcHandle = null;
     let studioRvfcVideoEl = null;
+
+    function _resetBeautyRenderedFps() {
+        studioBeautyRenderedFrameTs = [];
+        studioBeautyRenderedFps = null;
+        studioBeautyLastFrameTs = 0;
+    }
+
+    function _recordBeautyRenderedFrame(nowMs) {
+        const ts = typeof nowMs === 'number' ? nowMs : Date.now();
+        studioBeautyLastFrameTs = ts;
+        studioBeautyRenderedFrameTs.push(ts);
+        const cutoff = ts - 2000;
+        while (studioBeautyRenderedFrameTs.length > 0 && studioBeautyRenderedFrameTs[0] < cutoff) {
+            studioBeautyRenderedFrameTs.shift();
+        }
+        if (studioBeautyRenderedFrameTs.length >= 2) {
+            const spanSec = (ts - studioBeautyRenderedFrameTs[0]) / 1000;
+            if (spanSec >= 0.25) {
+                studioBeautyRenderedFps = Math.round(((studioBeautyRenderedFrameTs.length - 1) / spanSec) * 10) / 10;
+            }
+        }
+    }
+
+    function _isBeautyPreviewCanvasVisible() {
+        const previewCanvas = document.getElementById('monitorBeautyPreviewCanvas');
+        return Boolean(previewCanvas && previewCanvas.style.display !== 'none');
+    }
+
+    function _getEffectiveRenderedFps() {
+        if (_isBeautyPreviewCanvasVisible() && studioBeautyRenderedFps !== null && (Date.now() - studioBeautyLastFrameTs) < 2500) {
+            return studioBeautyRenderedFps;
+        }
+        return studioRenderedFps;
+    }
+
+    function _isStudioControlModalOpen() {
+        const modal = document.getElementById('studioControlModal');
+        return Boolean(modal && modal.style.display !== 'none' && modal.getAttribute('aria-hidden') === 'false');
+    }
+
+    function _isRenderedFpsModalOccluded(rx) {
+        return Boolean(
+            rx
+            && rx.mode === 'webrtc'
+            && rx.fps !== null && rx.fps >= 20
+            && rx.renderedFps !== null && rx.renderedFps < 15
+            && Number(rx.framesDropped || 0) === 0
+            && Number(rx.freezeCount || 0) === 0
+            && !_isBeautyPreviewCanvasVisible()
+            && _isStudioControlModalOpen()
+        );
+    }
 
     const studioHttpFallbackStats = { 1: null, 2: null };
     const studioHttpFallbackWindows = { 1: [], 2: [] };
@@ -1216,7 +1271,7 @@
                     studioWebRtcLiveStats = {
                         camSlot: slot,
                         fps: fpsVal === null ? null : Math.min(120, Math.max(0, Math.round(fpsVal * 10) / 10)),
-                        renderedFps: studioRenderedFps,
+                        renderedFps: _getEffectiveRenderedFps(),
                         width: frameW,
                         height: frameH,
                         kbps: kbpsVal,
@@ -4565,9 +4620,12 @@
         if (!studioAutoPilotRuntime) {
             studioAutoPilotRuntime = global.StudioAutoPilot.createRuntimeState(studioAutoPilotPlan || undefined);
         }
+        const apRxStats = _isRenderedFpsModalOccluded(rxStats)
+            ? Object.assign({}, rxStats, { renderedFps: null })
+            : rxStats;
         const action = global.StudioAutoPilot.evaluateRuntimeStep(
             studioAutoPilotRuntime,
-            { rx: rxStats, tx: txFresh || {}, sharpenEnabled: studioSharpenEnabled },
+            { rx: apRxStats, tx: txFresh || {}, sharpenEnabled: studioSharpenEnabled },
             Date.now()
         );
         if (!action) return;
@@ -7209,7 +7267,8 @@
             const st = (vt && typeof vt.getSettings === 'function') ? (vt.getSettings() || {}) : {};
             const w = Number(st.width || (videoEl && videoEl.videoWidth) || 0);
             const h = Number(st.height || (videoEl && videoEl.videoHeight) || 0);
-            const fps = studioRenderedFps !== null ? studioRenderedFps : (Number(st.frameRate || 0) || null);
+            const effRenFps = _getEffectiveRenderedFps();
+            const fps = effRenFps !== null ? effRenFps : (Number(st.frameRate || 0) || null);
             return {
                 mode: 'webcam',
                 slot: mainSlot,
@@ -7219,7 +7278,7 @@
                 width: w,
                 height: h,
                 fps: fps,
-                renderedFps: studioRenderedFps,
+                renderedFps: effRenFps,
                 kbps: null,
                 mbps: null,
                 kbPerSec: null,
@@ -7371,7 +7430,10 @@
         if (!tx || !tx.fresh) {
             return { level: 'warn', text: '⚠️ 모바일 폰 송신 텔레메트리 미수신 — 모바일 페이지를 새로고침하면 구버전 캐시가 해제되어 양방향 대조가 표시됩니다.' };
         }
-        if (tx.helper_version && tx.helper_version !== 'v10') {
+        const expectedVer = (global.LiveBridgeWebRtcHelper && global.LiveBridgeWebRtcHelper.version) || 'v12';
+        const txVerNum = parseInt(String(tx.helper_version || '').replace(/[^0-9]/g, ''), 10) || 0;
+        const expVerNum = parseInt(String(expectedVer).replace(/[^0-9]/g, ''), 10) || 12;
+        if (tx.helper_version && txVerNum > 0 && txVerNum < expVerNum) {
             return { level: 'warn', text: `⚠️ 모바일 폰이 구버전(${tx.helper_version})입니다. 모바일 브라우저를 강제 새로고침하세요.` };
         }
         if (Number(tx.webrtc_peers || 0) >= 2) {
@@ -7581,7 +7643,8 @@
         setTxt('diagRxRes', (rx.width > 0 && rx.height > 0) ? `${rx.width}×${rx.height}` : '-');
         const decFpsTxt = rx.fps !== null ? `${rx.fps.toFixed(1)}` : '-';
         const renFpsTxt = rx.renderedFps !== null ? `${rx.renderedFps.toFixed(1)}` : '-';
-        setTxt('diagRxFps', rx.mode === 'idle' ? '-' : `${decFpsTxt} / ${renFpsTxt} FPS`);
+        const occludedSuffix = _isRenderedFpsModalOccluded(rx) ? ' (진단창 가림 절전)' : '';
+        setTxt('diagRxFps', rx.mode === 'idle' ? '-' : `${decFpsTxt} / ${renFpsTxt} FPS${occludedSuffix}`);
         setTxt('diagRxSpeed', rx.kbps !== null ? _fmtMbpsAndKb(rx.kbps) : (rx.mode === 'webcam' ? '로컬 직결' : '-'));
         setTxt('diagRxTotalMb', rx.totalBytesMB !== null ? `${rx.totalBytesMB.toFixed(2)} MB` : '-');
         const rttStr = rx.rttMs !== null ? `${rx.rttMs.toFixed(1)}ms` : '-';
@@ -9732,25 +9795,18 @@
 
     function ensureStudioBeautyPreviewLoop() {
         const effectActive = isStudioBeautyEffectActive();
+        // Always detach occluded <video>.requestVideoFrameCallback so Chromium never throttles preview canvas to ~6 FPS
+        detachBeautyVideoFrameHook();
         if (!effectActive || isSubWindowRole() || typeof requestAnimationFrame !== 'function') {
             if (studioBeautyRafId && typeof cancelAnimationFrame === 'function') {
                 cancelAnimationFrame(studioBeautyRafId);
             }
             studioBeautyRafId = null;
-            detachBeautyVideoFrameHook();
+            _resetBeautyRenderedFps();
             const previewCanvas = document.getElementById('monitorBeautyPreviewCanvas');
             if (previewCanvas && previewCanvas.style.display !== 'none') {
                 previewCanvas.style.display = 'none';
             }
-            return;
-        }
-        const videoEl = document.getElementById('monitorVideo');
-        if (videoEl && videoEl.style.display !== 'none' && typeof videoEl.requestVideoFrameCallback === 'function') {
-            if (studioBeautyRafId && typeof cancelAnimationFrame === 'function') {
-                cancelAnimationFrame(studioBeautyRafId);
-                studioBeautyRafId = null;
-            }
-            attachBeautyVideoFrameHook(videoEl);
             return;
         }
         if (!studioBeautyRafId) {
@@ -9763,6 +9819,7 @@
         const previewCanvas = document.getElementById('monitorBeautyPreviewCanvas');
         if (!previewCanvas) return;
         if (!isStudioBeautyEffectActive() || isSubWindowRole()) {
+            _resetBeautyRenderedFps();
             if (previewCanvas.style.display !== 'none') previewCanvas.style.display = 'none';
             return;
         }
@@ -9776,6 +9833,7 @@
             && studioBeautyPipeline.isAvailable()
         );
         if (!active) {
+            _resetBeautyRenderedFps();
             if (previewCanvas.style.display !== 'none') previewCanvas.style.display = 'none';
             return;
         }
@@ -9798,12 +9856,14 @@
             });
         }
         if (!filtered) {
+            _resetBeautyRenderedFps();
             if (previewCanvas.style.display !== 'none') previewCanvas.style.display = 'none';
             return;
         }
         if (filtered === previewCanvas) {
             // Direct WebGL output onto #monitorBeautyPreviewCanvas (zero 2D canvas copy!)
             if (previewCanvas.style.display !== 'block') previewCanvas.style.display = 'block';
+            _recordBeautyRenderedFrame(nowTs);
         } else {
             if (previewCanvas.width !== pw || previewCanvas.height !== ph) {
                 previewCanvas.width = pw;
@@ -9815,6 +9875,7 @@
                 pCtx.imageSmoothingQuality = 'high';
                 pCtx.drawImage(filtered, 0, 0, pw, ph);
                 if (previewCanvas.style.display !== 'block') previewCanvas.style.display = 'block';
+                _recordBeautyRenderedFrame(nowTs);
             }
         }
         if (nowTs - lastBeautyBadgeSyncTs > 1500) {
@@ -9825,6 +9886,7 @@
 
     function requestImmediateBeautyPreviewRender() {
         if (!isStudioBeautyEffectActive() || isSubWindowRole()) {
+            _resetBeautyRenderedFps();
             const previewCanvas = document.getElementById('monitorBeautyPreviewCanvas');
             if (previewCanvas && previewCanvas.style.display !== 'none') previewCanvas.style.display = 'none';
             return;
@@ -9837,22 +9899,16 @@
         const previewCanvas = document.getElementById('monitorBeautyPreviewCanvas');
         if (!isStudioBeautyEffectActive() || isSubWindowRole()) {
             detachBeautyVideoFrameHook();
+            _resetBeautyRenderedFps();
             if (previewCanvas && previewCanvas.style.display !== 'none') previewCanvas.style.display = 'none';
-            return;
-        }
-        // When live <video> uses requestVideoFrameCallback, stop redundant 60Hz rAF loop completely
-        const srcEl = getBeautyPreviewSourceEl();
-        const isLiveVideo = Boolean(srcEl && srcEl.tagName === 'VIDEO');
-        if (isLiveVideo && typeof srcEl.requestVideoFrameCallback === 'function') {
-            attachBeautyVideoFrameHook(srcEl);
             return;
         }
         if (studioBeautyRvfcVideoEl) detachBeautyVideoFrameHook();
         studioBeautyRafId = requestAnimationFrame(tickStudioBeautyPreview);
 
-        // Fallback (MJPEG <img> or browser without rVFC): throttle to max 30 FPS (33ms)
+        // Drive visible #monitorBeautyPreviewCanvas at ~30-33 FPS via rAF (never throttled behind occluded <video>)
         const nowTs = Date.now();
-        if ((nowTs - lastBeautyFallbackRenderTs) < 33) return;
+        if ((nowTs - lastBeautyFallbackRenderTs) < 30) return;
         lastBeautyFallbackRenderTs = nowTs;
         renderStudioBeautyPreviewFrame();
     }

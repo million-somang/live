@@ -409,4 +409,23 @@ def test_mobile_templates_wiring_and_hard_invariants():
     studio_html = _read("templates/unified_studio.html")
     assert "studio_beauty_filter.js?v=20270102b" in studio_html
     assert "studio_adaptive_encoder.js?v=20270102b" in studio_html
-    assert "unified_studio_obs.js?v=20270102b" in studio_html
+    assert "unified_studio_obs.js?v=20270102c" in studio_html
+
+
+def test_beauty_raf_render_fps_and_helper_version_check():
+    obs_js = _read("static/js/unified_studio_obs.js")
+    # Beauty preview loop must drive visible canvas via rAF (not occluded <video> rVFC)
+    assert "studioBeautyRenderedFps" in obs_js
+    assert "_getEffectiveRenderedFps()" in obs_js
+    loop_slice = obs_js.split("function ensureStudioBeautyPreviewLoop()")[1].split("function bindBeautyBeforeAfterButton")[0]
+    assert "attachBeautyVideoFrameHook(" not in loop_slice
+    assert "(진단창 가림 절전)" in obs_js
+    assert "_isRenderedFpsModalOccluded(rxStats)" in obs_js
+
+    # Must NOT have stale hardcoded !== 'v10' warning
+    assert "tx.helper_version !== 'v10'" not in obs_js
+    assert "global.LiveBridgeWebRtcHelper.version" in obs_js
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        subprocess.run([node_bin, "--check", str(ROOT / "static" / "js" / "unified_studio_obs.js")], check=True)
