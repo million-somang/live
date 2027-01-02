@@ -9110,11 +9110,120 @@ def api_camera_upload_frame():
     return jsonify({"status": "error", "message": "no frame"}), 400
 
 
+_IMA_ADPCM_STEP_TABLE = (
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+    19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+)
+_IMA_ADPCM_INDEX_TABLE = (
+    -1, -1, -1, -1, 2, 4, 6, 8,
+    -1, -1, -1, -1, 2, 4, 6, 8,
+)
+
+
+def decode_ima_adpcm_24k_to_pcm48k(raw_bytes):
+    """24kHz 4-bit IMA-ADPCM ('IA' 6-byte header) 패킷을 48kHz s16le Mono PCM 바이트로 복원."""
+    if not raw_bytes or len(raw_bytes) < 6 or raw_bytes[0] != 0x49 or raw_bytes[1] != 0x41:
+        return b""
+    predictor = int.from_bytes(raw_bytes[2:4], "little", signed=True)
+    step_index = raw_bytes[4]
+    if step_index < 0:
+        step_index = 0
+    elif step_index > 88:
+        step_index = 88
+    flags = raw_bytes[5]
+    payload = raw_bytes[6:]
+    n_nibbles = len(payload) * 2 - (flags & 1)
+    if n_nibbles < 0:
+        return b""
+
+    step_table = _IMA_ADPCM_STEP_TABLE
+    index_table = _IMA_ADPCM_INDEX_TABLE
+    s24 = [predictor]
+    append24 = s24.append
+
+    for idx_byte, b in enumerate(payload):
+        nib = b & 0x0F
+        step = step_table[step_index]
+        diff = step >> 3
+        if nib & 4:
+            diff += step
+        if nib & 2:
+            diff += step >> 1
+        if nib & 1:
+            diff += step >> 2
+        if nib & 8:
+            predictor -= diff
+            if predictor < -32768:
+                predictor = -32768
+        else:
+            predictor += diff
+            if predictor > 32767:
+                predictor = 32767
+        step_index += index_table[nib]
+        if step_index < 0:
+            step_index = 0
+        elif step_index > 88:
+            step_index = 88
+        append24(predictor)
+
+        if (idx_byte * 2 + 1) < n_nibbles:
+            nib = (b >> 4) & 0x0F
+            step = step_table[step_index]
+            diff = step >> 3
+            if nib & 4:
+                diff += step
+            if nib & 2:
+                diff += step >> 1
+            if nib & 1:
+                diff += step >> 2
+            if nib & 8:
+                predictor -= diff
+                if predictor < -32768:
+                    predictor = -32768
+            else:
+                predictor += diff
+                if predictor > 32767:
+                    predictor = 32767
+            step_index += index_table[nib]
+            if step_index < 0:
+                step_index = 0
+            elif step_index > 88:
+                step_index = 88
+            append24(predictor)
+
+    # 2x linear upsample (24kHz -> 48kHz)
+    import array
+    n24 = len(s24)
+    out48 = [0] * (n24 * 2)
+    for i in range(n24 - 1):
+        a = s24[i]
+        b = s24[i + 1]
+        j = i * 2
+        out48[j] = a
+        out48[j + 1] = (a + b) >> 1
+    last = s24[-1]
+    out48[-2] = last
+    out48[-1] = last
+    return array.array("h", out48).tobytes()
+
+
 @app.route('/api/camera/audio', methods=['POST'])
 def api_camera_upload_audio():
-    """스마트폰 카메라, VDO.Ninja AudioWorklet 또는 PC 스튜디오 마이크에서 캡처한 48kHz 16-bit Mono PCM 오디오 청크 수신 -> 유튜브 라이브 RTMP 실시간 믹싱"""
+    """스마트폰 카메라, VDO.Ninja AudioWorklet 또는 PC 스튜디오 마이크에서 캡처한 오디오 청크(Raw 48kHz PCM 또는 24kHz IMA-ADPCM) 수신 -> 유튜브 라이브 RTMP 실시간 믹싱"""
     pcm_data = request.data
     if pcm_data:
+        enc = (request.args.get('enc') or '').strip().lower()
+        if enc == 'ima_adpcm_24k':
+            pcm_data = decode_ima_adpcm_24k_to_pcm48k(pcm_data)
+            if not pcm_data:
+                return jsonify({"status": "error", "message": "invalid adpcm"}), 400
         src = (request.args.get('src') or 'mobile').strip().lower()
         seq = request.args.get('seq', type=int)
         is_vdo = (request.args.get('vdo') == '1')
@@ -9273,9 +9382,51 @@ registerProcessor('mic-pcm-worklet', MicPcmWorklet);
 
 @app.route('/api/camera/audio-worker.js', methods=['GET'])
 def api_camera_audio_worker_js():
-    """스마트폰 메인 스레드(캔버스 JPEG 인코딩)와 완전히 분리된 전용 Web Worker 오디오 업로더 (MAX_AUDIO_IN_FLIGHT=2 파이프라이닝 + 서버 시퀀스 재정렬)"""
+    """스마트폰 메인 스레드(캔버스 JPEG 인코딩)와 완전히 분리된 전용 Web Worker 오디오 업로더 (24kHz IMA-ADPCM 압축 + MAX_AUDIO_IN_FLIGHT=2 파이프라이닝)"""
     from flask import Response
-    js_code = """let uploadUrlBase = '';
+    js_code = """const _ADPCM_STEP_TABLE = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+];
+const _ADPCM_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+let _adpcmStepIndex = 0;
+
+function encodeImaAdpcm24k(int16Array) {
+    if (!int16Array || int16Array.length < 2) return new Uint8Array(0);
+    const n24 = int16Array.length >> 1;
+    let s0 = (int16Array[0] + int16Array[1]) >> 1;
+    if (s0 > 32767) s0 = 32767; else if (s0 < -32768) s0 = -32768;
+    const nRest = n24 - 1;
+    const out = new Uint8Array(6 + ((nRest + 1) >> 1));
+    let idx = _adpcmStepIndex < 0 ? 0 : (_adpcmStepIndex > 88 ? 88 : _adpcmStepIndex);
+    out[0] = 0x49; out[1] = 0x41; out[2] = s0 & 0xFF; out[3] = (s0 >> 8) & 0xFF; out[4] = idx; out[5] = nRest & 1;
+    let predictor = s0, outPos = 6, hasLow = false, lowNib = 0;
+    for (let i = 1; i < n24; i++) {
+        const sample = (int16Array[i * 2] + int16Array[i * 2 + 1]) >> 1;
+        let diff = sample - predictor, code = 0;
+        if (diff < 0) { code = 8; diff = -diff; }
+        let step = _ADPCM_STEP_TABLE[idx], vpdiff = step >> 3;
+        if (diff >= step) { code |= 4; diff -= step; vpdiff += step; }
+        step >>= 1;
+        if (diff >= step) { code |= 2; diff -= step; vpdiff += step; }
+        step >>= 1;
+        if (diff >= step) { code |= 1; vpdiff += step; }
+        predictor = (code & 8) ? (predictor - vpdiff) : (predictor + vpdiff);
+        if (predictor > 32767) predictor = 32767; else if (predictor < -32768) predictor = -32768;
+        idx += _ADPCM_INDEX_TABLE[code];
+        if (idx < 0) idx = 0; else if (idx > 88) idx = 88;
+        if (!hasLow) { lowNib = code & 0x0F; hasLow = true; }
+        else { out[outPos++] = lowNib | ((code & 0x0F) << 4); hasLow = false; }
+    }
+    if (hasLow) out[outPos] = lowNib;
+    _adpcmStepIndex = idx;
+    return out;
+}
+
+let uploadUrlBase = '';
 let isActive = false;
 let audioInFlightCount = 0;
 const MAX_AUDIO_IN_FLIGHT = 2;
@@ -9314,15 +9465,18 @@ async function flushAudioChunks() {
             ? merged.subarray(totalSamples - MAX_BUFFER_SAMPLES)
             : merged;
 
+        const encoded = encodeImaAdpcm24k(payload);
+        const useAdpcm = encoded && encoded.byteLength >= 6;
         const sep = uploadUrlBase.includes('?') ? '&' : '?';
-        const url = `${uploadUrlBase}${sep}seq=${mySeq}`;
+        const url = `${uploadUrlBase}${sep}seq=${mySeq}${useAdpcm ? '&enc=ima_adpcm_24k' : ''}`;
+        const bodyBuf = useAdpcm ? encoded : new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 1500) : null;
         try {
             await fetch(url, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/octet-stream' },
-                body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength),
+                body: bodyBuf,
                 signal: ctrl ? ctrl.signal : undefined
             });
         } finally {
@@ -9346,6 +9500,7 @@ self.onmessage = (ev) => {
             if (!isActive) {
                 pendingPcmChunks = [];
                 pendingPcmSamples = 0;
+                _adpcmStepIndex = 0;
             }
         }
     } else if (msg.type === 'bindPort' && msg.port) {
@@ -12891,6 +13046,7 @@ class YouTubeDirectStreamer:
                 "-y",
                 "-stats",
                 "-fflags", "+genpts",
+                "-flags", "low_delay",
                 "-r", str(self.fps),
                 "-f", "h264",
                 "-i", "pipe:0",
@@ -12946,7 +13102,7 @@ class YouTubeDirectStreamer:
                 *rtmp_output_args
             ]
 
-        vf_parts = [f"scale={self.width}:{self.height}:flags=lanczos"]
+        vf_parts = [f"scale={self.width}:{self.height}:flags=lanczos:in_range=full:out_range=tv:out_color_matrix=bt709"]
         if self.sharpen:
             vf_parts.append("unsharp=5:5:0.35:5:5:0.0")
         vf_parts.append("format=yuv420p")
@@ -12977,6 +13133,10 @@ class YouTubeDirectStreamer:
             "-vf", vf_chain,
             "-af", _build_ffmpeg_audio_filter(get_mobile_voice_profile()),
             *codec_args,
+            "-colorspace", "bt709",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+            "-color_range", "tv",
             "-c:a", "aac",
             "-b:a", "160k",
             "-ar", "48000",
@@ -13248,7 +13408,7 @@ class YouTubeDirectStreamer:
                 "-minrate", v_bitrate,
                 "-maxrate", v_bitrate,
                 "-bufsize", v_bufsize,
-                "-x264-params", f"nal-hrd=cbr:force-cfr=1:bframes=0:rc-lookahead=0:keyint={gop_size}:min-keyint={gop_size}:scenecut=0",
+                "-x264-params", f"nal-hrd=cbr:force-cfr=1:bframes=0:rc-lookahead=0:keyint={gop_size}:min-keyint={gop_size}:scenecut=0:aq-mode=2:colorprim=bt709:transfer=bt709:colormatrix=bt709",
                 "-r", str(self.fps),
                 "-g", gop_size,
                 "-keyint_min", gop_size,

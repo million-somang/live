@@ -583,6 +583,10 @@
                     const r = img[i], g = img[i + 1], b = img[i + 2];
                     const luma = 0.299 * r + 0.587 * g + 0.114 * b;
                     if (luma < 28 || luma > 240) continue;
+                    // Exclude highly saturated product/backdrop pixels (e.g. bright red/yellow close-ups)
+                    const maxC = Math.max(r, g, b);
+                    const minC = Math.min(r, g, b);
+                    if ((maxC - minC) > 115) continue;
                     sr += r; sg += g; sb += b; cnt++;
                 }
                 if (cnt > 40) {
@@ -591,9 +595,16 @@
                     const tr = Math.max(0.86, Math.min(1.18, avg / Math.max(1, mr)));
                     const tg = Math.max(0.88, Math.min(1.12, avg / Math.max(1, mg)));
                     const tb = Math.max(0.86, Math.min(1.18, avg / Math.max(1, mb)));
-                    gainR += (tr - gainR) * 0.18;
-                    gainG += (tg - gainG) * 0.18;
-                    gainB += (tb - gainB) * 0.18;
+                    // Deadband (0.012) + gentle EMA (0.10) + per-step slew clamp (+-0.025) to suppress WB pumping
+                    const stepGain = (cur, target) => {
+                        const diff = target - cur;
+                        if (Math.abs(diff) < 0.012) return cur;
+                        const delta = Math.max(-0.025, Math.min(0.025, diff * 0.10));
+                        return cur + delta;
+                    };
+                    gainR = stepGain(gainR, tr);
+                    gainG = stepGain(gainG, tg);
+                    gainB = stepGain(gainB, tb);
                 }
             } catch (e) {}
             return [gainR, gainG, gainB];
@@ -832,7 +843,7 @@
                 ].join('\n');
 
                 // Pass 2: Skin-Masked Bilateral Smoothing + Oil Control + Brightening + Rosy Tint +
-                //         Brightness/Contrast/Warmth + Product Glow + Auto WB + Color Pop + 6-LUT Tone + Skin-Guarded Unsharp
+                //         Brightness/Contrast/Warmth + Product Glow + Auto WB + Color Pop + 6-LUT Tone + Skin-Guarded 5-Tap CAS
                 const fsGrade = [
                     'precision mediump float;',
                     'varying vec2 vUv;',
@@ -990,15 +1001,27 @@
                     '    col = mix(col, applyLutPreset(clamp(col, 0.0, 1.0), uLutMode), uLutIntensity);',
                     '  }',
                     '  if (uSharpen > 0.01) {',
-                    '    vec3 blur = (',
-                    '      texture2D(uTex, vUv + vec2(-uTexel.x, 0.0)).rgb +',
-                    '      texture2D(uTex, vUv + vec2( uTexel.x, 0.0)).rgb +',
-                    '      texture2D(uTex, vUv + vec2(0.0, -uTexel.y)).rgb +',
-                    '      texture2D(uTex, vUv + vec2(0.0,  uTexel.y)).rgb',
-                    '    ) * 0.25;',
-                    '    vec3 detail = clamp(base - blur, -0.16, 0.16);',
+                    '    // 5-tap Contrast Adaptive Sharpening (FidelityFX CAS) with skin guard',
+                    '    vec3 a = texture2D(uTex, vUv + vec2(0.0, -uTexel.y)).rgb;',
+                    '    vec3 b = texture2D(uTex, vUv + vec2(-uTexel.x, 0.0)).rgb;',
+                    '    vec3 c = texture2D(uTex, vUv + vec2( uTexel.x, 0.0)).rgb;',
+                    '    vec3 d = texture2D(uTex, vUv + vec2(0.0,  uTexel.y)).rgb;',
+                    '    vec3 e = base;',
+                    '    vec3 lumaW = vec3(0.299, 0.587, 0.114);',
+                    '    float la = dot(a, lumaW);',
+                    '    float lb = dot(b, lumaW);',
+                    '    float lc = dot(c, lumaW);',
+                    '    float ld = dot(d, lumaW);',
+                    '    float le = dot(e, lumaW);',
+                    '    float mn = min(min(min(la, lb), min(lc, ld)), le);',
+                    '    float mx = max(max(max(la, lb), max(lc, ld)), le);',
+                    '    float amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, 0.001), 0.0, 1.0));',
+                    '    float peak = -1.0 / mix(8.0, 5.0, clamp(uSharpen, 0.0, 1.0));',
+                    '    float w = amp * peak;',
+                    '    vec3 casBase = clamp((e + (a + b + c + d) * w) / max(0.001, 1.0 + 4.0 * w), 0.0, 1.0);',
+                    '    vec3 casDelta = clamp(casBase - e, -0.18, 0.18);',
                     '    float skinGuard = uBeautyActive > 0.5 ? (1.0 - sw * uSkinSmooth * 0.65) : 1.0;',
-                    '    col += detail * uSharpen * skinGuard;',
+                    '    col += casDelta * skinGuard;',
                     '  }',
                     '  gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);',
                     '}'

@@ -294,7 +294,7 @@ def test_mobile_and_obs_static_anti_drift_contracts():
 
     assert 'id="diagTxLatencyDetail"' in st_html
     assert 'id="diagRxPipelineDetail"' in st_html
-    assert "unified_studio_obs.js?v=20270102a" in st_html
+    assert "unified_studio_obs.js?v=20270102b" in st_html
 
     # All-sink detach before rebind, collapsed dock detach, rVFC metadata, inbound-rtp pipeline stats
     assert "['monitorVideo', 'cam1MultiviewVideo', 'cam2MultiviewVideo', 'subMonitorVideo']" in st_js

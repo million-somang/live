@@ -189,9 +189,11 @@
         }
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
+    <script src="/static/js/mobile_audio_codec.js?v=1"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
     <script src="/static/js/webrtc_motion_helper.js?v=12"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
+    <script src="/static/js/mobile_camera_isp.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
@@ -260,7 +262,7 @@
          data-cam-token="{{ (cam_token or '') | forceescape }}"
          data-https-remote-url="{{ (https_remote_url or '') | forceescape }}"
          data-cam-id="{{ cam_id or 1 }}"></div>
-    <script src="/static/js/cam_audio_worker.js"></script>
+    <script src="/static/js/cam_audio_worker.js?v=20270102b"></script>
     <script>
         const _rcBoot = document.getElementById('remoteCamBootstrap');
         const CAM_TOKEN = (_rcBoot && _rcBoot.dataset.camToken) || '';
@@ -445,13 +447,21 @@
                 }
                 const payload = totalSamples > 36000 ? merged.subarray(totalSamples - 36000) : merged;
 
+                const encodedAdpcm = (window.MobileAudioCodec && typeof window.MobileAudioCodec.createImaAdpcm24kEncoder === 'function')
+                    ? (remoteFallbackAdpcmEncoder || (remoteFallbackAdpcmEncoder = window.MobileAudioCodec.createImaAdpcm24kEncoder())).encodePcm48k(payload)
+                    : null;
+                const useAdpcm = Boolean(encodedAdpcm && encodedAdpcm.byteLength >= 6);
+                const audioBody = useAdpcm
+                    ? encodedAdpcm
+                    : new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+                const encParam = useAdpcm ? '&enc=ima_adpcm_24k' : '';
                 const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
                 const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 1500) : null;
                 try {
-                    await fetch(buildApiUrl(`/api/camera/audio?sr=48000&src=mobile&seq=${myAudioSeq}${getRemoteVoiceQueryParams()}`), {
+                    await fetch(buildApiUrl(`/api/camera/audio?sr=48000&src=mobile&seq=${myAudioSeq}${encParam}${getRemoteVoiceQueryParams()}`), {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/octet-stream' },
-                        body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength),
+                        body: audioBody,
                         signal: ctrl ? ctrl.signal : undefined
                     });
                 } finally {
@@ -866,6 +876,9 @@
                 applyRemoteAntiBlurState({ syncServer: false });
                 if (remoteCamProCtrl && typeof remoteCamProCtrl.bindTrack === 'function') {
                     remoteCamProCtrl.bindTrack(mediaStream.getVideoTracks()[0] || null, currentFacingMode);
+                }
+                if (remoteCameraIspCtrl && typeof remoteCameraIspCtrl.bindTrack === 'function') {
+                    remoteCameraIspCtrl.bindTrack(mediaStream.getVideoTracks()[0] || null);
                 }
 
                 videoEl.muted = true;
@@ -1611,7 +1624,18 @@
                 if (remoteCamProCtrl && typeof remoteCamProCtrl.bindTrack === 'function') {
                     remoteCamProCtrl.bindTrack(newVt, currentFacingMode);
                 }
+                if (remoteCameraIspCtrl && typeof remoteCameraIspCtrl.bindTrack === 'function') {
+                    remoteCameraIspCtrl.bindTrack(newVt);
+                }
             } catch (e) {}
+        }
+        let remoteFallbackAdpcmEncoder = null;
+        let remoteCameraIspCtrl = null;
+        if (window.MobileCameraIsp && typeof window.MobileCameraIsp.createController === 'function') {
+            remoteCameraIspCtrl = window.MobileCameraIsp.createController({
+                containerEl: document.body,
+                position: 'top-right'
+            });
         }
         if (window.MobileCamProControls && typeof window.MobileCamProControls.createController === 'function') {
             remoteCamProCtrl = window.MobileCamProControls.createController({

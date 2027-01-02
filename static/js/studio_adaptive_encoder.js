@@ -77,24 +77,30 @@
         let recommendedSharpen = webglHardware;
         let recommendedInputMode = 'server_mjpeg';
 
-        if (h264Supported && cores >= 4 && webglHardware) {
+        if (webCodecsApiAvailable && cores >= 4 && webglHardware) {
+            tier = 'high';
+            recommendedResolution = '1080p';
+            recommendedBitrateKbps = 6500;
+            recommendedSharpen = true;
+            recommendedInputMode = 'h264_annexb_passthrough';
+        } else if (h264Supported && cores >= 4 && webglHardware) {
             tier = 'high';
             recommendedResolution = '1080p';
             recommendedBitrateKbps = 6500;
             recommendedSharpen = true;
             recommendedInputMode = 'h264_passthrough';
+        } else if (webCodecsApiAvailable) {
+            tier = 'standard';
+            recommendedResolution = '720p';
+            recommendedBitrateKbps = 4500;
+            recommendedSharpen = webglHardware;
+            recommendedInputMode = 'h264_annexb_passthrough';
         } else if (h264Supported) {
             tier = 'standard';
             recommendedResolution = '720p';
             recommendedBitrateKbps = 4500;
             recommendedSharpen = webglHardware;
             recommendedInputMode = 'h264_passthrough';
-        } else if (webCodecsApiAvailable) {
-            tier = cores >= 4 && webglHardware ? 'high' : 'standard';
-            recommendedResolution = tier === 'high' ? '1080p' : '720p';
-            recommendedBitrateKbps = tier === 'high' ? 6500 : 4500;
-            recommendedSharpen = webglHardware;
-            recommendedInputMode = 'h264_annexb_passthrough';
         }
 
         const can1440p = Boolean(webglHardware && cores >= 4 && (h264Supported || webCodecsApiAvailable));
@@ -208,7 +214,7 @@
                     '}'
                 ].join('\n');
 
-                // Subtle 3x3 Unsharp Mask with mild halo clamp for crisp text/edges without noise amplification
+                // 5-tap Contrast Adaptive Sharpening (FidelityFX CAS) for crisp text/edges without noise or haloing
                 const fsSrc = [
                     'precision mediump float;',
                     'varying vec2 vUv;',
@@ -216,15 +222,25 @@
                     'uniform vec2 uTexel;',
                     'uniform float uStrength;',
                     'void main() {',
-                    '  vec3 c = texture2D(uTex, vUv).rgb;',
-                    '  vec3 blur = (',
-                    '    texture2D(uTex, vUv + vec2(-uTexel.x, 0.0)).rgb +',
-                    '    texture2D(uTex, vUv + vec2( uTexel.x, 0.0)).rgb +',
-                    '    texture2D(uTex, vUv + vec2(0.0, -uTexel.y)).rgb +',
-                    '    texture2D(uTex, vUv + vec2(0.0,  uTexel.y)).rgb',
-                    '  ) * 0.25;',
-                    '  vec3 diff = clamp(c - blur, -0.18, 0.18);',
-                    '  gl_FragColor = vec4(clamp(c + diff * uStrength, 0.0, 1.0), 1.0);',
+                    '  vec3 a = texture2D(uTex, vUv + vec2(0.0, -uTexel.y)).rgb;',
+                    '  vec3 b = texture2D(uTex, vUv + vec2(-uTexel.x, 0.0)).rgb;',
+                    '  vec3 c = texture2D(uTex, vUv + vec2( uTexel.x, 0.0)).rgb;',
+                    '  vec3 d = texture2D(uTex, vUv + vec2(0.0,  uTexel.y)).rgb;',
+                    '  vec3 e = texture2D(uTex, vUv).rgb;',
+                    '  vec3 lumaW = vec3(0.299, 0.587, 0.114);',
+                    '  float la = dot(a, lumaW);',
+                    '  float lb = dot(b, lumaW);',
+                    '  float lc = dot(c, lumaW);',
+                    '  float ld = dot(d, lumaW);',
+                    '  float le = dot(e, lumaW);',
+                    '  float mn = min(min(min(la, lb), min(lc, ld)), le);',
+                    '  float mx = max(max(max(la, lb), max(lc, ld)), le);',
+                    '  float amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, 0.001), 0.0, 1.0));',
+                    '  float peak = -1.0 / mix(8.0, 5.0, clamp(uStrength, 0.0, 1.0));',
+                    '  float w = amp * peak;',
+                    '  vec3 casBase = clamp((e + (a + b + c + d) * w) / max(0.001, 1.0 + 4.0 * w), 0.0, 1.0);',
+                    '  vec3 casDelta = clamp(casBase - e, -0.18, 0.18);',
+                    '  gl_FragColor = vec4(clamp(e + casDelta, 0.0, 1.0), 1.0);',
                     '}'
                 ].join('\n');
 
@@ -621,7 +637,7 @@
 
         function flushPendingChunks(force) {
             if (stopped || pendingByteLen === 0) return;
-            if (!force && seq > 0 && pendingByteLen < 131072) return;
+            if (!force && seq > 0 && pendingByteLen < 49152) return;
             const blob = new Blob(pendingBytes, { type: 'application/octet-stream' });
             pendingBytes = [];
             pendingByteLen = 0;
@@ -699,7 +715,7 @@
                         lastChunkEmittedAt = Date.now();
                         if (seq === 0 && chunk.type === 'key') {
                             flushPendingChunks(true);
-                        } else if (pendingByteLen >= 131072) {
+                        } else if (pendingByteLen >= 49152) {
                             flushPendingChunks(true);
                         }
                     },
@@ -727,7 +743,7 @@
 
                 flushTimer = setInterval(() => {
                     if (!stopped && running) flushPendingChunks(true);
-                }, 180);
+                }, 60);
 
                 healthTimer = setInterval(() => {
                     if (stopped || !running) return;

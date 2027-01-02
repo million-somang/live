@@ -1036,8 +1036,10 @@
         }
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
+    <script src="/static/js/mobile_audio_codec.js?v=1"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
     <script src="/static/js/webrtc_motion_helper.js?v=12"></script>
+    <script src="/static/js/mobile_camera_isp.js?v=1"></script>
     <script src="{{ obs_base_url or '' }}/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
@@ -1290,6 +1292,9 @@
         let hostPendingPcmChunks = [];
         let hostPendingPcmSamples = 0;
         let hostAudioInFlightCount = 0;
+        let hostAdpcmEncoder = (window.MobileAudioCodec && typeof window.MobileAudioCodec.createImaAdpcm24kEncoder === 'function')
+            ? window.MobileAudioCodec.createImaAdpcm24kEncoder()
+            : null;
         let hostAudioPipelineGen = 0;
         let hostAudioSeq = 0;
         const HOST_AUDIO_SAMPLE_RATE = 48000;
@@ -2421,6 +2426,9 @@
             cameraRequestSeq++;
             micRequestSeq++;
             stopHostAudioPipeline({ closeContext: true });
+            if (hostCameraIspCtrl && typeof hostCameraIspCtrl.unbind === 'function') {
+                hostCameraIspCtrl.unbind();
+            }
             hasHostAudioTrack = false;
             stopHostWebRtcSignaling();
             stopHostWebRtcPortraitFallback();
@@ -3199,6 +3207,9 @@
         function stopHostAudioPipeline(options = {}) {
             const closeContext = options.closeContext !== false;
             hostAudioPipelineGen++;
+            if (hostAdpcmEncoder && typeof hostAdpcmEncoder.reset === 'function') {
+                hostAdpcmEncoder.reset();
+            }
             if (hostWorkletWatchdogTimer) {
                 clearInterval(hostWorkletWatchdogTimer);
                 hostWorkletWatchdogTimer = null;
@@ -3337,11 +3348,17 @@
                     headers['X-CSRF-Token'] = csrfToken;
                 }
 
-                const res = await fetch(obsUrl(`/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq=${seq}${getHostVoiceQueryParams()}`), {
+                const encodedAdpcm = hostAdpcmEncoder ? hostAdpcmEncoder.encodePcm48k(payload) : null;
+                const useAdpcm = Boolean(encodedAdpcm && encodedAdpcm.byteLength >= 6);
+                const audioBody = useAdpcm
+                    ? encodedAdpcm
+                    : new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+                const encParam = useAdpcm ? '&enc=ima_adpcm_24k' : '';
+                const res = await fetch(obsUrl(`/api/camera/audio?sr=48000&src=mobile_host&cam=1&seq=${seq}${encParam}${getHostVoiceQueryParams()}`), {
                     method: 'POST',
                     credentials: 'same-origin',
                     headers: headers,
-                    body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength),
+                    body: audioBody,
                     signal: ctrl ? ctrl.signal : undefined
                 });
                 if (isPageUnloading || !isLocalCameraActive || isHostMicMuted || myPipelineGen !== hostAudioPipelineGen || reqSeq !== cameraRequestSeq || reqMicSeq !== micRequestSeq) {
@@ -3822,6 +3839,9 @@
                 if (hostProCamCtrl && typeof hostProCamCtrl.bindTrack === 'function') {
                     hostProCamCtrl.bindTrack(stream.getVideoTracks()[0] || null, currentFacingMode);
                 }
+                if (hostCameraIspCtrl && typeof hostCameraIspCtrl.bindTrack === 'function') {
+                    hostCameraIspCtrl.bindTrack(stream.getVideoTracks()[0] || null);
+                }
                 if (camVideoEl) {
                     camVideoEl.muted = true;
                     camVideoEl.srcObject = stream;
@@ -4094,6 +4114,9 @@
             }
             if (hostProCamCtrl && typeof hostProCamCtrl.bindTrack === 'function') {
                 hostProCamCtrl.bindTrack(newVt, currentFacingMode);
+            }
+            if (hostCameraIspCtrl && typeof hostCameraIspCtrl.bindTrack === 'function') {
+                hostCameraIspCtrl.bindTrack(newVt);
             }
             if (camVideoEl) {
                 camVideoEl.muted = true;
@@ -4444,6 +4467,7 @@
         }
 
         let hostProCamCtrl = null;
+        let hostCameraIspCtrl = null;
         async function switchHostCameraDevice(deviceId) {
             if (!deviceId || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') return;
             try {
@@ -4481,7 +4505,16 @@
                 if (hostProCamCtrl && typeof hostProCamCtrl.bindTrack === 'function') {
                     hostProCamCtrl.bindTrack(newVt, currentFacingMode);
                 }
+                if (hostCameraIspCtrl && typeof hostCameraIspCtrl.bindTrack === 'function') {
+                    hostCameraIspCtrl.bindTrack(newVt);
+                }
             } catch (e) {}
+        }
+        if (window.MobileCameraIsp && typeof window.MobileCameraIsp.createController === 'function') {
+            hostCameraIspCtrl = window.MobileCameraIsp.createController({
+                containerEl: videoSectionEl || document.body,
+                position: 'host-top-right'
+            });
         }
         if (window.MobileCamProControls && typeof window.MobileCamProControls.createController === 'function') {
             hostProCamCtrl = window.MobileCamProControls.createController({

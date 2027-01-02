@@ -288,9 +288,11 @@
         }
     </style>
     <script src="/static/js/mobile_voice_dsp.js"></script>
+    <script src="/static/js/mobile_audio_codec.js?v=1"></script>
     <script src="/static/js/prism_white_balance.js?v=2"></script>
     <script src="/static/js/webrtc_motion_helper.js?v=12"></script>
     <script src="/static/js/mobile_screen_wakelock.js?v=1"></script>
+    <script src="/static/js/mobile_camera_isp.js?v=1"></script>
     <script src="/static/js/mobile_cam_pro_controls.js?v=20261230d"></script>
 </head>
 <body>
@@ -431,7 +433,7 @@
          data-public-tunnel-url="{{ (public_tunnel_url or '') | forceescape }}"
          data-cam-id="{{ cam_id | default(1) }}"
          data-cam-token="{{ (cam_token or '') | forceescape }}"></div>
-    <script src="/static/js/cam_audio_worker.js"></script>
+    <script src="/static/js/cam_audio_worker.js?v=20270102b"></script>
     <script>
         const _camBoot = document.getElementById('mobileCamBootstrap');
         const HTTPS_PORT = Number((_camBoot && _camBoot.dataset.httpsPort) || 5443);
@@ -1384,13 +1386,21 @@
                 }
                 const payload = totalSamples > 36000 ? merged.subarray(totalSamples - 36000) : merged;
 
+                const encodedAdpcm = (window.MobileAudioCodec && typeof window.MobileAudioCodec.createImaAdpcm24kEncoder === 'function')
+                    ? (mobileFallbackAdpcmEncoder || (mobileFallbackAdpcmEncoder = window.MobileAudioCodec.createImaAdpcm24kEncoder())).encodePcm48k(payload)
+                    : null;
+                const useAdpcm = Boolean(encodedAdpcm && encodedAdpcm.byteLength >= 6);
+                const audioBody = useAdpcm
+                    ? encodedAdpcm
+                    : new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
+                const encParam = useAdpcm ? '&enc=ima_adpcm_24k' : '';
                 const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
                 const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 1500) : null;
                 try {
-                    await fetch(`/api/camera/audio?sr=48000&src=mobile&cam=${currentCamId}&seq=${myAudioSeq}${getMobileVoiceQueryParams()}`, {
+                    await fetch(`/api/camera/audio?sr=48000&src=mobile&cam=${currentCamId}&seq=${myAudioSeq}${encParam}${getMobileVoiceQueryParams()}`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/octet-stream' },
-                        body: new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength),
+                        body: audioBody,
                         signal: ctrl ? ctrl.signal : undefined
                     });
                 } finally {
@@ -1668,6 +1678,9 @@
                 const newAudioTrack = currentStream.getAudioTracks()[0];
                 if (mobileCamProCtrl && typeof mobileCamProCtrl.bindTrack === 'function') {
                     mobileCamProCtrl.bindTrack(newVideoTrack || null, currentFacing);
+                }
+                if (mobileCameraIspCtrl && typeof mobileCameraIspCtrl.bindTrack === 'function') {
+                    mobileCameraIspCtrl.bindTrack(newVideoTrack || null);
                 }
                 const outboundStream = ensureMobileWebRtcPortraitOrientation() || currentStream;
                 syncMobileOutboundVideoTrackToPeers(outboundStream);
@@ -2346,7 +2359,18 @@
                 if (mobileCamProCtrl && typeof mobileCamProCtrl.bindTrack === 'function') {
                     mobileCamProCtrl.bindTrack(newVt, currentFacing);
                 }
+                if (mobileCameraIspCtrl && typeof mobileCameraIspCtrl.bindTrack === 'function') {
+                    mobileCameraIspCtrl.bindTrack(newVt);
+                }
             } catch (e) {}
+        }
+        let mobileFallbackAdpcmEncoder = null;
+        let mobileCameraIspCtrl = null;
+        if (window.MobileCameraIsp && typeof window.MobileCameraIsp.createController === 'function') {
+            mobileCameraIspCtrl = window.MobileCameraIsp.createController({
+                containerEl: document.body,
+                position: 'top-right'
+            });
         }
         if (window.MobileCamProControls && typeof window.MobileCamProControls.createController === 'function') {
             mobileCamProCtrl = window.MobileCamProControls.createController({

@@ -4450,6 +4450,7 @@
     // SaaS 적응형 인코딩 · WebCodecs CBR · WebGL 샤프닝 · 브라우저 H.264 패스스루 상태
     let studioHwProfile = null;
     let studioWebCodecsProbe = { supported: false, codec: '', hardwareAcceleration: '' };
+    let studioWebCodecsProbePromise = null;
     let studioQualityProfile = 'auto'; // 'auto' | '1440p' | '1080p' | '720p'
     let studioSharpenEnabled = true;
     let studioAutoPilotEnabled = true;
@@ -4635,22 +4636,41 @@
     async function refreshWebCodecsProbe() {
         if (!global.StudioAdaptiveEncoder || typeof global.StudioAdaptiveEncoder.probeWebCodecsSupport !== 'function') {
             studioWebCodecsProbe = { supported: false, codec: '', hardwareAcceleration: '' };
+            studioWebCodecsProbePromise = null;
             return studioWebCodecsProbe;
         }
         const dim = getRtmpOutputDimensions();
         const effMode = getEffectiveStudioQualityMode();
         const bitrate = getDefaultBitrateForMode(effMode) * 1000;
-        try {
-            studioWebCodecsProbe = await global.StudioAdaptiveEncoder.probeWebCodecsSupport({
-                width: dim.w,
-                height: dim.h,
-                fps: 30,
-                bitrate: bitrate
-            });
-        } catch (e) {
-            studioWebCodecsProbe = { supported: false, codec: '', hardwareAcceleration: '' };
+        const p = (async () => {
+            try {
+                studioWebCodecsProbe = await global.StudioAdaptiveEncoder.probeWebCodecsSupport({
+                    width: dim.w,
+                    height: dim.h,
+                    fps: 30,
+                    bitrate: bitrate
+                });
+            } catch (e) {
+                studioWebCodecsProbe = { supported: false, codec: '', hardwareAcceleration: '' };
+            }
+            updateStudioEncoderBadge();
+            return studioWebCodecsProbe;
+        })();
+        studioWebCodecsProbePromise = p;
+        return p;
+    }
+
+    async function ensureWebCodecsProbeReady(timeoutMs) {
+        const limit = Math.max(50, Number(timeoutMs || 400));
+        if (!studioWebCodecsProbePromise) {
+            return studioWebCodecsProbe;
         }
-        updateStudioEncoderBadge();
+        try {
+            await Promise.race([
+                studioWebCodecsProbePromise,
+                new Promise((resolve) => setTimeout(resolve, limit))
+            ]);
+        } catch (e) {}
         return studioWebCodecsProbe;
     }
 
@@ -4844,27 +4864,34 @@
         };
 
         // Tier 1: WebCodecs VideoEncoder Precision H.264 CBR (Annex-B)
-        if (mode === 'h264_annexb_passthrough' && studioWebCodecsProbe && studioWebCodecsProbe.supported && typeof global.StudioAdaptiveEncoder.createWebCodecsH264Publisher === 'function') {
-            const dim = getRtmpOutputDimensions();
-            const wcPub = global.StudioAdaptiveEncoder.createWebCodecsH264Publisher({
-                canvas: ytCompositeCanvas,
-                codec: studioWebCodecsProbe.codec || 'avc1.64002a',
-                hardwareAcceleration: studioWebCodecsProbe.hardwareAcceleration || 'prefer-hardware',
-                width: dim.w,
-                height: dim.h,
-                videoBitsPerSecond: Math.max(1500000, Number(bitrateKbps || 6500) * 1000),
-                fps: 30,
-                streamId: streamId,
-                chunkEndpoint: obsUrl('/api/rtmp/h264-chunk'),
-                getHeaders: getCsrfHeaders,
-                onDegradeNeeded: (reason) => { downgradePassthroughTo720p(reason); },
-                onFallbackNeeded: (reason) => { fallbackActiveStreamsToServer(reason); }
-            });
-            if (wcPub && wcPub.start()) {
-                browserH264Publisher = wcPub;
-                updateStudioEncoderBadge();
-                return true;
+        if (mode === 'h264_annexb_passthrough') {
+            if (studioWebCodecsProbe && studioWebCodecsProbe.supported && typeof global.StudioAdaptiveEncoder.createWebCodecsH264Publisher === 'function') {
+                const dim = getRtmpOutputDimensions();
+                const wcPub = global.StudioAdaptiveEncoder.createWebCodecsH264Publisher({
+                    canvas: ytCompositeCanvas,
+                    codec: studioWebCodecsProbe.codec || 'avc1.64002a',
+                    hardwareAcceleration: studioWebCodecsProbe.hardwareAcceleration || 'prefer-hardware',
+                    width: dim.w,
+                    height: dim.h,
+                    videoBitsPerSecond: Math.max(1500000, Number(bitrateKbps || 6500) * 1000),
+                    fps: 30,
+                    streamId: streamId,
+                    chunkEndpoint: obsUrl('/api/rtmp/h264-chunk'),
+                    getHeaders: getCsrfHeaders,
+                    onDegradeNeeded: (reason) => { downgradePassthroughTo720p(reason); },
+                    onFallbackNeeded: (reason) => { fallbackActiveStreamsToServer(reason); }
+                });
+                if (wcPub && wcPub.start()) {
+                    browserH264Publisher = wcPub;
+                    updateStudioEncoderBadge();
+                    return true;
+                }
             }
+            // Server FFmpeg expects Annex-B H.264 for h264_annexb_passthrough; do NOT send Matroska chunks into -f h264
+            browserH264Publisher = null;
+            activeH264StreamId = '';
+            activeH264Mode = '';
+            return false;
         }
 
         // Tier 2: MediaRecorder Matroska H.264 passthrough
@@ -4948,6 +4975,7 @@
         try {
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
+            await ensureWebCodecsProbeReady(400);
             const dim = getRtmpOutputDimensions();
             const ptParams = preparePassthroughLaunchParams();
             const ytBitrate = parseInt(document.getElementById('ytVideoBitrateInput')?.value || (Math.max(dim.w, dim.h) >= 2200 ? '11000' : (Math.max(dim.w, dim.h) >= 1600 ? '6500' : '5000')), 10) || 5000;
@@ -5076,6 +5104,7 @@
         try {
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
+            await ensureWebCodecsProbeReady(400);
             const dim = getRtmpOutputDimensions();
             const ptParams = preparePassthroughLaunchParams();
             const ttBitrate = parseInt(document.getElementById('ttVideoBitrateInput')?.value || '4000', 10) || 4000;
@@ -5203,6 +5232,7 @@
         try {
             if (btn) { btn.innerText = '⏳ 연결 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
+            await ensureWebCodecsProbeReady(400);
             const dim = getRtmpOutputDimensions();
             const ptParams = preparePassthroughLaunchParams();
             const igBitrate = parseInt(document.getElementById('igVideoBitrateInput')?.value || '2500', 10) || 2500;
@@ -5275,6 +5305,7 @@
         try {
             if (btn) { btn.innerText = '⏳ 동시 송출 연결 중...'; btn.disabled = true; }
             await captureAndSendCompositeFrame();
+            await ensureWebCodecsProbeReady(400);
             const dim = getRtmpOutputDimensions();
             const ptParams = preparePassthroughLaunchParams();
             const audioBitrate = parseInt(document.getElementById('ytAudioBitrateInput')?.value || '128', 10) || 128;
